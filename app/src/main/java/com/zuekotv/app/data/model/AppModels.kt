@@ -14,7 +14,7 @@ enum class MediaType(val label: String) {
 }
 
 enum class UserAgentPreset(val label: String, val agentString: String) {
-    DEFAULT("Por defecto (ZuekoTV)", "ZuekoTV/1.0 (Linux; Android; ExoPlayer)"),
+    DEFAULT("Por defecto (IPTVSmartersPro)", "IPTVSmartersPro"),
     VLC("VLC Media Player", "VLC/3.0.20 LibVLC/3.0.20"),
     IPTV_SMARTERS("IPTV Smarters", "IPTVSmartersPlayer"),
     CUSTOM("Personalizado", "");

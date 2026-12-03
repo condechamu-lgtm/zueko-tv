@@ -300,4 +300,67 @@ object ZuekoIcons {
             }
         }
     }
+
+    val ChannelList: ImageVector by lazy {
+        buildIcon("ChannelList") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 6f); lineTo(6f, 6f)
+                moveTo(10f, 6f); lineTo(20f, 6f)
+                moveTo(4f, 12f); lineTo(6f, 12f)
+                moveTo(10f, 12f); lineTo(20f, 12f)
+                moveTo(4f, 18f); lineTo(6f, 18f)
+                moveTo(10f, 18f); lineTo(20f, 18f)
+            }
+        }
+    }
+
+    val ScreenLock: ImageVector by lazy {
+        buildIcon("ScreenLock") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(6f, 11f); lineTo(18f, 11f); lineTo(18f, 20f); lineTo(6f, 20f); close()
+                moveTo(8f, 11f); lineTo(8f, 7f)
+                arcTo(4f, 4f, 0f, false, true, 16f, 7f)
+                lineTo(16f, 11f)
+            }
+        }
+    }
+
+    val ScreenRotate: ImageVector by lazy {
+        buildIcon("ScreenRotate") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(7f, 4f); lineTo(17f, 4f); lineTo(17f, 20f); lineTo(7f, 20f); close()
+                moveTo(20f, 9f); lineTo(22f, 12f); lineTo(20f, 15f)
+            }
+        }
+    }
+
+    val Speed: ImageVector by lazy {
+        buildIcon("Speed") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 17f)
+                arcTo(8f, 8f, 0f, true, true, 20f, 17f)
+                moveTo(12f, 14f); lineTo(16f, 9f)
+            }
+        }
+    }
 }

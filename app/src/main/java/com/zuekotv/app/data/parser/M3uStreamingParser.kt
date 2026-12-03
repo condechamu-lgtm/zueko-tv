@@ -109,9 +109,9 @@ object M3uStreamingParser {
                     }
 
                     !rawLine.startsWith("#") -> {
-                        // Stream URL line (supports optional inline pipe headers URL|User-Agent=...)
+                        // Keep inline Kodi/VLC pipe headers (url|User-Agent=...&Referer=...) intact for StreamPlayerHttp
                         val pipeIdx = rawLine.indexOf('|')
-                        val streamUrl = if (pipeIdx > 0) rawLine.substring(0, pipeIdx).trim() else rawLine
+                        val basePart = if (pipeIdx > 0) rawLine.substring(0, pipeIdx).trim() else rawLine
                         if (pipeIdx > 0) {
                             val headerPart = rawLine.substring(pipeIdx + 1)
                             if (headerPart.contains("User-Agent=", ignoreCase = true)) {
@@ -120,17 +120,18 @@ object M3uStreamingParser {
                             }
                         }
 
-                        if (streamUrl.startsWith("http://", ignoreCase = true) ||
-                            streamUrl.startsWith("https://", ignoreCase = true) ||
-                            streamUrl.startsWith("rtmp://", ignoreCase = true) ||
-                            streamUrl.startsWith("rtsp://", ignoreCase = true)
+                        if (basePart.startsWith("http://", ignoreCase = true) ||
+                            basePart.startsWith("https://", ignoreCase = true) ||
+                            basePart.startsWith("rtmp://", ignoreCase = true) ||
+                            basePart.startsWith("rtsp://", ignoreCase = true)
                         ) {
+                            val streamUrl = rawLine
                             val finalTitle = pendingTitle.ifBlank {
-                                streamUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Stream ${totalCount + 1}" }
+                                basePart.substringAfterLast('/').substringBefore('?').ifBlank { "Stream ${totalCount + 1}" }
                             }
                             val finalCategory = pendingGroup.ifBlank { "General" }.trim()
-                            val classification = classifyEntry(finalTitle, finalCategory, streamUrl)
-                            val key = stableKey(sourceId, streamUrl, finalTitle)
+                            val classification = classifyEntry(finalTitle, finalCategory, basePart)
+                            val key = stableKey(sourceId, basePart, finalTitle)
 
                             buffer.add(
                                 MediaItemEntity(

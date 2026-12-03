@@ -66,101 +66,135 @@ import com.zuekotv.app.ui.theme.ZuekoViolet
 import java.io.File
 
 /**
- * Renders the customizable background at 60 FPS on Android TV & Mobile.
- * Uses the single cached pre-blurred wallpaper copy instead of recalculating per-card blur.
+ * Renders the customizable background sharp by default (0% blur) with instant timestamp refresh
+ * and smooth 0%..100% backgroundBlur control.
  */
 @Composable
 fun CosmicBackgroundLayer(
     settings: AppSettingsState,
     modifier: Modifier = Modifier
 ) {
-    Box(modifier = modifier.fillMaxSize().background(ZuekoSpaceDark)) {
-        val customFile = remember(settings.customBlurredPath, settings.customWallpaperPath) {
-            val blurF = settings.customBlurredPath.takeIf { it.isNotBlank() }?.let { File(it) }
-            val sharpF = settings.customWallpaperPath.takeIf { it.isNotBlank() }?.let { File(it) }
-            when {
-                blurF != null && blurF.exists() -> blurF
-                sharpF != null && sharpF.exists() -> sharpF
-                else -> null
-            }
-        }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    val blurFraction = settings.backgroundBlur.coerceIn(0f, 1f)
 
-        if (settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE && customFile != null) {
-            AsyncImage(
-                model = customFile,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                when (settings.presetWallpaper) {
-                    PresetWallpaper.PURE_OLED -> {
-                        drawRect(Color(0xFF010206))
+    val sharpFile = remember(settings.customWallpaperPath, settings.wallpaperTimestamp) {
+        settings.customWallpaperPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+    }
+    val blurFile = remember(settings.customBlurredPath, settings.wallpaperTimestamp) {
+        settings.customBlurredPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+    }
+
+    val android12BlurMod = if (blurFraction > 0.01f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        Modifier.blur((blurFraction * 26f).dp)
+    } else {
+        Modifier
+    }
+
+    Box(modifier = modifier.fillMaxSize().background(ZuekoSpaceDark)) {
+        Box(modifier = Modifier.fillMaxSize().then(android12BlurMod)) {
+            if (settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE && sharpFile != null) {
+                val sharpReq = remember(sharpFile.absolutePath, settings.wallpaperTimestamp) {
+                    coil.request.ImageRequest.Builder(context)
+                        .data(sharpFile)
+                        .memoryCacheKey("wp_sharp_${settings.wallpaperTimestamp}")
+                        .diskCacheKey("wp_sharp_${settings.wallpaperTimestamp}")
+                        .crossfade(false)
+                        .build()
+                }
+                AsyncImage(
+                    model = sharpReq,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                // On Android < 12, cross-fade pre-blurred image when user moves blur slider > 0%
+                if (blurFraction > 0.01f && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && blurFile != null) {
+                    val blurReq = remember(blurFile.absolutePath, settings.wallpaperTimestamp) {
+                        coil.request.ImageRequest.Builder(context)
+                            .data(blurFile)
+                            .memoryCacheKey("wp_blur_${settings.wallpaperTimestamp}")
+                            .diskCacheKey("wp_blur_${settings.wallpaperTimestamp}")
+                            .crossfade(false)
+                            .build()
                     }
-                    PresetWallpaper.QUANTUM_ABYSS -> {
-                        drawRect(
-                            Brush.linearGradient(
-                                colors = listOf(Color(0xFF020617), Color(0xFF0B1E38), Color(0xFF04091A)),
-                                start = Offset.Zero,
-                                end = Offset(size.width, size.height)
+                    AsyncImage(
+                        model = blurReq,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        alpha = blurFraction,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            } else {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    when (settings.presetWallpaper) {
+                        PresetWallpaper.PURE_OLED -> {
+                            drawRect(Color(0xFF010206))
+                        }
+                        PresetWallpaper.QUANTUM_ABYSS -> {
+                            drawRect(
+                                Brush.linearGradient(
+                                    colors = listOf(Color(0xFF020617), Color(0xFF0B1E38), Color(0xFF04091A)),
+                                    start = Offset.Zero,
+                                    end = Offset(size.width, size.height)
+                                )
                             )
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(Color(0x4000F0FF), Color.Transparent),
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(Color(0x4000F0FF), Color.Transparent),
+                                    center = Offset(size.width * 0.82f, size.height * 0.22f),
+                                    radius = size.minDimension * 0.6f
+                                ),
                                 center = Offset(size.width * 0.82f, size.height * 0.22f),
                                 radius = size.minDimension * 0.6f
-                            ),
-                            center = Offset(size.width * 0.82f, size.height * 0.22f),
-                            radius = size.minDimension * 0.6f
-                        )
-                    }
-                    PresetWallpaper.AURORA_VIOLET -> {
-                        drawRect(
-                            Brush.linearGradient(
-                                colors = listOf(Color(0xFF0A051D), Color(0xFF1E103C), Color(0xFF061228)),
-                                start = Offset.Zero,
-                                end = Offset(size.width, size.height)
                             )
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(Color(0x4DA855F7), Color.Transparent),
+                        }
+                        PresetWallpaper.AURORA_VIOLET -> {
+                            drawRect(
+                                Brush.linearGradient(
+                                    colors = listOf(Color(0xFF0A051D), Color(0xFF1E103C), Color(0xFF061228)),
+                                    start = Offset.Zero,
+                                    end = Offset(size.width, size.height)
+                                )
+                            )
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(Color(0x4DA855F7), Color.Transparent),
+                                    center = Offset(size.width * 0.25f, size.height * 0.25f),
+                                    radius = size.minDimension * 0.65f
+                                ),
                                 center = Offset(size.width * 0.25f, size.height * 0.25f),
                                 radius = size.minDimension * 0.65f
-                            ),
-                            center = Offset(size.width * 0.25f, size.height * 0.25f),
-                            radius = size.minDimension * 0.65f
-                        )
-                    }
-                    else -> {
-                        // COSMIC_NEBULA (Default)
-                        drawRect(
-                            Brush.linearGradient(
-                                colors = listOf(Color(0xFF040714), Color(0xFF0D1533), Color(0xFF150B2E)),
-                                start = Offset.Zero,
-                                end = Offset(size.width, size.height)
                             )
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(Color(0x3600F0FF), Color.Transparent),
+                        }
+                        else -> {
+                            drawRect(
+                                Brush.linearGradient(
+                                    colors = listOf(Color(0xFF040714), Color(0xFF0D1533), Color(0xFF150B2E)),
+                                    start = Offset.Zero,
+                                    end = Offset(size.width, size.height)
+                                )
+                            )
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(Color(0x3600F0FF), Color.Transparent),
+                                    center = Offset(size.width * 0.18f, size.height * 0.2f),
+                                    radius = size.minDimension * 0.55f
+                                ),
                                 center = Offset(size.width * 0.18f, size.height * 0.2f),
                                 radius = size.minDimension * 0.55f
-                            ),
-                            center = Offset(size.width * 0.18f, size.height * 0.2f),
-                            radius = size.minDimension * 0.55f
-                        )
-                        drawCircle(
-                            brush = Brush.radialGradient(
-                                colors = listOf(Color(0x38A855F7), Color.Transparent),
+                            )
+                            drawCircle(
+                                brush = Brush.radialGradient(
+                                    colors = listOf(Color(0x38A855F7), Color.Transparent),
+                                    center = Offset(size.width * 0.85f, size.height * 0.78f),
+                                    radius = size.minDimension * 0.6f
+                                ),
                                 center = Offset(size.width * 0.85f, size.height * 0.78f),
                                 radius = size.minDimension * 0.6f
-                            ),
-                            center = Offset(size.width * 0.85f, size.height * 0.78f),
-                            radius = size.minDimension * 0.6f
-                        )
+                            )
+                        }
                     }
                 }
             }

@@ -4,6 +4,7 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -17,13 +18,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.KeyboardArrowDown
-import androidx.compose.material.icons.filled.KeyboardArrowUp
-import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
@@ -35,43 +33,44 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.zuekotv.app.BuildConfig
-import com.zuekotv.app.data.local.CategoryPrefEntity
-import com.zuekotv.app.data.model.MediaType
+import com.zuekotv.app.data.ai.GroqAiService
 import com.zuekotv.app.data.model.PresetWallpaper
 import com.zuekotv.app.data.prefs.AppSettingsState
 import com.zuekotv.app.ui.components.GlassButton
 import com.zuekotv.app.ui.components.GlassFilterChip
 import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.ZuekoIcons
-import com.zuekotv.app.ui.theme.ZuekoAmber
 import com.zuekotv.app.ui.theme.ZuekoCyan
 import com.zuekotv.app.ui.theme.ZuekoEmerald
 import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoTextMuted
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
+import java.io.File
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: AppSettingsState,
-    liveRawCategories: List<String>,
-    movieRawCategories: List<String>,
-    seriesRawCategories: List<String>,
-    categoryPrefs: List<CategoryPrefEntity>,
     isCheckingUpdate: Boolean,
     onUpdateGlassOpacity: (Float) -> Unit,
     onUpdateBackgroundDim: (Float) -> Unit,
+    onUpdateBackgroundBlur: (Float) -> Unit,
     onSelectPresetWallpaper: (PresetWallpaper) -> Unit,
     onImportGalleryWallpaper: (Uri) -> Unit,
+    onRemoveCustomWallpaper: () -> Unit,
     onOpenQrMagic: () -> Unit,
     onToggleRealBlur12: (Boolean) -> Unit,
-    onUpdateCategoryPref: (MediaType, String, Boolean, Int, Boolean) -> Unit,
     onRequirePinBeforeAction: (() -> Unit) -> Unit,
     onSaveParentalPin: (String) -> Unit,
     onExportBackup: (Uri) -> Unit,
@@ -80,6 +79,8 @@ fun SettingsScreen(
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onCheckUpdatesNow: () -> Unit
 ) {
+    val context = LocalContext.current
+
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -98,23 +99,12 @@ fun SettingsScreen(
         if (uri != null) onImportBackup(uri)
     }
 
-    var catManageType by remember { mutableStateOf(MediaType.LIVE) }
     var newPinInput by remember { mutableStateOf("") }
     var groqKeyInput by remember(settings.groqApiKey) { mutableStateOf(settings.groqApiKey) }
     var groqModelInput by remember(settings.groqModel) { mutableStateOf(settings.groqModel) }
 
-    val activeCategoriesForManager = when (catManageType) {
-        MediaType.LIVE -> liveRawCategories
-        MediaType.MOVIE -> movieRawCategories
-        MediaType.SERIES -> seriesRawCategories
-    }
-    val prefMap = remember(categoryPrefs, catManageType) {
-        categoryPrefs.filter { it.mediaType == catManageType }.associateBy { it.categoryName }
-    }
-    val sortedManagedCategories = remember(activeCategoriesForManager, prefMap) {
-        activeCategoriesForManager.sortedWith(
-            compareBy<String> { prefMap[it]?.sortOrder ?: 500 }.thenBy { it }
-        )
+    val customWallpaperFile = remember(settings.customWallpaperPath, settings.wallpaperTimestamp) {
+        settings.customWallpaperPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
     }
 
     LazyColumn(
@@ -125,17 +115,22 @@ fun SettingsScreen(
         item {
             Text("Ajustes", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
             Text(
-                "Personaliza Liquid Glass, fondo 60 FPS, categorías, Control Parental, Respaldo .json, Groq AI y Actualizador",
+                "Personaliza Liquid Glass, fondo nítido, Control Parental, Respaldo .json, Groq AI y Actualizador",
                 fontSize = 12.sp,
                 color = ZuekoTextSecondary
             )
         }
 
-        // 1. Liquid Glass & Customizable Wallpaper
+        // 1. Liquid Glass & Customizable Wallpaper (Thumbnail + Remove + 0% Blur Default)
         item {
             GlassPanel(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text("1. Estilo Visual 'Liquid Glass' y Fondo Personalizable", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ZuekoCyan)
+                    Text(
+                        text = "1. Estilo Visual 'Liquid Glass' y Fondo Personalizable",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        color = ZuekoCyan
+                    )
 
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
@@ -165,6 +160,93 @@ fun SettingsScreen(
                         )
                     }
 
+                    // Active Custom Wallpaper Thumbnail Preview & Remove Button
+                    if (customWallpaperFile != null) {
+                        val previewRequest = remember(customWallpaperFile.absolutePath, settings.wallpaperTimestamp) {
+                            ImageRequest.Builder(context)
+                                .data(customWallpaperFile)
+                                .memoryCacheKey("thumb_${settings.wallpaperTimestamp}")
+                                .diskCacheKey("thumb_${settings.wallpaperTimestamp}")
+                                .crossfade(false)
+                                .build()
+                        }
+
+                        GlassPanel(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            extraOpacityBoost = 0.12f
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AsyncImage(
+                                    model = previewRequest,
+                                    contentDescription = "Vista previa del fondo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .width(96.dp)
+                                        .height(56.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .border(1.dp, ZuekoCyan.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = if (settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE) {
+                                            "Imagen personalizada activa"
+                                        } else {
+                                            "Imagen guardada (toca para activar)"
+                                        },
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
+                                    )
+                                    if (settings.presetWallpaper != PresetWallpaper.CUSTOM_IMAGE) {
+                                        Spacer(Modifier.height(4.dp))
+                                        GlassButton(
+                                            text = "Usar imagen",
+                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
+                                            onClick = { onSelectPresetWallpaper(PresetWallpaper.CUSTOM_IMAGE) }
+                                        )
+                                    }
+                                }
+                                GlassButton(
+                                    text = "Quitar",
+                                    icon = Icons.Default.Delete,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    onClick = onRemoveCustomWallpaper
+                                )
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = "Desenfoque del Fondo: ${(settings.backgroundBlur * 100).roundToInt()}% (0% = nítido)",
+                        color = Color.White,
+                        fontSize = 13.sp
+                    )
+                    Slider(
+                        value = settings.backgroundBlur,
+                        onValueChange = onUpdateBackgroundBlur,
+                        valueRange = 0.0f..1.0f,
+                        colors = SliderDefaults.colors(thumbColor = ZuekoCyan, activeTrackColor = ZuekoSky)
+                    )
+
+                    Text(
+                        text = "Oscurecimiento del Fondo: ${(settings.backgroundDim * 100).roundToInt()}%",
+                        color = Color.White,
+                        fontSize = 13.sp
+                    )
+                    Slider(
+                        value = settings.backgroundDim,
+                        onValueChange = onUpdateBackgroundDim,
+                        valueRange = 0.05f..0.94f,
+                        colors = SliderDefaults.colors(thumbColor = ZuekoCyan, activeTrackColor = ZuekoSky)
+                    )
+
                     Text(
                         text = "Opacidad del Cristal: ${(settings.glassOpacity * 100).roundToInt()}%",
                         color = Color.White,
@@ -177,18 +259,6 @@ fun SettingsScreen(
                         colors = SliderDefaults.colors(thumbColor = ZuekoCyan, activeTrackColor = ZuekoSky)
                     )
 
-                    Text(
-                        text = "Oscurecimiento del Fondo: ${(settings.backgroundDim * 100).roundToInt()}%",
-                        color = Color.White,
-                        fontSize = 13.sp
-                    )
-                    Slider(
-                        value = settings.backgroundDim,
-                        onValueChange = onUpdateBackgroundDim,
-                        valueRange = 0.15f..0.94f,
-                        colors = SliderDefaults.colors(thumbColor = ZuekoCyan, activeTrackColor = ZuekoSky)
-                    )
-
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -196,7 +266,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text("Desenfoque RenderEffect en paneles clave (Android 12+)", color = Color.White, fontSize = 14.sp)
+                                Text("Desenfoque RenderEffect en modales clave (Android 12+)", color = Color.White, fontSize = 14.sp)
                                 Text("Desactívalo en TV Boxes básicos para mantener 60 FPS clavados", color = ZuekoTextMuted, fontSize = 12.sp)
                             }
                             Switch(
@@ -209,79 +279,11 @@ fun SettingsScreen(
             }
         }
 
-        // 2. Category Visibility, Reordering & Per-Category Lock
+        // 2. Parental Control (4-digit PIN)
         item {
             GlassPanel(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("2. Gestor de Categorías (Ocultar, Reordenar y Bloquear)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ZuekoCyan)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        MediaType.entries.forEach { t ->
-                            GlassFilterChip(
-                                label = t.label,
-                                selected = catManageType == t,
-                                onClick = { catManageType = t }
-                            )
-                        }
-                    }
-
-                    if (sortedManagedCategories.isEmpty()) {
-                        Text("Aún no hay categorías en ${catManageType.label}.", color = ZuekoTextMuted, fontSize = 13.sp)
-                    } else {
-                        sortedManagedCategories.take(40).forEachIndexed { idx, catName ->
-                            val pref = prefMap[catName]
-                            val visible = pref?.isVisible != false
-                            val locked = pref?.isParentalLocked == true
-                            val order = pref?.sortOrder ?: (idx * 10)
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth().padding(vertical = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = catName,
-                                    color = if (visible) Color.White else ZuekoTextMuted,
-                                    fontSize = 14.sp,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(onClick = {
-                                    onUpdateCategoryPref(catManageType, catName, visible, order - 15, locked)
-                                }) {
-                                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Subir", tint = ZuekoSky)
-                                }
-                                IconButton(onClick = {
-                                    onUpdateCategoryPref(catManageType, catName, visible, order + 15, locked)
-                                }) {
-                                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Bajar", tint = ZuekoSky)
-                                }
-                                IconButton(onClick = {
-                                    onRequirePinBeforeAction {
-                                        onUpdateCategoryPref(catManageType, catName, visible, order, !locked)
-                                    }
-                                }) {
-                                    Icon(
-                                        Icons.Default.Lock,
-                                        contentDescription = "Bloquear PIN",
-                                        tint = if (locked) ZuekoAmber else ZuekoTextMuted
-                                    )
-                                }
-                                Switch(
-                                    checked = visible,
-                                    onCheckedChange = { nextVis ->
-                                        onUpdateCategoryPref(catManageType, catName, nextVis, order, locked)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3. Parental Control (4-digit PIN)
-        item {
-            GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("3. Control Parental (PIN de 4 dígitos)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ZuekoCyan)
+                    Text("2. Control Parental (PIN de 4 dígitos)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ZuekoCyan)
                     Text(
                         text = if (settings.hasParentalPin) "Estado: PIN activo 🔒" else "Estado: Sin PIN configurado",
                         color = if (settings.hasParentalPin) ZuekoEmerald else ZuekoTextSecondary,
@@ -319,11 +321,11 @@ fun SettingsScreen(
             }
         }
 
-        // 4. 1-File JSON Backup & Restore
+        // 3. 1-File JSON Backup & Restore
         item {
             GlassPanel(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("4. Copia de Seguridad en 1 Archivo (.json)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ZuekoCyan)
+                    Text("3. Copia de Seguridad en 1 Archivo (.json)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ZuekoCyan)
                     Text(
                         "Guarda o restaura todas tus listas M3U, cuentas Xtream, Plugins Stremio, favoritos, historial 'Seguir viendo' y diseño Liquid Glass.",
                         color = ZuekoTextSecondary,
@@ -344,13 +346,13 @@ fun SettingsScreen(
             }
         }
 
-        // 5. Optional Groq AI (User's Local Key)
+        // 4. Optional Groq AI (Updated Models + Auto-Discovery)
         item {
             GlassPanel(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("5. Groq AI Opcional ('¿Qué veo hoy?' + Sinopsis en Español)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ZuekoCyan)
+                    Text("4. Groq AI Opcional ('¿Qué veo hoy?' + Sinopsis en Español)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ZuekoCyan)
                     Text(
-                        "Tu API Key (gsk_...) se guarda únicamente en este dispositivo y permite recomendar títulos reales de tus listas cargadas.",
+                        "Tu API Key (gsk_...) se guarda únicamente en este dispositivo. Usa openai/gpt-oss-120b con respaldo automático a openai/gpt-oss-20b y detección dinámica de modelos activos.",
                         color = ZuekoTextSecondary,
                         fontSize = 13.sp
                     )
@@ -360,8 +362,11 @@ fun SettingsScreen(
                         label = "Groq API Key (gsk_...)",
                         isPassword = true
                     )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf("llama-3.3-70b-versatile", "llama-3.1-8b-instant").forEach { mdl ->
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            GroqAiService.PRIMARY_MODEL,
+                            GroqAiService.FALLBACK_MODEL
+                        ).forEach { mdl ->
                             GlassFilterChip(
                                 label = mdl,
                                 selected = groqModelInput == mdl,
@@ -379,11 +384,11 @@ fun SettingsScreen(
             }
         }
 
-        // 6. Integrated GitHub Releases Auto-Updater
+        // 5. Integrated GitHub Releases Auto-Updater
         item {
             GlassPanel(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("6. Actualizador Integrado (GitHub Releases)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ZuekoCyan)
+                    Text("5. Actualizador Integrado (GitHub Releases)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ZuekoCyan)
                     Text(
                         "Versión instalada: v${BuildConfig.VERSION_NAME} • Repositorio: condechamu-lgtm/zueko-tv",
                         color = ZuekoSky,
@@ -394,7 +399,12 @@ fun SettingsScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("Comprobar actualizaciones automáticamente al iniciar", color = Color.White, fontSize = 14.sp, modifier = Modifier.weight(1f))
+                        Text(
+                            text = "Comprobar actualizaciones automáticamente al iniciar",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            modifier = Modifier.weight(1f)
+                        )
                         Spacer(Modifier.width(8.dp))
                         Switch(
                             checked = settings.autoCheckUpdates,

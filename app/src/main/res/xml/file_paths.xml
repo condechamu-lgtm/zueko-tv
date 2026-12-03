@@ -10,6 +10,6 @@
         name="backups"
         path="backups/" />
     <files-path
-        name="wallpapers"
-        path="wallpapers/" />
+        name="internal_files"
+        path="." />
 </paths>

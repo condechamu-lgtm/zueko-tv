@@ -4,6 +4,7 @@ import android.app.Activity
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
@@ -11,6 +12,9 @@ import android.util.Rational
 import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,13 +30,16 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -44,6 +51,7 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -72,33 +80,44 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
+import androidx.media3.extractor.ts.TsExtractor
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import com.zuekotv.app.ZuekoApplication
 import com.zuekotv.app.data.model.AspectRatioMode
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.PlaybackRequest
 import com.zuekotv.app.ui.components.GlassButton
 import com.zuekotv.app.ui.components.GlassFocusableCard
 import com.zuekotv.app.ui.components.GlassPanel
+import com.zuekotv.app.ui.components.MediaArtwork
 import com.zuekotv.app.ui.components.ZuekoIcons
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoAmber
@@ -108,6 +127,7 @@ import com.zuekotv.app.ui.theme.ZuekoRose
 import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoViolet
+import com.zuekotv.app.util.StreamPlayerHttp
 import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
@@ -117,20 +137,86 @@ private data class TrackChoice(
     val trackIndex: Int
 )
 
+private enum class SourceFallbackStage {
+    AUTO,
+    FORCE_HLS,
+    FORCE_PROGRESSIVE_TS
+}
+
+@OptIn(UnstableApi::class)
+private fun buildExtractorsFactory(): DefaultExtractorsFactory {
+    return DefaultExtractorsFactory()
+        .setConstantBitrateSeekingEnabled(true)
+        .setTsExtractorFlags(
+            DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+        )
+        .setTsExtractorTimestampSearchBytes(1500 * TsExtractor.TS_PACKET_SIZE)
+}
+
+@OptIn(UnstableApi::class)
+private fun buildIptvMediaSource(
+    request: PlaybackRequest,
+    stage: SourceFallbackStage,
+    useVlcFallbackUa: Boolean = false
+): MediaSource {
+    val spec = StreamPlayerHttp.parseStreamSpec(
+        rawUrl = request.streamUrl,
+        configuredUserAgent = request.userAgent,
+        extraHeaders = request.extraHeaders,
+        useVlcFallbackUa = useVlcFallbackUa
+    )
+
+    // Smart Xtream `.m3u8` <-> `.ts` swap on progressive fallback if live m3u8 failed
+    val targetUrl = if (
+        stage == SourceFallbackStage.FORCE_PROGRESSIVE_TS &&
+        spec.cleanUrl.contains("/live/") &&
+        spec.cleanUrl.endsWith(".m3u8", ignoreCase = true)
+    ) {
+        spec.cleanUrl.dropLast(5) + ".ts"
+    } else {
+        spec.cleanUrl
+    }
+
+    val dataSourceFactory = OkHttpDataSource.Factory(StreamPlayerHttp.streamingOkHttpClient)
+        .setUserAgent(spec.userAgent)
+        .setDefaultRequestProperties(spec.headers)
+
+    val extractorsFactory = buildExtractorsFactory()
+    val mediaItem = MediaItem.fromUri(targetUrl)
+    val lowerPath = targetUrl.lowercase().substringBefore('?')
+
+    return when (stage) {
+        SourceFallbackStage.FORCE_HLS -> {
+            HlsMediaSource.Factory(dataSourceFactory)
+                .setAllowChunklessPreparation(true)
+                .createMediaSource(mediaItem)
+        }
+        SourceFallbackStage.FORCE_PROGRESSIVE_TS -> {
+            ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
+                .createMediaSource(mediaItem)
+        }
+        SourceFallbackStage.AUTO -> {
+            if (lowerPath.endsWith(".m3u8") || lowerPath.contains(".m3u8/")) {
+                HlsMediaSource.Factory(dataSourceFactory)
+                    .setAllowChunklessPreparation(true)
+                    .createMediaSource(mediaItem)
+            } else if (lowerPath.endsWith(".ts") && !lowerPath.startsWith("rtsp://")) {
+                ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
+                    .createMediaSource(mediaItem)
+            } else {
+                DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
+                    .createMediaSource(mediaItem)
+            }
+        }
+    }
+}
+
 @OptIn(UnstableApi::class)
 private fun createConfiguredExoPlayer(
     context: Context,
     request: PlaybackRequest
 ): ExoPlayer {
-    val app = context.applicationContext as ZuekoApplication
-    val headers = HashMap<String, String>(request.extraHeaders)
-    if (!headers.keys.any { it.equals("User-Agent", ignoreCase = true) }) {
-        headers["User-Agent"] = request.userAgent
-    }
-
-    val dataSourceFactory = OkHttpDataSource.Factory(app.repository.httpClient)
-        .setDefaultRequestProperties(headers)
-
     val renderersFactory = DefaultRenderersFactory(context)
         .setEnableDecoderFallback(true)
 
@@ -138,18 +224,33 @@ private fun createConfiguredExoPlayer(
         .setBufferDurationsMs(12_000, 45_000, 1_500, 3_000)
         .build()
 
+    val dataSourceFactory = OkHttpDataSource.Factory(StreamPlayerHttp.streamingOkHttpClient)
+        .setUserAgent(StreamPlayerHttp.DEFAULT_IPTV_USER_AGENT)
+
     return ExoPlayer.Builder(context, renderersFactory)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, buildExtractorsFactory()))
         .setLoadControl(loadControl)
         .build()
         .apply {
-            setMediaItem(MediaItem.fromUri(request.streamUrl))
+            setMediaSource(buildIptvMediaSource(request, SourceFallbackStage.AUTO))
             if (request.startPositionMs > 0L && request.mediaType != MediaType.LIVE) {
                 seekTo(request.startPositionMs)
             }
             playWhenReady = true
             prepare()
         }
+}
+
+private fun resolutionLabelFromVideoSize(videoSize: VideoSize): String {
+    val h = videoSize.height
+    val w = videoSize.width
+    return when {
+        h <= 0 || w <= 0 -> ""
+        h >= 2000 || w >= 3600 -> "4K"
+        h >= 1000 || w >= 1800 -> "1080p"
+        h >= 700 || w >= 1200 -> "720p"
+        else -> "SD"
+    }
 }
 
 @kotlin.OptIn(ExperimentalLayoutApi::class)
@@ -165,6 +266,7 @@ fun ProPlayerScreen(
     onSaveProgress: (PlaybackRequest, Long, Long, Boolean) -> Unit
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val activity = context as? Activity
     val isTv = LocalIsTvDevice.current
     val config = LocalConfiguration.current
@@ -174,19 +276,30 @@ fun ProPlayerScreen(
     var hudInteractionTick by remember { mutableIntStateOf(0) }
     val rootFocusRequester = remember { FocusRequester() }
 
-    // Playback & Error Reconnect States
+    // Playback, Quality & Diagnostic Reconnect States
     var isPlaying by remember { mutableStateOf(true) }
     var isBuffering by remember { mutableStateOf(true) }
     var currentPosMs by remember { mutableLongStateOf(request.startPositionMs) }
     var durationMs by remember { mutableLongStateOf(0L) }
-    var reconnectAttempt by remember { mutableIntStateOf(0) }
-    var fatalStreamError by remember { mutableStateOf<String?>(null) }
+    var reconnectAttempt by remember(request.streamKey) { mutableIntStateOf(0) }
+    var lastTechnicalReason by remember(request.streamKey) { mutableStateOf("") }
+    var fatalStreamError by remember(request.streamKey) { mutableStateOf<String?>(null) }
+    var qualityLabel by remember(request.streamKey) { mutableStateOf("") }
 
     // Pro Controls State
     var aspectMode by remember { mutableStateOf(AspectRatioMode.FIT) }
+    var playbackSpeed by remember(request.streamKey) { mutableFloatStateOf(1.0f) }
     var showTracksDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
     var sleepRemainingSec by remember { mutableIntStateOf(0) }
+
+    // Visual Zapping Side Drawer ("Canales")
+    var showChannelDrawer by remember { mutableStateOf(false) }
+
+    // Mobile Touch Lock & Rotation
+    var isTouchLocked by remember { mutableStateOf(false) }
+    var showUnlockPadlockHint by remember { mutableStateOf(false) }
+    var unlockHintTick by remember { mutableIntStateOf(0) }
 
     // Multiview (2 Simultaneous Live Channels)
     var isMultiview by remember(request.streamKey) {
@@ -199,10 +312,10 @@ fun ProPlayerScreen(
             }
         )
     }
-    var activeAudioSlot by remember { mutableIntStateOf(0) } // 0 = primary, 1 = secondary
+    var activeAudioSlot by remember { mutableIntStateOf(0) }
     var showSecondChannelPicker by remember { mutableStateOf(false) }
 
-    // Gesture Feedback Overlay (Mobile Brightness / Volume / Double-Tap Seek)
+    // Gesture Feedback Overlay
     var gestureOverlayText by remember { mutableStateOf<String?>(null) }
     var gestureOverlayTick by remember { mutableIntStateOf(0) }
 
@@ -216,24 +329,40 @@ fun ProPlayerScreen(
     var nextEpCountdown by remember(request.streamKey) { mutableStateOf<Int?>(null) }
     var nextEpCancelled by remember(request.streamKey) { mutableStateOf(false) }
 
-    // Primary ExoPlayer
+    // Primary & Secondary ExoPlayers
     val primaryPlayer = remember(request.streamKey, request.streamUrl) {
         createConfiguredExoPlayer(context, request)
     }
-
-    // Secondary ExoPlayer (only created when Multiview is active)
     val secondaryPlayer = remember(isMultiview, secondChannelReq?.streamKey) {
         val sec = secondChannelReq
-        if (isMultiview && sec != null) {
-            createConfiguredExoPlayer(context, sec)
-        } else null
+        if (isMultiview && sec != null) createConfiguredExoPlayer(context, sec) else null
     }
 
-    // Keep Screen On
-    DisposableEffect(activity) {
-        activity?.window?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+    // Real Immersive Fullscreen Mode + Keep Screen On + Orientation Restore
+    DisposableEffect(activity, view) {
+        val win = activity?.window
+        win?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val insetsController = if (win != null) WindowCompat.getInsetsController(win, view) else null
+        insetsController?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        insetsController?.hide(WindowInsetsCompat.Type.systemBars())
+
         onDispose {
-            activity?.window?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            win?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            insetsController?.show(WindowInsetsCompat.Type.systemBars())
+            if (!isTv) {
+                activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
+    // Re-hide system bars whenever HUD hides
+    LaunchedEffect(hudVisible, isTouchLocked) {
+        if (!hudVisible || isTouchLocked) {
+            activity?.window?.let { win ->
+                WindowCompat.getInsetsController(win, view)
+                    .hide(WindowInsetsCompat.Type.systemBars())
+            }
         }
     }
 
@@ -247,26 +376,29 @@ fun ProPlayerScreen(
         }
     }
 
-    // Release secondary player cleanly when toggled off or swapped
     DisposableEffect(secondaryPlayer) {
-        onDispose {
-            secondaryPlayer?.release()
-        }
+        onDispose { secondaryPlayer?.release() }
     }
 
-    // Primary Player Listener + Auto-Reconnect + Progress Persistence
+    // Primary Player Listener + Quality Detection + Technical Error Diagnostics
     DisposableEffect(primaryPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
             }
 
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                qualityLabel = resolutionLabelFromVideoSize(videoSize)
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
                     reconnectAttempt = 0
+                    lastTechnicalReason = ""
                     fatalStreamError = null
                     durationMs = primaryPlayer.duration.coerceAtLeast(0L)
+                    qualityLabel = resolutionLabelFromVideoSize(primaryPlayer.videoSize)
                 }
                 if (playbackState == Player.STATE_ENDED) {
                     onSaveProgress(request, primaryPlayer.currentPosition, primaryPlayer.duration, true)
@@ -277,10 +409,12 @@ fun ProPlayerScreen(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val reason = StreamPlayerHttp.describePlaybackError(error)
+                lastTechnicalReason = reason
                 if (reconnectAttempt < 5) {
                     reconnectAttempt += 1
                 } else {
-                    fatalStreamError = error.localizedMessage ?: "Señal caída o formato no soportado"
+                    fatalStreamError = reason
                 }
             }
         }
@@ -293,11 +427,20 @@ fun ProPlayerScreen(
         }
     }
 
-    // Auto-Reconnect Coroutine on Stream Drop
+    // Smart Multi-Stage Auto-Reconnect (alternating HlsMediaSource <-> ProgressiveMediaSource + VLC UA)
     LaunchedEffect(reconnectAttempt) {
         if (reconnectAttempt in 1..5) {
-            delay(reconnectAttempt * 1_600L)
+            delay(reconnectAttempt * 1_400L)
             val resumePos = primaryPlayer.currentPosition
+            val stage = when (reconnectAttempt) {
+                1 -> SourceFallbackStage.FORCE_HLS
+                2 -> SourceFallbackStage.FORCE_PROGRESSIVE_TS
+                3 -> SourceFallbackStage.AUTO
+                4 -> SourceFallbackStage.FORCE_HLS
+                else -> SourceFallbackStage.FORCE_PROGRESSIVE_TS
+            }
+            val tryVlcUa = reconnectAttempt >= 2
+            primaryPlayer.setMediaSource(buildIptvMediaSource(request, stage, useVlcFallbackUa = tryVlcUa))
             primaryPlayer.prepare()
             if (request.mediaType != MediaType.LIVE && resumePos > 0) {
                 primaryPlayer.seekTo(resumePos)
@@ -306,7 +449,7 @@ fun ProPlayerScreen(
         }
     }
 
-    // Periodic Position Poll + Periodic Progress Save + Next Episode Detection
+    // Periodic Position Poll + Save + Next Episode Detection
     LaunchedEffect(primaryPlayer, nextEpisodeReq, nextEpCancelled) {
         var ticks = 0
         while (true) {
@@ -330,7 +473,7 @@ fun ProPlayerScreen(
         }
     }
 
-    // Countdown for Netflix-style Next Episode
+    // Netflix-style Next Episode Countdown
     LaunchedEffect(nextEpCountdown) {
         val currentCount = nextEpCountdown ?: return@LaunchedEffect
         if (currentCount <= 0) {
@@ -343,7 +486,7 @@ fun ProPlayerScreen(
         }
     }
 
-    // Sleep Timer Countdown
+    // Sleep Timer
     LaunchedEffect(sleepRemainingSec) {
         if (sleepRemainingSec > 0) {
             delay(1_000L)
@@ -358,15 +501,23 @@ fun ProPlayerScreen(
         }
     }
 
-    // Auto-hide HUD after 4.5 seconds of inactivity
-    LaunchedEffect(hudVisible, hudInteractionTick, isPlaying) {
-        if (hudVisible && isPlaying && fatalStreamError == null) {
+    // Auto-hide HUD after 4.5s
+    LaunchedEffect(hudVisible, hudInteractionTick, isPlaying, showChannelDrawer) {
+        if (hudVisible && isPlaying && fatalStreamError == null && !showChannelDrawer) {
             delay(4_500L)
             hudVisible = false
         }
     }
 
-    // Auto-hide gesture badge
+    // Auto-hide Unlock Padlock hint after 3s
+    LaunchedEffect(unlockHintTick) {
+        if (showUnlockPadlockHint) {
+            delay(3_000L)
+            showUnlockPadlockHint = false
+        }
+    }
+
+    // Auto-hide Gesture Overlay
     LaunchedEffect(gestureOverlayTick) {
         if (gestureOverlayText != null) {
             delay(1_200L)
@@ -379,10 +530,18 @@ fun ProPlayerScreen(
     }
 
     BackHandler {
-        if (hudVisible && isTv) {
-            hudVisible = false
-        } else {
-            onClose()
+        when {
+            isTouchLocked -> {
+                showUnlockPadlockHint = true
+                unlockHintTick++
+            }
+            showChannelDrawer -> {
+                showChannelDrawer = false
+            }
+            hudVisible && isTv -> {
+                hudVisible = false
+            }
+            else -> onClose()
         }
     }
 
@@ -397,13 +556,34 @@ fun ProPlayerScreen(
         onSwitchRequest(target.copy(liveChannelQueue = queue))
     }
 
+    fun toggleScreenRotation() {
+        val act = activity ?: return
+        act.requestedOrientation = if (isLandscape) {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        }
+    }
+
+    fun cyclePlaybackSpeed() {
+        val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f)
+        val idx = speeds.indexOfFirst { it == playbackSpeed }
+        val next = speeds[(idx + 1) % speeds.size]
+        playbackSpeed = next
+        primaryPlayer.setPlaybackSpeed(next)
+        gestureOverlayText = "Velocidad: ${next}x"
+        gestureOverlayTick++
+    }
+
     fun openInExternalPlayer() {
+        val spec = StreamPlayerHttp.parseStreamSpec(request.streamUrl, request.userAgent, request.extraHeaders)
         runCatching {
-            val uri = Uri.parse(request.streamUrl)
+            val uri = Uri.parse(spec.cleanUrl)
+            val flatHeaders = spec.headers.flatMap { listOf(it.key, it.value) }.toTypedArray()
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "video/*")
                 putExtra("title", request.title)
-                putExtra("headers", arrayOf("User-Agent", request.userAgent))
+                putExtra("headers", flatHeaders)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             context.startActivity(Intent.createChooser(intent, "Abrir en reproductor externo"))
@@ -419,7 +599,6 @@ fun ProPlayerScreen(
         }
     }
 
-    // Mobile Brightness & Volume State Helpers
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     var brightnessFloat by remember {
         val winAttr = activity?.window?.attributes?.screenBrightness ?: -1f
@@ -433,15 +612,16 @@ fun ProPlayerScreen(
             .focusRequester(rootFocusRequester)
             .onKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyUp) return@onKeyEvent false
+                if (isTouchLocked) return@onKeyEvent true
                 when (ev.key) {
                     Key.DirectionUp -> {
-                        if (!hudVisible && request.mediaType == MediaType.LIVE && !isMultiview) {
+                        if (!hudVisible && !showChannelDrawer && request.mediaType == MediaType.LIVE && !isMultiview) {
                             zapLiveChannel(-1)
                             true
                         } else false
                     }
                     Key.DirectionDown -> {
-                        if (!hudVisible && request.mediaType == MediaType.LIVE && !isMultiview) {
+                        if (!hudVisible && !showChannelDrawer && request.mediaType == MediaType.LIVE && !isMultiview) {
                             zapLiveChannel(+1)
                             true
                         } else false
@@ -452,7 +632,7 @@ fun ProPlayerScreen(
                             gestureOverlayText = "Audio: Pantalla 1 (${request.title})"
                             gestureOverlayTick++
                             true
-                        } else if (!hudVisible && request.mediaType != MediaType.LIVE) {
+                        } else if (!hudVisible && !showChannelDrawer && request.mediaType != MediaType.LIVE) {
                             primaryPlayer.seekTo((primaryPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
                             gestureOverlayText = "⏪ -10s"
                             gestureOverlayTick++
@@ -465,15 +645,24 @@ fun ProPlayerScreen(
                             gestureOverlayText = "Audio: Pantalla 2 (${secondChannelReq?.title ?: ""})"
                             gestureOverlayTick++
                             true
-                        } else if (!hudVisible && request.mediaType != MediaType.LIVE) {
+                        } else if (!hudVisible && !showChannelDrawer && request.mediaType == MediaType.LIVE && request.liveChannelQueue.isNotEmpty()) {
+                            showChannelDrawer = true
+                            true
+                        } else if (!hudVisible && !showChannelDrawer && request.mediaType != MediaType.LIVE) {
                             primaryPlayer.seekTo(primaryPlayer.currentPosition + 10_000L)
                             gestureOverlayText = "⏩ +10s"
                             gestureOverlayTick++
                             true
                         } else false
                     }
+                    Key.Menu, Key.Guide -> {
+                        if (request.liveChannelQueue.isNotEmpty()) {
+                            showChannelDrawer = !showChannelDrawer
+                            true
+                        } else false
+                    }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                        if (!hudVisible) {
+                        if (!hudVisible && !showChannelDrawer) {
                             hudVisible = true
                             hudInteractionTick++
                             true
@@ -493,15 +682,22 @@ fun ProPlayerScreen(
                 }
             }
             .focusable()
-            .pointerInput(isTv, isMultiview, request.mediaType) {
+            .pointerInput(isTv, isMultiview, isTouchLocked, showChannelDrawer, request.mediaType) {
                 if (!isTv && !isMultiview) {
                     detectTapGestures(
                         onTap = {
-                            hudVisible = !hudVisible
-                            hudInteractionTick++
+                            if (isTouchLocked) {
+                                showUnlockPadlockHint = !showUnlockPadlockHint
+                                unlockHintTick++
+                            } else if (showChannelDrawer) {
+                                showChannelDrawer = false
+                            } else {
+                                hudVisible = !hudVisible
+                                hudInteractionTick++
+                            }
                         },
                         onDoubleTap = { offset ->
-                            if (request.mediaType != MediaType.LIVE) {
+                            if (!isTouchLocked && request.mediaType != MediaType.LIVE) {
                                 if (offset.x < size.width * 0.4f) {
                                     primaryPlayer.seekTo((primaryPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
                                     gestureOverlayText = "⏪ -10 segundos"
@@ -515,15 +711,14 @@ fun ProPlayerScreen(
                     )
                 }
             }
-            .pointerInput(isTv, isMultiview) {
-                if (!isTv && !isMultiview) {
+            .pointerInput(isTv, isMultiview, isTouchLocked) {
+                if (!isTv && !isMultiview && !isTouchLocked) {
                     var dragStartX = 0f
                     detectVerticalDragGestures(
                         onDragStart = { start -> dragStartX = start.x },
                         onVerticalDrag = { _, dragAmount ->
                             val delta = -dragAmount / size.height.coerceAtLeast(1).toFloat()
                             if (dragStartX < size.width * 0.5f) {
-                                // Left half -> Brightness
                                 brightnessFloat = (brightnessFloat + delta).coerceIn(0.05f, 1f)
                                 activity?.window?.let { win ->
                                     val lp = win.attributes
@@ -533,7 +728,6 @@ fun ProPlayerScreen(
                                 gestureOverlayText = "☀ Brillo: ${(brightnessFloat * 100).roundToInt()}%"
                                 gestureOverlayTick++
                             } else {
-                                // Right half -> Audio Volume
                                 val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
                                 val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
                                 val step = if (delta > 0.02f) 1 else if (delta < -0.02f) -1 else 0
@@ -558,7 +752,6 @@ fun ProPlayerScreen(
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            // Multiview Split Screen (Side-by-Side on TV/Landscape, Top/Bottom on Portrait Mobile)
             if (isLandscape) {
                 Row(
                     modifier = Modifier.fillMaxSize().padding(6.dp),
@@ -569,9 +762,11 @@ fun ProPlayerScreen(
                         player = primaryPlayer,
                         isActiveAudio = activeAudioSlot == 0,
                         onSelectAudio = {
-                            activeAudioSlot = 0
-                            hudVisible = true
-                            hudInteractionTick++
+                            if (!isTouchLocked) {
+                                activeAudioSlot = 0
+                                hudVisible = true
+                                hudInteractionTick++
+                            }
                         },
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
@@ -580,15 +775,16 @@ fun ProPlayerScreen(
                         player = secondaryPlayer,
                         isActiveAudio = activeAudioSlot == 1,
                         onSelectAudio = {
-                            if (secondChannelReq == null) {
-                                showSecondChannelPicker = true
-                            } else {
-                                activeAudioSlot = 1
-                                hudVisible = true
-                                hudInteractionTick++
+                            if (!isTouchLocked) {
+                                if (secondChannelReq == null) showSecondChannelPicker = true
+                                else {
+                                    activeAudioSlot = 1
+                                    hudVisible = true
+                                    hudInteractionTick++
+                                }
                             }
                         },
-                        onChangeChannel = { showSecondChannelPicker = true },
+                        onChangeChannel = { if (!isTouchLocked) showSecondChannelPicker = true },
                         modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                 }
@@ -602,9 +798,11 @@ fun ProPlayerScreen(
                         player = primaryPlayer,
                         isActiveAudio = activeAudioSlot == 0,
                         onSelectAudio = {
-                            activeAudioSlot = 0
-                            hudVisible = true
-                            hudInteractionTick++
+                            if (!isTouchLocked) {
+                                activeAudioSlot = 0
+                                hudVisible = true
+                                hudInteractionTick++
+                            }
                         },
                         modifier = Modifier.weight(1f).fillMaxWidth()
                     )
@@ -613,47 +811,58 @@ fun ProPlayerScreen(
                         player = secondaryPlayer,
                         isActiveAudio = activeAudioSlot == 1,
                         onSelectAudio = {
-                            if (secondChannelReq == null) {
-                                showSecondChannelPicker = true
-                            } else {
-                                activeAudioSlot = 1
-                                hudVisible = true
-                                hudInteractionTick++
+                            if (!isTouchLocked) {
+                                if (secondChannelReq == null) showSecondChannelPicker = true
+                                else {
+                                    activeAudioSlot = 1
+                                    hudVisible = true
+                                    hudInteractionTick++
+                                }
                             }
                         },
-                        onChangeChannel = { showSecondChannelPicker = true },
+                        onChangeChannel = { if (!isTouchLocked) showSecondChannelPicker = true },
                         modifier = Modifier.weight(1f).fillMaxWidth()
                     )
                 }
             }
         }
 
-        // --- Buffering / Auto-Reconnect Indicator ---
+        // --- Buffering / Auto-Reconnect Indicator WITH Brief Technical Reason ---
         if (!isInPipMode && (isBuffering || reconnectAttempt > 0) && fatalStreamError == null) {
             GlassPanel(
                 modifier = Modifier.align(Alignment.Center),
-                extraOpacityBoost = 0.35f
+                extraOpacityBoost = 0.42f
             ) {
                 Row(
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 12.dp),
+                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 14.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     CircularProgressIndicator(
                         color = ZuekoCyan,
                         strokeWidth = 2.5.dp,
-                        modifier = Modifier.size(22.dp)
+                        modifier = Modifier.size(24.dp)
                     )
-                    Spacer(Modifier.width(12.dp))
-                    Text(
-                        text = if (reconnectAttempt > 0) {
-                            "Reconectando señal ($reconnectAttempt/5)..."
-                        } else {
-                            "Cargando stream..."
-                        },
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 14.sp
-                    )
+                    Spacer(Modifier.width(14.dp))
+                    Column {
+                        Text(
+                            text = if (reconnectAttempt > 0) {
+                                "Reconectando señal ($reconnectAttempt/5)..."
+                            } else {
+                                "Cargando stream..."
+                            },
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 14.sp
+                        )
+                        if (reconnectAttempt > 0 && lastTechnicalReason.isNotBlank()) {
+                            Text(
+                                text = "Motivo: $lastTechnicalReason",
+                                color = ZuekoAmber,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -665,7 +874,7 @@ fun ProPlayerScreen(
                     .align(Alignment.Center)
                     .padding(24.dp)
                     .width(440.dp),
-                extraOpacityBoost = 0.45f
+                extraOpacityBoost = 0.48f
             ) {
                 Column(modifier = Modifier.padding(22.dp)) {
                     Text(
@@ -676,8 +885,9 @@ fun ProPlayerScreen(
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = fatalStreamError.orEmpty(),
-                        color = ZuekoTextSecondary,
+                        text = "Diagnóstico: ${fatalStreamError.orEmpty()}",
+                        color = ZuekoAmber,
+                        fontWeight = FontWeight.SemiBold,
                         fontSize = 13.sp
                     )
                     Spacer(Modifier.height(16.dp))
@@ -691,6 +901,7 @@ fun ProPlayerScreen(
                             accent = true,
                             onClick = {
                                 fatalStreamError = null
+                                lastTechnicalReason = ""
                                 reconnectAttempt = 1
                             }
                         )
@@ -724,9 +935,10 @@ fun ProPlayerScreen(
             GlassPanel(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
-                    .padding(top = 74.dp),
+                    .statusBarsPadding()
+                    .padding(top = 64.dp),
                 shape = RoundedCornerShape(50),
-                extraOpacityBoost = 0.40f
+                extraOpacityBoost = 0.42f
             ) {
                 Text(
                     text = gestureOverlayText.orEmpty(),
@@ -738,12 +950,49 @@ fun ProPlayerScreen(
             }
         }
 
+        // --- Touch Lock Floating Unlock Padlock Pill (Mobile) ---
+        if (!isInPipMode && isTouchLocked && showUnlockPadlockHint) {
+            GlassFocusableCard(
+                onClick = {
+                    isTouchLocked = false
+                    showUnlockPadlockHint = false
+                    hudVisible = true
+                    hudInteractionTick++
+                },
+                shape = RoundedCornerShape(50),
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(18.dp)
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = ZuekoIcons.ScreenLock,
+                        contentDescription = "Desbloquear pantalla",
+                        tint = ZuekoAmber,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Pantalla bloqueada • Toca para desbloquear",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+            }
+        }
+
         // --- Netflix-style "Siguiente episodio en 5s" Floating Card ---
-        if (!isInPipMode && nextEpCountdown != null && nextEpisodeReq != null && !nextEpCancelled) {
+        if (!isInPipMode && !isTouchLocked && nextEpCountdown != null && nextEpisodeReq != null && !nextEpCancelled) {
             GlassPanel(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
-                    .padding(end = 24.dp, bottom = if (hudVisible) 136.dp else 28.dp)
+                    .padding(end = 24.dp, bottom = if (hudVisible) 144.dp else 28.dp)
                     .width(340.dp),
                 extraOpacityBoost = 0.45f
             ) {
@@ -781,19 +1030,21 @@ fun ProPlayerScreen(
             }
         }
 
-        // --- Liquid Glass Player HUD (Hidden automatically in PiP mode) ---
-        if (!isInPipMode && hudVisible) {
+        // --- Liquid Glass Player HUD (Hidden when locked or in PiP) ---
+        if (!isInPipMode && !isTouchLocked && hudVisible) {
             Box(modifier = Modifier.fillMaxSize()) {
-                // Top Bar
+                // Top Bar with statusBarsPadding() + displayCutoutPadding() so Back & Title NEVER overlap clock/battery
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Black.copy(alpha = 0.80f), Color.Transparent)
+                                listOf(Color.Black.copy(alpha = 0.84f), Color.Transparent)
                             )
                         )
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
+                        .statusBarsPadding()
+                        .displayCutoutPadding()
+                        .padding(horizontal = 18.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     GlassButton(
@@ -802,13 +1053,13 @@ fun ProPlayerScreen(
                         onClick = onClose,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
                     )
-                    Spacer(Modifier.width(14.dp))
+                    Spacer(Modifier.width(12.dp))
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
                             text = request.title,
                             color = Color.White,
                             fontWeight = FontWeight.Bold,
-                            fontSize = 17.sp,
+                            fontSize = 16.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -817,35 +1068,59 @@ fun ProPlayerScreen(
                                 text = request.subtitle,
                                 color = ZuekoSky,
                                 fontSize = 12.sp,
-                                maxLines = 1
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
+                    // Sleep Timer Pill
                     if (sleepRemainingSec > 0) {
                         GlassPanel(
                             shape = RoundedCornerShape(50),
-                            extraOpacityBoost = 0.25f,
-                            modifier = Modifier.padding(end = 10.dp)
+                            extraOpacityBoost = 0.30f,
+                            modifier = Modifier.padding(start = 6.dp)
                         ) {
                             Text(
                                 text = "⏱ ${sleepRemainingSec / 60}:${"%02d".format(sleepRemainingSec % 60)}",
                                 color = ZuekoAmber,
-                                fontSize = 12.sp,
+                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
                     }
 
+                    // Real Stream Resolution Quality Pill (4K / 1080p / 720p / SD)
+                    if (qualityLabel.isNotBlank()) {
+                        GlassPanel(
+                            shape = RoundedCornerShape(50),
+                            extraOpacityBoost = 0.35f,
+                            modifier = Modifier.padding(start = 6.dp)
+                        ) {
+                            Text(
+                                text = qualityLabel,
+                                color = ZuekoCyan,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                    }
+
+                    // Discrete Live Badge
                     if (request.mediaType == MediaType.LIVE) {
-                        GlassPanel(shape = RoundedCornerShape(50), extraOpacityBoost = 0.30f) {
+                        GlassPanel(
+                            shape = RoundedCornerShape(50),
+                            extraOpacityBoost = 0.35f,
+                            modifier = Modifier.padding(start = 6.dp)
+                        ) {
                             Text(
                                 text = "● EN VIVO",
                                 color = ZuekoEmerald,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp)
+                                fontSize = 11.sp,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                             )
                         }
                     }
@@ -856,12 +1131,14 @@ fun ProPlayerScreen(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .fillMaxWidth()
-                        .padding(16.dp),
-                    extraOpacityBoost = 0.32f
+                        .navigationBarsPadding()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    extraOpacityBoost = 0.35f
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
-                        // Seek bar for Movies & Series
-                        if (request.mediaType != MediaType.LIVE && durationMs > 0L) {
+                        // VOD / Series Progress Slider with Current / Total Time
+                        if (request.mediaType != MediaType.LIVE) {
+                            val safeDur = durationMs.coerceAtLeast(1L)
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 modifier = Modifier.fillMaxWidth()
@@ -869,16 +1146,20 @@ fun ProPlayerScreen(
                                 Text(
                                     text = formatDurationMs(currentPosMs),
                                     color = Color.White,
-                                    fontSize = 12.sp
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                                 Slider(
-                                    value = currentPosMs.toFloat().coerceIn(0f, durationMs.toFloat()),
+                                    value = currentPosMs.toFloat().coerceIn(0f, safeDur.toFloat()),
                                     onValueChange = { newPos ->
                                         hudInteractionTick++
-                                        currentPosMs = newPos.toLong()
-                                        primaryPlayer.seekTo(currentPosMs)
+                                        if (durationMs > 0L) {
+                                            currentPosMs = newPos.toLong()
+                                            primaryPlayer.seekTo(currentPosMs)
+                                        }
                                     },
-                                    valueRange = 0f..durationMs.toFloat().coerceAtLeast(1f),
+                                    valueRange = 0f..safeDur.toFloat(),
+                                    enabled = durationMs > 0L,
                                     colors = SliderDefaults.colors(
                                         thumbColor = ZuekoCyan,
                                         activeTrackColor = ZuekoSky,
@@ -889,14 +1170,14 @@ fun ProPlayerScreen(
                                         .padding(horizontal = 10.dp)
                                 )
                                 Text(
-                                    text = formatDurationMs(durationMs),
+                                    text = if (durationMs > 0L) formatDurationMs(durationMs) else "--:--",
                                     color = ZuekoTextSecondary,
                                     fontSize = 12.sp
                                 )
                             }
                         }
 
-                        // Action Buttons Row
+                        // Action Controls
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -912,7 +1193,20 @@ fun ProPlayerScreen(
                                 }
                             )
 
-                            // +85s Skip Intro for Series / Movies
+                            // Visual Zapping Side Drawer ("Canales")
+                            if (request.liveChannelQueue.isNotEmpty()) {
+                                GlassButton(
+                                    text = "Canales",
+                                    icon = ZuekoIcons.ChannelList,
+                                    accent = showChannelDrawer,
+                                    onClick = {
+                                        hudInteractionTick++
+                                        showChannelDrawer = !showChannelDrawer
+                                    }
+                                )
+                            }
+
+                            // VOD / Series Controls: +85s Intro + Playback Speed (0.75x..1.5x)
                             if (request.mediaType != MediaType.LIVE) {
                                 GlassButton(
                                     text = "+85s Intro",
@@ -926,9 +1220,16 @@ fun ProPlayerScreen(
                                         gestureOverlayTick++
                                     }
                                 )
+                                GlassButton(
+                                    text = "${playbackSpeed}x",
+                                    icon = ZuekoIcons.Speed,
+                                    onClick = {
+                                        hudInteractionTick++
+                                        cyclePlaybackSpeed()
+                                    }
+                                )
                             }
 
-                            // Next Episode manual button if available
                             if (nextEpisodeReq != null) {
                                 GlassButton(
                                     text = "Sig. Episodio",
@@ -937,7 +1238,7 @@ fun ProPlayerScreen(
                                 )
                             }
 
-                            // TV Live Zapping & Last Channel Recall
+                            // TV Live Zapping & Multiview
                             if (request.mediaType == MediaType.LIVE) {
                                 GlassButton(
                                     text = "Último canal",
@@ -948,16 +1249,14 @@ fun ProPlayerScreen(
                                     }
                                 )
                                 GlassButton(
-                                    text = if (isMultiview) "Salir Multivista" else "Multivista (2 TV)",
+                                    text = if (isMultiview) "Salir Multivista" else "Multivista",
                                     icon = ZuekoIcons.Multiview,
                                     accent = isMultiview,
                                     onClick = {
                                         hudInteractionTick++
                                         if (!isMultiview) {
                                             isMultiview = true
-                                            if (secondChannelReq == null) {
-                                                showSecondChannelPicker = true
-                                            }
+                                            if (secondChannelReq == null) showSecondChannelPicker = true
                                         } else {
                                             isMultiview = false
                                         }
@@ -965,13 +1264,36 @@ fun ProPlayerScreen(
                                 )
                                 if (isMultiview) {
                                     GlassButton(
-                                        text = "Cambiar Canal 2",
+                                        text = "Canal 2",
                                         onClick = { showSecondChannelPicker = true }
                                     )
                                 }
                             }
 
-                            // Audio & Subtitles Selector
+                            // Mobile Touch Lock & Quick Screen Rotate
+                            if (!isTv) {
+                                GlassButton(
+                                    text = "Bloquear",
+                                    icon = ZuekoIcons.ScreenLock,
+                                    onClick = {
+                                        isTouchLocked = true
+                                        hudVisible = false
+                                        showChannelDrawer = false
+                                        showUnlockPadlockHint = true
+                                        unlockHintTick++
+                                    }
+                                )
+                                GlassButton(
+                                    text = "Girar",
+                                    icon = ZuekoIcons.ScreenRotate,
+                                    onClick = {
+                                        hudInteractionTick++
+                                        toggleScreenRotation()
+                                    }
+                                )
+                            }
+
+                            // Audio & Subtitles
                             GlassButton(
                                 text = "Audio / Sub",
                                 icon = ZuekoIcons.Subtitles,
@@ -981,21 +1303,21 @@ fun ProPlayerScreen(
                                 }
                             )
 
-                            // Aspect Ratio Switcher
+                            // Aspect Ratio
                             GlassButton(
-                                text = " Formato: ${aspectMode.label}",
+                                text = aspectMode.label,
                                 icon = ZuekoIcons.AspectRatio,
                                 onClick = {
                                     hudInteractionTick++
                                     aspectMode = aspectMode.next()
-                                    gestureOverlayText = "Relación de aspecto: ${aspectMode.label}"
+                                    gestureOverlayText = "Formato: ${aspectMode.label}"
                                     gestureOverlayTick++
                                 }
                             )
 
                             // Sleep Timer
                             GlassButton(
-                                text = "Sleep Timer",
+                                text = "Sleep",
                                 icon = ZuekoIcons.SleepTimer,
                                 onClick = {
                                     hudInteractionTick++
@@ -1003,7 +1325,7 @@ fun ProPlayerScreen(
                                 }
                             )
 
-                            // Picture-in-Picture (Mobile / Tablet)
+                            // PiP (Mobile)
                             if (!isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                 GlassButton(
                                     text = "PiP",
@@ -1012,7 +1334,7 @@ fun ProPlayerScreen(
                                 )
                             }
 
-                            // External Player fallback (VLC / MX Player)
+                            // External Player
                             GlassButton(
                                 text = "Externo",
                                 icon = ZuekoIcons.ExternalPlayer,
@@ -1023,9 +1345,26 @@ fun ProPlayerScreen(
                 }
             }
         }
+
+        // --- Visual Zapping Liquid Glass Side Panel ("Canales") ---
+        AnimatedVisibility(
+            visible = !isInPipMode && !isTouchLocked && showChannelDrawer,
+            enter = slideInHorizontally(initialOffsetX = { it }),
+            exit = slideOutHorizontally(targetOffsetX = { it }),
+            modifier = Modifier.align(Alignment.CenterEnd)
+        ) {
+            VisualZappingSideDrawer(
+                channels = request.liveChannelQueue,
+                activeStreamKey = request.streamKey,
+                onSelectChannel = { chosen ->
+                    showChannelDrawer = false
+                    onSwitchRequest(chosen.copy(liveChannelQueue = request.liveChannelQueue))
+                },
+                onCloseDrawer = { showChannelDrawer = false }
+            )
+        }
     }
 
-    // --- Audio & Subtitles Track Selector Dialog ---
     if (showTracksDialog) {
         TrackSelectorDialog(
             player = primaryPlayer,
@@ -1033,7 +1372,6 @@ fun ProPlayerScreen(
         )
     }
 
-    // --- Sleep Timer Dialog ---
     if (showSleepDialog) {
         SleepTimerDialog(
             currentSeconds = sleepRemainingSec,
@@ -1045,7 +1383,6 @@ fun ProPlayerScreen(
         )
     }
 
-    // --- Second Channel Picker for Multiview ---
     if (showSecondChannelPicker) {
         SecondChannelPickerDialog(
             channels = request.liveChannelQueue,
@@ -1056,6 +1393,101 @@ fun ProPlayerScreen(
             },
             onDismiss = { showSecondChannelPicker = false }
         )
+    }
+}
+
+@Composable
+private fun VisualZappingSideDrawer(
+    channels: List<PlaybackRequest>,
+    activeStreamKey: String,
+    onSelectChannel: (PlaybackRequest) -> Unit,
+    onCloseDrawer: () -> Unit
+) {
+    GlassPanel(
+        modifier = Modifier
+            .fillMaxHeight()
+            .width(320.dp)
+            .statusBarsPadding()
+            .navigationBarsPadding()
+            .padding(10.dp),
+        shape = RoundedCornerShape(22.dp),
+        extraOpacityBoost = 0.56f
+    ) {
+        Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Canales (${channels.size})",
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp
+                    )
+                    Text(
+                        text = "Zapping rápido sin salir del video",
+                        color = ZuekoCyan,
+                        fontSize = 11.sp
+                    )
+                }
+                IconButton(onClick = onCloseDrawer, modifier = Modifier.size(32.dp)) {
+                    Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = Color.White)
+                }
+            }
+
+            Spacer(Modifier.height(10.dp))
+
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                items(channels, key = { it.streamKey }) { ch ->
+                    val isCurrent = ch.streamKey == activeStreamKey
+                    GlassFocusableCard(
+                        onClick = { onSelectChannel(ch) },
+                        selected = isCurrent,
+                        focusScale = 1.02f,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            MediaArtwork(
+                                imageUrl = ch.logoUrl,
+                                title = ch.title,
+                                modifier = Modifier
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                            )
+                            Spacer(Modifier.width(10.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = ch.title,
+                                    color = if (isCurrent) ZuekoCyan else Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (ch.subtitle.isNotBlank()) {
+                                    Text(
+                                        text = if (isCurrent) "● Reproduciendo • ${ch.subtitle}" else ch.subtitle,
+                                        color = if (isCurrent) ZuekoEmerald else ZuekoTextSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 

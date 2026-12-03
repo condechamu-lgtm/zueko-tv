@@ -154,6 +154,9 @@ interface ZuekoDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCategoryPrefs(prefs: List<CategoryPrefEntity>)
 
+    @Query("UPDATE category_prefs SET isVisible = 1")
+    suspend fun restoreAllHiddenCategories()
+
     // --- Global Instant Search ---
     @Query(
         """

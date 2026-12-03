@@ -128,4 +128,22 @@ class ZuekoEngineUnitTest {
         assertTrue(h1 != h3)
         assertEquals(64, h1.length)
     }
+
+    @Test
+    fun streamPlayerHttp_extractsEmbeddedKodiHeadersAndUpgradesDefaultUserAgent() {
+        val spec = com.zuekotv.app.util.StreamPlayerHttp.parseStreamSpec(
+            rawUrl = "http://iptv.example.com:8080/live/u/p/405.ts|User-Agent=Lavf/60.3.100&Referer=https://portal.example.com/",
+            configuredUserAgent = "ZuekoTV/1.0 (Linux; Android; ExoPlayer)"
+        )
+        assertEquals("http://iptv.example.com:8080/live/u/p/405.ts", spec.cleanUrl)
+        assertEquals("Lavf/60.3.100", spec.userAgent)
+        assertEquals("Lavf/60.3.100", spec.headers["User-Agent"])
+        assertEquals("https://portal.example.com/", spec.headers["Referer"])
+
+        val fallbackSpec = com.zuekotv.app.util.StreamPlayerHttp.parseStreamSpec(
+            rawUrl = "http://iptv.example.com/movie/1001.mp4",
+            configuredUserAgent = "ZuekoTV/1.0 (Linux; Android; ExoPlayer)"
+        )
+        assertEquals("IPTVSmartersPro", fallbackSpec.userAgent)
+    }
 }

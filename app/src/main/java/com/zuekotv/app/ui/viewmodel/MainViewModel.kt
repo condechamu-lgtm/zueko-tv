@@ -127,12 +127,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _viewingDeadFolder = MutableStateFlow(false)
     val viewingDeadFolder: StateFlow<Boolean> = _viewingDeadFolder.asStateFlow()
 
-    val liveCategories: StateFlow<List<String>> = combine(
-        repo.observeDistinctCategories(MediaType.LIVE),
-        categoryPrefs
-    ) { rawCats, prefs ->
-        applyCategoryPreferences(MediaType.LIVE, rawCats, prefs)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val liveCategories: StateFlow<List<String>> = repo.observeDistinctCategories(MediaType.LIVE)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val liveChannels: StateFlow<List<MediaItemEntity>> = combine(
         _selectedLiveCategory,
@@ -169,12 +165,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedMovieCategory = MutableStateFlow("")
     val selectedMovieCategory: StateFlow<String> = _selectedMovieCategory.asStateFlow()
 
-    val movieCategories: StateFlow<List<String>> = combine(
-        repo.observeDistinctCategories(MediaType.MOVIE),
-        categoryPrefs
-    ) { rawCats, prefs ->
-        applyCategoryPreferences(MediaType.MOVIE, rawCats, prefs)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val movieCategories: StateFlow<List<String>> = repo.observeDistinctCategories(MediaType.MOVIE)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val movies: StateFlow<List<MediaItemEntity>> = _selectedMovieCategory
         .flatMapLatest { cat -> repo.observeMovies(cat) }
@@ -184,12 +176,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _selectedSeriesCategory = MutableStateFlow("")
     val selectedSeriesCategory: StateFlow<String> = _selectedSeriesCategory.asStateFlow()
 
-    val seriesCategories: StateFlow<List<String>> = combine(
-        repo.observeDistinctCategories(MediaType.SERIES),
-        categoryPrefs
-    ) { rawCats, prefs ->
-        applyCategoryPreferences(MediaType.SERIES, rawCats, prefs)
-    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val seriesCategories: StateFlow<List<String>> = repo.observeDistinctCategories(MediaType.SERIES)
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val seriesGroups: StateFlow<List<SeriesGroupSummary>> = _selectedSeriesCategory
         .flatMapLatest { cat -> repo.observeSeriesGroups(cat) }
@@ -273,6 +261,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         viewModelScope.launch {
+            runCatching { repo.dao.restoreAllHiddenCategories() }
             repo.syncDueSources(onStartup = true)
         }
         viewModelScope.launch {
@@ -797,7 +786,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     runCatching {
                         val cached = WallpaperCacheManager.importFromBytes(getApplication(), bytes)
                             ?: throw IllegalStateException("Imagen no compatible")
-                        repo.settingsRepo.setCustomWallpaper(cached.sharpPath, cached.blurredPath)
+                        repo.settingsRepo.setCustomWallpaper(cached.sharpPath, cached.blurredPath, cached.timestamp)
                         appendQrLog("¡Nuevo fondo personalizado aplicado!")
                         cached.sharpPath
                     }
@@ -823,13 +812,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         emitToast(msg)
     }
 
-    // --- Settings, Wallpaper, Categories, Backup ---
+    // --- Settings, Wallpaper, Backup ---
     fun updateGlassOpacity(value: Float) {
         viewModelScope.launch { repo.settingsRepo.setGlassOpacity(value) }
     }
 
     fun updateBackgroundDim(value: Float) {
         viewModelScope.launch { repo.settingsRepo.setBackgroundDim(value) }
+    }
+
+    fun updateBackgroundBlur(value: Float) {
+        viewModelScope.launch { repo.settingsRepo.setBackgroundBlur(value) }
     }
 
     fun selectPresetWallpaper(preset: PresetWallpaper) {
@@ -840,11 +833,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val cached = WallpaperCacheManager.importFromUri(getApplication(), uri)
             if (cached != null) {
-                repo.settingsRepo.setCustomWallpaper(cached.sharpPath, cached.blurredPath)
-                emitToast("Fondo personalizado optimizado y aplicado")
+                repo.settingsRepo.setCustomWallpaper(cached.sharpPath, cached.blurredPath, cached.timestamp)
+                emitToast("Fondo personalizado aplicado al instante")
             } else {
                 emitToast("No se pudo procesar la imagen seleccionada")
             }
+        }
+    }
+
+    fun removeCustomWallpaper() {
+        viewModelScope.launch {
+            WallpaperCacheManager.removeCustomWallpaperFiles(getApplication())
+            repo.settingsRepo.clearCustomWallpaper()
+            emitToast("Imagen de fondo quitada")
         }
     }
 

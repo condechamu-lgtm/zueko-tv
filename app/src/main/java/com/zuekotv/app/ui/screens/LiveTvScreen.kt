@@ -75,43 +75,50 @@ fun LiveTvScreen(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 22.dp, vertical = 16.dp)
+            .padding(horizontal = 18.dp, vertical = 16.dp)
     ) {
-        // Header
+        // Header with clean "Caídos (N)" / "Activos" button that never truncates
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column {
+            Column(modifier = Modifier.weight(1f)) {
                 Text(
-                    text = if (viewingDeadFolder) "Carpeta: Sin señal ($deadChannelCount)" else "TV en Vivo",
-                    fontSize = 24.sp,
+                    text = if (viewingDeadFolder) "Canales Caídos ($deadChannelCount)" else "TV en Vivo",
+                    fontSize = 23.sp,
                     fontWeight = FontWeight.ExtraBold,
-                    color = Color.White
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = if (viewingDeadFolder) {
-                        "Canales ocultos o caídos — puedes restaurarlos en cualquier momento"
+                        "Ocultos por falla — toca ↻ para restaurar"
                     } else {
-                        "${channels.size} canales • Guía EPG en vivo • Zapping rápido ↑↓"
+                        "${channels.size} canales • EPG en vivo • Zapping ↑↓"
                     },
                     fontSize = 12.sp,
-                    color = ZuekoTextSecondary
+                    color = ZuekoTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 
+            Spacer(Modifier.width(10.dp))
+
             GlassButton(
-                text = if (viewingDeadFolder) "Ver Canales Activos" else "Sin señal ($deadChannelCount)",
+                text = if (viewingDeadFolder) "Activos" else if (deadChannelCount > 0) "Caídos ($deadChannelCount)" else "Caídos",
                 icon = if (viewingDeadFolder) Icons.Default.Refresh else ZuekoIcons.SignalOff,
                 accent = viewingDeadFolder,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                 onClick = { onToggleDeadFolder(!viewingDeadFolder) }
             )
         }
 
         Spacer(Modifier.height(14.dp))
 
-        // Category Filter Row
+        // Category Filter Row (100% of categories visible)
         if (!viewingDeadFolder) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -136,12 +143,12 @@ fun LiveTvScreen(
             }
         }
 
-        // Channel List with Logo + Live EPG Progress Bar
+        // Channel List prioritizing readable Channel Name + compact right action icons
         if (channels.isEmpty()) {
             GlassPanel(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                 Text(
                     text = if (viewingDeadFolder) {
-                        "No tienes canales marcados en la carpeta 'Sin señal'."
+                        "No tienes canales marcados como caídos."
                     } else {
                         "No hay canales en vivo cargados aún. Ve a 'Fuentes y Plugins' o usa el botón QR para cargar tu lista M3U o Xtream."
                     },
@@ -190,13 +197,13 @@ private fun LiveChannelGlassRow(
 ) {
     GlassFocusableCard(
         onClick = onPlay,
-        focusScale = 1.02f,
+        focusScale = 1.015f,
         modifier = Modifier.fillMaxWidth()
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             // Channel Logo
@@ -205,102 +212,105 @@ private fun LiveChannelGlassRow(
                 title = channel.title,
                 contentScale = ContentScale.Fit,
                 modifier = Modifier
-                    .size(64.dp)
-                    .clip(RoundedCornerShape(14.dp))
+                    .size(52.dp)
+                    .clip(RoundedCornerShape(12.dp))
             )
 
-            Spacer(Modifier.width(14.dp))
+            Spacer(Modifier.width(10.dp))
 
-            // Title + EPG "Qué están dando ahora" + Progress Bar
+            // Full-priority Real Channel Name + Category + Live EPG Progress Bar
             Column(modifier = Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = channel.title,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    Spacer(Modifier.width(8.dp))
-                    Text(
-                        text = channel.category,
-                        color = ZuekoSky,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                }
+                Text(
+                    text = channel.title,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text(
+                    text = channel.category,
+                    color = ZuekoSky,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
 
                 val currentProg = epg?.current
                 if (currentProg != null) {
                     val rangeStr = "${timeFmt.format(Date(currentProg.startTimeMs))} - ${timeFmt.format(Date(currentProg.endTimeMs))}"
-                    Spacer(Modifier.height(3.dp))
+                    Spacer(Modifier.height(2.dp))
                     Text(
                         text = "Ahora ($rangeStr): ${currentProg.title}",
                         color = ZuekoEmerald,
-                        fontSize = 13.sp,
+                        fontSize = 12.sp,
                         fontWeight = FontWeight.Medium,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(Modifier.height(4.dp))
+                    Spacer(Modifier.height(3.dp))
                     LinearProgressIndicator(
                         progress = { epg.progressFraction(nowMs) },
                         color = ZuekoCyan,
                         trackColor = Color.White.copy(alpha = 0.16f),
                         modifier = Modifier
-                            .fillMaxWidth(0.85f)
-                            .height(4.dp)
+                            .fillMaxWidth(0.92f)
+                            .height(3.5.dp)
                             .clip(RoundedCornerShape(50))
                     )
-                    epg.next?.let { nxt ->
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = "Sigue (${timeFmt.format(Date(nxt.startTimeMs))}): ${nxt.title}",
-                            color = ZuekoTextMuted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
                 } else {
-                    Spacer(Modifier.height(3.dp))
                     Text(
-                        text = "Transmisión en directo • Toca o pulsa OK para reproducir",
+                        text = "En directo",
                         color = ZuekoTextMuted,
-                        fontSize = 12.sp,
+                        fontSize = 11.sp,
                         maxLines = 1
                     )
                 }
             }
 
-            // Quick Actions: Favorite, Multiview (2 channels), Move to "Sin señal" / Restore
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Spacer(Modifier.width(4.dp))
+
+            // Compact 3 Right Action Icons (Multiview, Favorite, Dead Signal) so they never crush the title
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 if (!inDeadFolder) {
-                    IconButton(onClick = onMultiview) {
+                    IconButton(
+                        onClick = onMultiview,
+                        modifier = Modifier.size(32.dp)
+                    ) {
                         Icon(
                             imageVector = ZuekoIcons.Multiview,
                             contentDescription = "Multivista",
                             tint = ZuekoCyan,
-                            modifier = Modifier.size(20.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-                IconButton(onClick = onToggleFavorite) {
+                IconButton(
+                    onClick = onToggleFavorite,
+                    modifier = Modifier.size(32.dp)
+                ) {
                     Icon(
                         imageVector = if (channel.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                         contentDescription = "Favorito",
                         tint = if (channel.isFavorite) ZuekoRose else ZuekoTextSecondary,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
-                IconButton(onClick = onToggleDead) {
+                IconButton(
+                    onClick = onToggleDead,
+                    modifier = Modifier.size(32.dp)
+                ) {
                     Icon(
                         imageVector = if (inDeadFolder) Icons.Default.Refresh else ZuekoIcons.SignalOff,
-                        contentDescription = if (inDeadFolder) "Restaurar canal" else "Mover a Sin señal",
+                        contentDescription = if (inDeadFolder) "Restaurar canal" else "Mover a Caídos",
                         tint = if (inDeadFolder) ZuekoEmerald else ZuekoAmber,
-                        modifier = Modifier.size(20.dp)
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

@@ -7,8 +7,10 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.floatPreferencesKey
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.zuekotv.app.data.ai.GroqAiService
 import com.zuekotv.app.data.model.PresetWallpaper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -19,13 +21,15 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 data class AppSettingsState(
     val glassOpacity: Float = 0.18f,
     val backgroundDim: Float = 0.56f,
+    val backgroundBlur: Float = 0.0f, // 0% sharp by default!
     val presetWallpaper: PresetWallpaper = PresetWallpaper.COSMIC_NEBULA,
     val customWallpaperPath: String = "",
     val customBlurredPath: String = "",
+    val wallpaperTimestamp: Long = 0L,
     val enableRealBlurAndroid12: Boolean = true,
     val parentalPinHash: String = "",
     val groqApiKey: String = "",
-    val groqModel: String = "llama-3.3-70b-versatile",
+    val groqModel: String = GroqAiService.PRIMARY_MODEL,
     val autoCheckUpdates: Boolean = true,
     val autoSyncHours: Int = 12,
     val lastLiveStreamKey: String = "",
@@ -39,9 +43,11 @@ class AppSettingsRepository(private val context: Context) {
     private object Keys {
         val GLASS_OPACITY = floatPreferencesKey("glass_opacity")
         val BACKGROUND_DIM = floatPreferencesKey("background_dim")
+        val BACKGROUND_BLUR = floatPreferencesKey("background_blur")
         val PRESET_WALLPAPER = stringPreferencesKey("preset_wallpaper")
         val CUSTOM_WALLPAPER = stringPreferencesKey("custom_wallpaper_path")
         val CUSTOM_BLURRED = stringPreferencesKey("custom_blurred_path")
+        val WALLPAPER_TIMESTAMP = longPreferencesKey("wallpaper_timestamp")
         val REAL_BLUR_12 = booleanPreferencesKey("enable_real_blur_12")
         val PARENTAL_PIN_HASH = stringPreferencesKey("parental_pin_hash")
         val GROQ_API_KEY = stringPreferencesKey("groq_api_key")
@@ -56,16 +62,30 @@ class AppSettingsRepository(private val context: Context) {
         val presetName = prefs[Keys.PRESET_WALLPAPER] ?: PresetWallpaper.COSMIC_NEBULA.name
         val preset = runCatching { PresetWallpaper.valueOf(presetName) }
             .getOrDefault(PresetWallpaper.COSMIC_NEBULA)
+
+        val storedGroqModel = prefs[Keys.GROQ_MODEL].orEmpty()
+        val effectiveGroqModel = if (
+            storedGroqModel.isBlank() ||
+            storedGroqModel.startsWith("llama-3.3-70b", ignoreCase = true) ||
+            storedGroqModel.startsWith("llama-3.1-8b", ignoreCase = true)
+        ) {
+            GroqAiService.PRIMARY_MODEL
+        } else {
+            storedGroqModel
+        }
+
         AppSettingsState(
             glassOpacity = (prefs[Keys.GLASS_OPACITY] ?: 0.18f).coerceIn(0.06f, 0.55f),
-            backgroundDim = (prefs[Keys.BACKGROUND_DIM] ?: 0.56f).coerceIn(0.15f, 0.94f),
+            backgroundDim = (prefs[Keys.BACKGROUND_DIM] ?: 0.56f).coerceIn(0.05f, 0.94f),
+            backgroundBlur = (prefs[Keys.BACKGROUND_BLUR] ?: 0.0f).coerceIn(0.0f, 1.0f),
             presetWallpaper = preset,
             customWallpaperPath = prefs[Keys.CUSTOM_WALLPAPER] ?: "",
             customBlurredPath = prefs[Keys.CUSTOM_BLURRED] ?: "",
+            wallpaperTimestamp = prefs[Keys.WALLPAPER_TIMESTAMP] ?: 0L,
             enableRealBlurAndroid12 = prefs[Keys.REAL_BLUR_12] ?: true,
             parentalPinHash = prefs[Keys.PARENTAL_PIN_HASH] ?: "",
             groqApiKey = prefs[Keys.GROQ_API_KEY] ?: "",
-            groqModel = prefs[Keys.GROQ_MODEL] ?: "llama-3.3-70b-versatile",
+            groqModel = effectiveGroqModel,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             autoSyncHours = prefs[Keys.AUTO_SYNC_HOURS] ?: 12,
             lastLiveStreamKey = prefs[Keys.LAST_LIVE_KEY] ?: "",
@@ -78,18 +98,35 @@ class AppSettingsRepository(private val context: Context) {
     }
 
     suspend fun setBackgroundDim(value: Float) {
-        context.dataStore.edit { it[Keys.BACKGROUND_DIM] = value.coerceIn(0.15f, 0.94f) }
+        context.dataStore.edit { it[Keys.BACKGROUND_DIM] = value.coerceIn(0.05f, 0.94f) }
+    }
+
+    suspend fun setBackgroundBlur(value: Float) {
+        context.dataStore.edit { it[Keys.BACKGROUND_BLUR] = value.coerceIn(0.0f, 1.0f) }
     }
 
     suspend fun setPresetWallpaper(preset: PresetWallpaper) {
-        context.dataStore.edit { it[Keys.PRESET_WALLPAPER] = preset.name }
+        context.dataStore.edit {
+            it[Keys.PRESET_WALLPAPER] = preset.name
+            it[Keys.WALLPAPER_TIMESTAMP] = System.currentTimeMillis()
+        }
     }
 
-    suspend fun setCustomWallpaper(rawPath: String, blurredPath: String) {
+    suspend fun setCustomWallpaper(rawPath: String, blurredPath: String, timestamp: Long = System.currentTimeMillis()) {
         context.dataStore.edit {
             it[Keys.CUSTOM_WALLPAPER] = rawPath
             it[Keys.CUSTOM_BLURRED] = blurredPath
             it[Keys.PRESET_WALLPAPER] = PresetWallpaper.CUSTOM_IMAGE.name
+            it[Keys.WALLPAPER_TIMESTAMP] = timestamp
+        }
+    }
+
+    suspend fun clearCustomWallpaper() {
+        context.dataStore.edit {
+            it[Keys.CUSTOM_WALLPAPER] = ""
+            it[Keys.CUSTOM_BLURRED] = ""
+            it[Keys.PRESET_WALLPAPER] = PresetWallpaper.COSMIC_NEBULA.name
+            it[Keys.WALLPAPER_TIMESTAMP] = System.currentTimeMillis()
         }
     }
 
@@ -108,10 +145,10 @@ class AppSettingsRepository(private val context: Context) {
         return hashPin(rawPin) == expectedHash
     }
 
-    suspend fun setGroqConfig(apiKey: String, model: String = "llama-3.3-70b-versatile") {
+    suspend fun setGroqConfig(apiKey: String, model: String = GroqAiService.PRIMARY_MODEL) {
         context.dataStore.edit {
             it[Keys.GROQ_API_KEY] = apiKey.trim()
-            it[Keys.GROQ_MODEL] = model.trim().ifBlank { "llama-3.3-70b-versatile" }
+            it[Keys.GROQ_MODEL] = model.trim().ifBlank { GroqAiService.PRIMARY_MODEL }
         }
     }
 
@@ -136,6 +173,7 @@ class AppSettingsRepository(private val context: Context) {
     suspend fun restoreFromBackup(
         glassOpacity: Float,
         backgroundDim: Float,
+        backgroundBlur: Float,
         presetWallpaper: String,
         enableRealBlur: Boolean,
         parentalPinHash: String,
@@ -143,7 +181,8 @@ class AppSettingsRepository(private val context: Context) {
     ) {
         context.dataStore.edit { prefs ->
             prefs[Keys.GLASS_OPACITY] = glassOpacity.coerceIn(0.06f, 0.55f)
-            prefs[Keys.BACKGROUND_DIM] = backgroundDim.coerceIn(0.15f, 0.94f)
+            prefs[Keys.BACKGROUND_DIM] = backgroundDim.coerceIn(0.05f, 0.94f)
+            prefs[Keys.BACKGROUND_BLUR] = backgroundBlur.coerceIn(0.0f, 1.0f)
             prefs[Keys.PRESET_WALLPAPER] = presetWallpaper
             prefs[Keys.REAL_BLUR_12] = enableRealBlur
             prefs[Keys.PARENTAL_PIN_HASH] = parentalPinHash

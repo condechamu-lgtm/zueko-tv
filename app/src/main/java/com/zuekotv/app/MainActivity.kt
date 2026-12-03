@@ -518,20 +518,15 @@ private fun DestinationHost(
 
         AppDestination.SETTINGS -> SettingsScreen(
             settings = settings,
-            liveRawCategories = liveCategories,
-            movieRawCategories = movieCategories,
-            seriesRawCategories = seriesCategories,
-            categoryPrefs = categoryPrefs,
             isCheckingUpdate = isCheckingUpdate,
             onUpdateGlassOpacity = { viewModel.updateGlassOpacity(it) },
             onUpdateBackgroundDim = { viewModel.updateBackgroundDim(it) },
+            onUpdateBackgroundBlur = { viewModel.updateBackgroundBlur(it) },
             onSelectPresetWallpaper = { viewModel.selectPresetWallpaper(it) },
             onImportGalleryWallpaper = { viewModel.importWallpaperFromGallery(it) },
+            onRemoveCustomWallpaper = { viewModel.removeCustomWallpaper() },
             onOpenQrMagic = { viewModel.startQrMagicServer() },
             onToggleRealBlur12 = { viewModel.setRealBlurAndroid12(it) },
-            onUpdateCategoryPref = { t, name, vis, ord, lck ->
-                viewModel.updateCategoryPref(t, name, vis, ord, lck)
-            },
             onRequirePinBeforeAction = { action -> viewModel.requireParentalUnlock(action) },
             onSaveParentalPin = { viewModel.updateParentalPin(it) },
             onExportBackup = { viewModel.exportBackupToUri(it) },

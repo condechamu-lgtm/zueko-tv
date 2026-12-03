@@ -35,6 +35,7 @@ class BackupManager(
         val settingsJson = JSONObject()
             .put("glassOpacity", settings.glassOpacity.toDouble())
             .put("backgroundDim", settings.backgroundDim.toDouble())
+            .put("backgroundBlur", settings.backgroundBlur.toDouble())
             .put("presetWallpaper", settings.presetWallpaper.name)
             .put("enableRealBlurAndroid12", settings.enableRealBlurAndroid12)
             .put("parentalPinHash", settings.parentalPinHash)
@@ -113,6 +114,7 @@ class BackupManager(
                 settingsRepo.restoreFromBackup(
                     glassOpacity = s.optDouble("glassOpacity", 0.18).toFloat(),
                     backgroundDim = s.optDouble("backgroundDim", 0.56).toFloat(),
+                    backgroundBlur = s.optDouble("backgroundBlur", 0.0).toFloat(),
                     presetWallpaper = s.optString("presetWallpaper", "COSMIC_NEBULA"),
                     enableRealBlur = s.optBoolean("enableRealBlurAndroid12", true),
                     parentalPinHash = s.optString("parentalPinHash", ""),

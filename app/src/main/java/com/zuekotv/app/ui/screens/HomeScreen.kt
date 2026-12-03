@@ -75,46 +75,96 @@ fun HomeScreen(
     onOpenWhatToWatchAi: () -> Unit,
     onLoadDemoCatalog: () -> Unit
 ) {
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    val isPortrait = config.screenWidthDp < 600 && config.screenHeightDp > config.screenWidthDp
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // 1. Header + "¿Qué veo hoy?" + QR Magic Button
+        // 1. Header + "¿Qué veo hoy?" + QR Magic Button (Responsive Portrait vs Landscape)
         item {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "ZUEKO TV",
-                        fontSize = 28.sp,
-                        fontWeight = FontWeight.Black,
-                        letterSpacing = 3.sp,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "IPTV • VOD • Series • Stremio Plugins",
-                        fontSize = 12.sp,
-                        color = ZuekoCyan,
-                        fontWeight = FontWeight.Medium
-                    )
+            if (isPortrait) {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "ZUEKO TV",
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 3.sp,
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = "IPTV • VOD • Series • Stremio Plugins",
+                            fontSize = 12.sp,
+                            color = ZuekoCyan,
+                            fontWeight = FontWeight.Medium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        GlassButton(
+                            text = "¿Qué veo hoy?",
+                            icon = ZuekoIcons.Sparkles,
+                            accent = true,
+                            onClick = onOpenWhatToWatchAi,
+                            modifier = Modifier.weight(1f)
+                        )
+                        GlassButton(
+                            text = "QR Celular",
+                            icon = ZuekoIcons.QrCode,
+                            onClick = onOpenQrMagic,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
+            } else {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "ZUEKO TV",
+                            fontSize = 28.sp,
+                            fontWeight = FontWeight.Black,
+                            letterSpacing = 3.sp,
+                            color = Color.White,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        Text(
+                            text = "IPTV • VOD • Series • Stremio Plugins",
+                            fontSize = 12.sp,
+                            color = ZuekoCyan,
+                            fontWeight = FontWeight.Medium
+                        )
+                    }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    GlassButton(
-                        text = "¿Qué veo hoy?",
-                        icon = ZuekoIcons.Sparkles,
-                        accent = true,
-                        onClick = onOpenWhatToWatchAi
-                    )
-                    GlassButton(
-                        text = "QR Celular",
-                        icon = ZuekoIcons.QrCode,
-                        onClick = onOpenQrMagic
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        GlassButton(
+                            text = "¿Qué veo hoy?",
+                            icon = ZuekoIcons.Sparkles,
+                            accent = true,
+                            onClick = onOpenWhatToWatchAi
+                        )
+                        GlassButton(
+                            text = "QR Celular",
+                            icon = ZuekoIcons.QrCode,
+                            onClick = onOpenQrMagic
+                        )
+                    }
                 }
             }
         }

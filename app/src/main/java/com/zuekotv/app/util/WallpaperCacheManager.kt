@@ -14,10 +14,14 @@ import kotlin.math.min
 
 data class CachedWallpaperPaths(
     val sharpPath: String,
-    val blurredPath: String
+    val blurredPath: String,
+    val timestamp: Long
 )
 
 object WallpaperCacheManager {
+
+    const val SHARP_FILENAME = "custom_wallpaper.jpg"
+    const val BLUR_FILENAME = "custom_wallpaper_blur.jpg"
 
     suspend fun importFromUri(context: Context, uri: Uri): CachedWallpaperPaths? =
         withContext(Dispatchers.IO) {
@@ -34,9 +38,9 @@ object WallpaperCacheManager {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
             if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return@withContext null
 
-            // Decode max ~1920px wide sharp copy for crisp TV display without wasting VRAM
+            // Decode sharp full-HD wallpaper for crisp background rendering (0% blur default)
             var sampleSize = 1
-            while (boundsOpts.outWidth / sampleSize > 1920 || boundsOpts.outHeight / sampleSize > 1080) {
+            while (boundsOpts.outWidth / sampleSize > 2560 || boundsOpts.outHeight / sampleSize > 1440) {
                 sampleSize *= 2
             }
 
@@ -47,25 +51,20 @@ object WallpaperCacheManager {
             val sharpBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
                 ?: return@withContext null
 
-            // Create downscaled 1/4 bitmap & apply single-pass StackBlur once (cached for 60 FPS TV rendering)
-            val scaledW = max(96, sharpBitmap.width / 4)
-            val scaledH = max(54, sharpBitmap.height / 4)
+            // Pre-generate blurred companion for smooth blur slider on Android < 12 TV Boxes
+            val scaledW = max(120, sharpBitmap.width / 4)
+            val scaledH = max(68, sharpBitmap.height / 4)
             val small = Bitmap.createScaledBitmap(sharpBitmap, scaledW, scaledH, true)
             val blurredBitmap = fastStackBlur(small, radius = 14)
 
-            val dir = File(context.filesDir, "wallpapers").apply { mkdirs() }
-            val timestamp = System.currentTimeMillis()
-            // Clean up old cached wallpaper files inside app-private wallpapers dir
-            dir.listFiles()?.forEach { it.delete() }
-
-            val sharpFile = File(dir, "bg_sharp_$timestamp.jpg")
-            val blurFile = File(dir, "bg_blur_$timestamp.jpg")
+            val sharpFile = File(context.filesDir, SHARP_FILENAME)
+            val blurFile = File(context.filesDir, BLUR_FILENAME)
 
             FileOutputStream(sharpFile).use { out ->
-                sharpBitmap.compress(Bitmap.CompressFormat.JPEG, 88, out)
+                sharpBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
             }
             FileOutputStream(blurFile).use { out ->
-                blurredBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                blurredBitmap.compress(Bitmap.CompressFormat.JPEG, 86, out)
             }
 
             if (small !== blurredBitmap) small.recycle()
@@ -74,9 +73,15 @@ object WallpaperCacheManager {
 
             CachedWallpaperPaths(
                 sharpPath = sharpFile.absolutePath,
-                blurredPath = blurFile.absolutePath
+                blurredPath = blurFile.absolutePath,
+                timestamp = System.currentTimeMillis()
             )
         }
+
+    suspend fun removeCustomWallpaperFiles(context: Context) = withContext(Dispatchers.IO) {
+        runCatching { File(context.filesDir, SHARP_FILENAME).delete() }
+        runCatching { File(context.filesDir, BLUR_FILENAME).delete() }
+    }
 
     private fun fastStackBlur(sentBitmap: Bitmap, radius: Int): Bitmap {
         val bitmap = sentBitmap.copy(Bitmap.Config.ARGB_8888, true)
@@ -132,15 +137,9 @@ object WallpaperCacheManager {
 
         y = 0
         while (y < h) {
-            bsum = 0
-            gsum = 0
-            rsum = 0
-            boutsum = 0
-            goutsum = 0
-            routsum = 0
-            binsum = 0
-            ginsum = 0
-            rinsum = 0
+            bsum = 0; gsum = 0; rsum = 0
+            boutsum = 0; goutsum = 0; routsum = 0
+            binsum = 0; ginsum = 0; rinsum = 0
             i = -radius
             while (i <= radius) {
                 p = pix[yi + min(wm, max(i, 0))]
@@ -153,13 +152,9 @@ object WallpaperCacheManager {
                 gsum += sir[1] * rbs
                 bsum += sir[2] * rbs
                 if (i > 0) {
-                    rinsum += sir[0]
-                    ginsum += sir[1]
-                    binsum += sir[2]
+                    rinsum += sir[0]; ginsum += sir[1]; binsum += sir[2]
                 } else {
-                    routsum += sir[0]
-                    goutsum += sir[1]
-                    boutsum += sir[2]
+                    routsum += sir[0]; goutsum += sir[1]; boutsum += sir[2]
                 }
                 i++
             }
@@ -171,44 +166,28 @@ object WallpaperCacheManager {
                 g[yi] = dv[gsum]
                 b[yi] = dv[bsum]
 
-                rsum -= routsum
-                gsum -= goutsum
-                bsum -= boutsum
+                rsum -= routsum; gsum -= goutsum; bsum -= boutsum
 
                 stackstart = stackpointer - radius + div
                 sir = stack[stackstart % div]
 
-                routsum -= sir[0]
-                goutsum -= sir[1]
-                boutsum -= sir[2]
+                routsum -= sir[0]; goutsum -= sir[1]; boutsum -= sir[2]
 
-                if (y == 0) {
-                    vmin[x] = min(x + radius + 1, wm)
-                }
+                if (y == 0) vmin[x] = min(x + radius + 1, wm)
                 p = pix[yw + vmin[x]]
 
                 sir[0] = (p and 0xff0000) shr 16
                 sir[1] = (p and 0x00ff00) shr 8
                 sir[2] = p and 0x0000ff
 
-                rinsum += sir[0]
-                ginsum += sir[1]
-                binsum += sir[2]
-
-                rsum += rinsum
-                gsum += ginsum
-                bsum += binsum
+                rinsum += sir[0]; ginsum += sir[1]; binsum += sir[2]
+                rsum += rinsum; gsum += ginsum; bsum += binsum
 
                 stackpointer = (stackpointer + 1) % div
                 sir = stack[stackpointer % div]
 
-                routsum += sir[0]
-                goutsum += sir[1]
-                boutsum += sir[2]
-
-                rinsum -= sir[0]
-                ginsum -= sir[1]
-                binsum -= sir[2]
+                routsum += sir[0]; goutsum += sir[1]; boutsum += sir[2]
+                rinsum -= sir[0]; ginsum -= sir[1]; binsum -= sir[2]
 
                 yi++
                 x++
@@ -219,39 +198,25 @@ object WallpaperCacheManager {
 
         x = 0
         while (x < w) {
-            bsum = 0
-            gsum = 0
-            rsum = 0
-            boutsum = 0
-            goutsum = 0
-            routsum = 0
-            binsum = 0
-            ginsum = 0
-            rinsum = 0
+            bsum = 0; gsum = 0; rsum = 0
+            boutsum = 0; goutsum = 0; routsum = 0
+            binsum = 0; ginsum = 0; rinsum = 0
             yp = -radius * w
             i = -radius
             while (i <= radius) {
                 yi = max(0, yp) + x
                 sir = stack[i + radius]
-                sir[0] = r[yi]
-                sir[1] = g[yi]
-                sir[2] = b[yi]
+                sir[0] = r[yi]; sir[1] = g[yi]; sir[2] = b[yi]
                 rbs = r1 - abs(i)
                 rsum += r[yi] * rbs
                 gsum += g[yi] * rbs
                 bsum += b[yi] * rbs
                 if (i > 0) {
-                    rinsum += sir[0]
-                    ginsum += sir[1]
-                    binsum += sir[2]
+                    rinsum += sir[0]; ginsum += sir[1]; binsum += sir[2]
                 } else {
-                    routsum += sir[0]
-                    goutsum += sir[1]
-                    boutsum += sir[2]
+                    routsum += sir[0]; goutsum += sir[1]; boutsum += sir[2]
                 }
-                if (i < hm) {
-                    yp += w
-                }
+                if (i < hm) yp += w
                 i++
             }
             yi = x
@@ -260,44 +225,26 @@ object WallpaperCacheManager {
             while (y < h) {
                 pix[yi] = (-0x1000000 and pix[yi]) or (dv[rsum] shl 16) or (dv[gsum] shl 8) or dv[bsum]
 
-                rsum -= routsum
-                gsum -= goutsum
-                bsum -= boutsum
+                rsum -= routsum; gsum -= goutsum; bsum -= boutsum
 
                 stackstart = stackpointer - radius + div
                 sir = stack[stackstart % div]
 
-                routsum -= sir[0]
-                goutsum -= sir[1]
-                boutsum -= sir[2]
+                routsum -= sir[0]; goutsum -= sir[1]; boutsum -= sir[2]
 
-                if (x == 0) {
-                    vmin[y] = min(y + r1, hm) * w
-                }
+                if (x == 0) vmin[y] = min(y + r1, hm) * w
                 p = x + vmin[y]
 
-                sir[0] = r[p]
-                sir[1] = g[p]
-                sir[2] = b[p]
+                sir[0] = r[p]; sir[1] = g[p]; sir[2] = b[p]
 
-                rinsum += sir[0]
-                ginsum += sir[1]
-                binsum += sir[2]
-
-                rsum += rinsum
-                gsum += ginsum
-                bsum += binsum
+                rinsum += sir[0]; ginsum += sir[1]; binsum += sir[2]
+                rsum += rinsum; gsum += ginsum; bsum += binsum
 
                 stackpointer = (stackpointer + 1) % div
                 sir = stack[stackpointer]
 
-                routsum += sir[0]
-                goutsum += sir[1]
-                boutsum += sir[2]
-
-                rinsum -= sir[0]
-                ginsum -= sir[1]
-                binsum -= sir[2]
+                routsum += sir[0]; goutsum += sir[1]; boutsum += sir[2]
+                rinsum -= sir[0]; ginsum -= sir[1]; binsum -= sir[2]
 
                 yi += w
                 y++

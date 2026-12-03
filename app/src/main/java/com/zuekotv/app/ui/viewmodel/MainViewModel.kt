@@ -33,6 +33,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOf
@@ -358,75 +359,83 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        val savedPos = watchProgressMap.value[item.streamKey]?.positionMs ?: 0L
-        val liveQueue = if (item.mediaType == MediaType.LIVE) {
-            liveChannels.value.take(300).map { ch ->
+        viewModelScope.launch {
+            val savedPos = watchProgressMap.value[item.streamKey]?.positionMs ?: 0L
+            val liveQueue = if (item.mediaType == MediaType.LIVE) {
+                val currentFiltered = liveChannels.value
+                val baseList = if (currentFiltered.any { it.streamKey == item.streamKey } && currentFiltered.size >= 2) {
+                    currentFiltered
+                } else {
+                    runCatching { repo.observeLiveChannels("", false).first() }.getOrDefault(currentFiltered)
+                }
+                baseList.take(300).map { ch ->
+                    PlaybackRequest(
+                        streamKey = ch.streamKey,
+                        title = ch.title,
+                        subtitle = ch.category,
+                        streamUrl = ch.streamUrl,
+                        logoUrl = ch.logoUrl,
+                        mediaType = MediaType.LIVE,
+                        userAgent = ch.userAgent
+                    )
+                }
+            } else emptyList()
+
+            val epQueue = if (item.mediaType == MediaType.SERIES) {
+                activeSeriesEpisodes.value.filter { it.streamUrl.isNotBlank() }.map { ep ->
+                    PlaybackRequest(
+                        streamKey = ep.streamKey,
+                        title = ep.title,
+                        subtitle = "${ep.seriesName} • T${ep.seasonNumber} E${ep.episodeNumber}",
+                        streamUrl = ep.streamUrl,
+                        logoUrl = ep.logoUrl,
+                        mediaType = MediaType.SERIES,
+                        userAgent = ep.userAgent,
+                        seriesName = ep.seriesName,
+                        seasonNumber = ep.seasonNumber,
+                        episodeNumber = ep.episodeNumber
+                    )
+                }
+            } else emptyList()
+
+            val partnerReq = multiviewPartner?.let { p ->
                 PlaybackRequest(
-                    streamKey = ch.streamKey,
-                    title = ch.title,
-                    subtitle = ch.category,
-                    streamUrl = ch.streamUrl,
-                    logoUrl = ch.logoUrl,
+                    streamKey = p.streamKey,
+                    title = p.title,
+                    subtitle = p.category,
+                    streamUrl = p.streamUrl,
+                    logoUrl = p.logoUrl,
                     mediaType = MediaType.LIVE,
-                    userAgent = ch.userAgent
+                    userAgent = p.userAgent
                 )
             }
-        } else emptyList()
 
-        val epQueue = if (item.mediaType == MediaType.SERIES) {
-            activeSeriesEpisodes.value.filter { it.streamUrl.isNotBlank() }.map { ep ->
-                PlaybackRequest(
-                    streamKey = ep.streamKey,
-                    title = ep.title,
-                    subtitle = "${ep.seriesName} • T${ep.seasonNumber} E${ep.episodeNumber}",
-                    streamUrl = ep.streamUrl,
-                    logoUrl = ep.logoUrl,
-                    mediaType = MediaType.SERIES,
-                    userAgent = ep.userAgent,
-                    seriesName = ep.seriesName,
-                    seasonNumber = ep.seasonNumber,
-                    episodeNumber = ep.episodeNumber
-                )
+            if (item.mediaType == MediaType.LIVE) {
+                repo.settingsRepo.recordLiveChannelVisit(item.streamKey)
             }
-        } else emptyList()
 
-        val partnerReq = multiviewPartner?.let { p ->
-            PlaybackRequest(
-                streamKey = p.streamKey,
-                title = p.title,
-                subtitle = p.category,
-                streamUrl = p.streamUrl,
-                logoUrl = p.logoUrl,
-                mediaType = MediaType.LIVE,
-                userAgent = p.userAgent
+            _selectedDetailItem.value = null
+            _activePlayback.value = PlaybackRequest(
+                streamKey = item.streamKey,
+                title = item.title,
+                subtitle = if (item.mediaType == MediaType.SERIES && item.seasonNumber > 0) {
+                    "${item.seriesName} • T${item.seasonNumber} E${item.episodeNumber}"
+                } else {
+                    item.category
+                },
+                streamUrl = item.streamUrl,
+                logoUrl = item.logoUrl,
+                mediaType = item.mediaType,
+                userAgent = item.userAgent,
+                seriesName = item.seriesName,
+                seasonNumber = item.seasonNumber,
+                episodeNumber = item.episodeNumber,
+                startPositionMs = if (item.mediaType == MediaType.LIVE) 0L else savedPos,
+                episodeQueue = epQueue,
+                liveChannelQueue = liveQueue,
+                initialMultiviewSecond = partnerReq
             )
         }
-
-        if (item.mediaType == MediaType.LIVE) {
-            viewModelScope.launch { repo.settingsRepo.recordLiveChannelVisit(item.streamKey) }
-        }
-
-        _selectedDetailItem.value = null
-        _activePlayback.value = PlaybackRequest(
-            streamKey = item.streamKey,
-            title = item.title,
-            subtitle = if (item.mediaType == MediaType.SERIES && item.seasonNumber > 0) {
-                "${item.seriesName} • T${item.seasonNumber} E${item.episodeNumber}"
-            } else {
-                item.category
-            },
-            streamUrl = item.streamUrl,
-            logoUrl = item.logoUrl,
-            mediaType = item.mediaType,
-            userAgent = item.userAgent,
-            seriesName = item.seriesName,
-            seasonNumber = item.seasonNumber,
-            episodeNumber = item.episodeNumber,
-            startPositionMs = if (item.mediaType == MediaType.LIVE) 0L else savedPos,
-            episodeQueue = epQueue,
-            liveChannelQueue = liveQueue,
-            initialMultiviewSecond = partnerReq
-        )
     }
 
     fun playFromWatchProgress(wp: WatchProgressEntity) {

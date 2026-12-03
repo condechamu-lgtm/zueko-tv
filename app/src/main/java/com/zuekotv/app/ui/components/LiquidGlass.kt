@@ -35,9 +35,12 @@ import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -375,14 +378,14 @@ fun GlassFocusableCard(
     }
 
     val borderWidth: Dp = when {
-        isFocused -> 3.dp
-        selected -> 1.8.dp
+        isFocused -> 3.2.dp
+        selected -> 2.dp
         else -> 1.dp
     }
     val borderBrush = remember(isFocused, selected) {
         when {
             isFocused -> Brush.linearGradient(listOf(Color.White, ZuekoCyan, ZuekoSky, Color.White))
-            selected -> Brush.linearGradient(listOf(ZuekoCyan.copy(alpha = 0.9f), ZuekoViolet.copy(alpha = 0.75f)))
+            selected -> Brush.linearGradient(listOf(ZuekoCyan.copy(alpha = 0.95f), ZuekoViolet.copy(alpha = 0.80f)))
             else -> Brush.linearGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.08f)))
         }
     }
@@ -393,7 +396,7 @@ fun GlassFocusableCard(
         modifier = modifier
             .scale(scale)
             .shadow(
-                elevation = if (isFocused) 18.dp else 6.dp,
+                elevation = if (isFocused) 20.dp else 6.dp,
                 shape = shape,
                 clip = false,
                 ambientColor = if (isFocused) ZuekoCyan else Color.Black,
@@ -401,7 +404,6 @@ fun GlassFocusableCard(
             )
             .clip(shape)
             .background(bgBrush)
-            .border(width = borderWidth, brush = borderBrush, shape = shape)
             .onFocusChanged { state -> isFocused = state.isFocused }
             .clickable(
                 interactionSource = interactionSource,
@@ -410,6 +412,21 @@ fun GlassFocusableCard(
             )
     ) {
         content(isFocused)
+        // Draw high-contrast focus/selection border OVER opaque artwork & thumbnails for unmistakable TV D-Pad visibility
+        if (isFocused) {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .border(width = 4.6.dp, color = Color.Black.copy(alpha = 0.55f), shape = shape)
+                    .border(width = borderWidth, brush = borderBrush, shape = shape)
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .border(width = borderWidth, brush = borderBrush, shape = shape)
+            )
+        }
     }
 }
 
@@ -599,22 +616,34 @@ fun GlassTvSlider(
     valueRange: ClosedFloatingPointRange<Float>,
     onValueChange: (Float) -> Unit,
     modifier: Modifier = Modifier,
-    stepsCount: Int = 25
+    stepsCount: Int = 25,
+    formatValue: ((Float) -> String)? = null
 ) {
     var isFocused by remember { mutableStateOf(false) }
+    var localValue by remember { mutableFloatStateOf(value.coerceIn(valueRange.start, valueRange.endInclusive)) }
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+
+    LaunchedEffect(value) {
+        val clamped = value.coerceIn(valueRange.start, valueRange.endInclusive)
+        if (kotlin.math.abs(localValue - clamped) > 0.0005f) {
+            localValue = clamped
+        }
+    }
+
     val shape = RoundedCornerShape(14.dp)
     val stepDelta = (valueRange.endInclusive - valueRange.start) / stepsCount.coerceAtLeast(5).toFloat()
+    val displayText = formatValue?.invoke(localValue) ?: valueText
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
             .background(
-                if (isFocused) Color(0xFF0F3B5E).copy(alpha = 0.55f)
+                if (isFocused) Color(0xFF0F3B5E).copy(alpha = 0.60f)
                 else Color.White.copy(alpha = 0.04f)
             )
             .border(
-                width = if (isFocused) 2.8.dp else 1.dp,
+                width = if (isFocused) 3.dp else 1.dp,
                 brush = if (isFocused) {
                     Brush.linearGradient(listOf(Color.White, ZuekoCyan, Color.White))
                 } else {
@@ -627,15 +656,17 @@ fun GlassTvSlider(
                 when (ev.key) {
                     Key.DirectionLeft, Key.Minus -> {
                         if (ev.type == KeyEventType.KeyDown) {
-                            val next = (value - stepDelta).coerceIn(valueRange.start, valueRange.endInclusive)
-                            onValueChange(next)
+                            val next = (localValue - stepDelta).coerceIn(valueRange.start, valueRange.endInclusive)
+                            localValue = next
+                            latestOnValueChange(next)
                         }
                         true
                     }
                     Key.DirectionRight, Key.Plus, Key.Equals -> {
                         if (ev.type == KeyEventType.KeyDown) {
-                            val next = (value + stepDelta).coerceIn(valueRange.start, valueRange.endInclusive)
-                            onValueChange(next)
+                            val next = (localValue + stepDelta).coerceIn(valueRange.start, valueRange.endInclusive)
+                            localValue = next
+                            latestOnValueChange(next)
                         }
                         true
                     }
@@ -658,15 +689,18 @@ fun GlassTvSlider(
                     fontSize = 13.sp
                 )
                 Text(
-                    text = if (isFocused) "◀ $valueText ▶" else valueText,
+                    text = if (isFocused) "◀ $displayText ▶" else displayText,
                     color = if (isFocused) ZuekoCyan else ZuekoSky,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp
                 )
             }
             Slider(
-                value = value.coerceIn(valueRange.start, valueRange.endInclusive),
-                onValueChange = onValueChange,
+                value = localValue.coerceIn(valueRange.start, valueRange.endInclusive),
+                onValueChange = { next ->
+                    localValue = next
+                    latestOnValueChange(next)
+                },
                 valueRange = valueRange,
                 colors = SliderDefaults.colors(
                     thumbColor = if (isFocused) Color.White else ZuekoCyan,

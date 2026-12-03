@@ -290,7 +290,8 @@ fun SettingsScreen(
                         value = settings.backgroundBlur,
                         valueRange = 0.0f..1.0f,
                         onValueChange = onUpdateBackgroundBlur,
-                        stepsCount = 25
+                        stepsCount = 25,
+                        formatValue = { "${(it * 100).roundToInt()}%" }
                     )
 
                     GlassTvSlider(
@@ -299,7 +300,8 @@ fun SettingsScreen(
                         value = settings.backgroundDim,
                         valueRange = 0.05f..0.94f,
                         onValueChange = onUpdateBackgroundDim,
-                        stepsCount = 25
+                        stepsCount = 25,
+                        formatValue = { "${(it * 100).roundToInt()}%" }
                     )
 
                     GlassTvSlider(
@@ -308,7 +310,8 @@ fun SettingsScreen(
                         value = settings.glassOpacity,
                         valueRange = 0.06f..0.55f,
                         onValueChange = onUpdateGlassOpacity,
-                        stepsCount = 25
+                        stepsCount = 25,
+                        formatValue = { "${(it * 100).roundToInt()}%" }
                     )
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -521,7 +524,7 @@ private fun BundledWallpaperThumbnail(
         onClick = onClick,
         selected = selected,
         shape = RoundedCornerShape(14.dp),
-        focusScale = 1.06f,
+        focusScale = 1.07f,
         modifier = modifier.aspectRatio(1.45f)
     ) { isFocused ->
         Box(modifier = Modifier.fillMaxSize()) {
@@ -531,13 +534,33 @@ private fun BundledWallpaperThumbnail(
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
+            if (selected || isFocused) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (selected) ZuekoEmerald.copy(alpha = 0.92f)
+                            else ZuekoCyan.copy(alpha = 0.92f)
+                        )
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (selected) "✓ Activo" else "OK",
+                        color = Color(0xFF020617),
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 10.sp
+                    )
+                }
+            }
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.80f))
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.84f))
                         )
                     )
                     .padding(horizontal = 8.dp, vertical = 5.dp)

@@ -76,6 +76,7 @@ import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalConfiguration
@@ -537,8 +538,8 @@ fun ProPlayerScreen(
         }
     }
 
-    // Keep D-Pad focus deterministic across fullscreen player, HUD, and Channel Drawer
-    LaunchedEffect(hudVisible, showChannelDrawer) {
+    // Keep D-Pad focus deterministic across fullscreen player, channel zapping, HUD, and Channel Drawer
+    LaunchedEffect(request.streamKey, hudVisible, showChannelDrawer) {
         when {
             showChannelDrawer -> Unit // Drawer focuses active channel itself
             hudVisible && isTv -> {
@@ -633,102 +634,122 @@ fun ProPlayerScreen(
             .fillMaxSize()
             .background(Color.Black)
             .focusRequester(rootFocusRequester)
-            .onKeyEvent { ev ->
-                if (ev.type != KeyEventType.KeyUp) return@onKeyEvent false
-                if (isTouchLocked) return@onKeyEvent true
+            .onPreviewKeyEvent { ev ->
+                if (isTouchLocked) return@onPreviewKeyEvent true
+                val isKeyUp = ev.type == KeyEventType.KeyUp
+                val fullscreenIdle = !hudVisible && !showChannelDrawer && fatalStreamError == null
+
                 when (ev.key) {
                     Key.ChannelUp, Key.PageUp -> {
                         if (request.mediaType == MediaType.LIVE && !isMultiview) {
-                            zapLiveChannel(-1)
+                            if (isKeyUp) zapLiveChannel(-1)
                             true
                         } else false
                     }
                     Key.ChannelDown, Key.PageDown -> {
                         if (request.mediaType == MediaType.LIVE && !isMultiview) {
-                            zapLiveChannel(+1)
+                            if (isKeyUp) zapLiveChannel(+1)
                             true
                         } else false
                     }
                     Key.DirectionUp -> {
-                        if (!hudVisible && !showChannelDrawer && request.mediaType == MediaType.LIVE && !isMultiview) {
-                            zapLiveChannel(-1)
+                        if (fullscreenIdle && request.mediaType == MediaType.LIVE && !isMultiview) {
+                            if (isKeyUp) zapLiveChannel(-1)
                             true
                         } else false
                     }
                     Key.DirectionDown -> {
-                        if (!hudVisible && !showChannelDrawer && request.mediaType == MediaType.LIVE && !isMultiview) {
-                            zapLiveChannel(+1)
+                        if (fullscreenIdle && request.mediaType == MediaType.LIVE && !isMultiview) {
+                            if (isKeyUp) zapLiveChannel(+1)
                             true
                         } else false
                     }
                     Key.DirectionLeft -> {
-                        if (isMultiview) {
-                            activeAudioSlot = 0
-                            gestureOverlayText = "Audio: Pantalla 1 (${request.title})"
-                            gestureOverlayTick++
-                            true
-                        } else if (!hudVisible && !showChannelDrawer && request.mediaType == MediaType.LIVE) {
-                            if (request.liveChannelQueue.isNotEmpty()) {
-                                showChannelDrawer = true
-                            } else {
-                                hudVisible = true
-                                hudInteractionTick++
+                        if (isMultiview && fullscreenIdle) {
+                            if (isKeyUp) {
+                                activeAudioSlot = 0
+                                gestureOverlayText = "Audio: Pantalla 1 (${request.title})"
+                                gestureOverlayTick++
                             }
                             true
-                        } else if (!hudVisible && !showChannelDrawer && request.mediaType != MediaType.LIVE) {
-                            primaryPlayer.seekTo((primaryPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                            gestureOverlayText = "⏪ -10s"
-                            gestureOverlayTick++
+                        } else if (fullscreenIdle && request.mediaType == MediaType.LIVE) {
+                            if (isKeyUp) {
+                                if (request.liveChannelQueue.isNotEmpty()) {
+                                    showChannelDrawer = true
+                                } else {
+                                    hudVisible = true
+                                    hudInteractionTick++
+                                }
+                            }
+                            true
+                        } else if (fullscreenIdle && request.mediaType != MediaType.LIVE) {
+                            if (isKeyUp) {
+                                primaryPlayer.seekTo((primaryPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                                gestureOverlayText = "⏪ -10s"
+                                gestureOverlayTick++
+                            }
                             true
                         } else false
                     }
                     Key.DirectionRight -> {
-                        if (isMultiview) {
-                            activeAudioSlot = 1
-                            gestureOverlayText = "Audio: Pantalla 2 (${secondChannelReq?.title ?: ""})"
-                            gestureOverlayTick++
+                        if (isMultiview && fullscreenIdle) {
+                            if (isKeyUp) {
+                                activeAudioSlot = 1
+                                gestureOverlayText = "Audio: Pantalla 2 (${secondChannelReq?.title ?: ""})"
+                                gestureOverlayTick++
+                            }
                             true
-                        } else if (!hudVisible && !showChannelDrawer && request.mediaType == MediaType.LIVE) {
-                            hudVisible = true
-                            hudInteractionTick++
+                        } else if (fullscreenIdle && request.mediaType == MediaType.LIVE) {
+                            if (isKeyUp) {
+                                hudVisible = true
+                                hudInteractionTick++
+                            }
                             true
-                        } else if (!hudVisible && !showChannelDrawer && request.mediaType != MediaType.LIVE) {
-                            primaryPlayer.seekTo(primaryPlayer.currentPosition + 10_000L)
-                            gestureOverlayText = "⏩ +10s"
-                            gestureOverlayTick++
+                        } else if (fullscreenIdle && request.mediaType != MediaType.LIVE) {
+                            if (isKeyUp) {
+                                primaryPlayer.seekTo(primaryPlayer.currentPosition + 10_000L)
+                                gestureOverlayText = "⏩ +10s"
+                                gestureOverlayTick++
+                            }
                             true
                         } else false
                     }
                     Key.Guide -> {
                         if (request.liveChannelQueue.isNotEmpty()) {
-                            showChannelDrawer = !showChannelDrawer
+                            if (isKeyUp) showChannelDrawer = !showChannelDrawer
                             true
                         } else false
                     }
                     Key.Menu, Key.Info -> {
-                        showChannelDrawer = false
-                        hudVisible = !hudVisible
-                        hudInteractionTick++
+                        if (isKeyUp) {
+                            showChannelDrawer = false
+                            hudVisible = !hudVisible
+                            hudInteractionTick++
+                        }
                         true
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                        if (!hudVisible && !showChannelDrawer) {
-                            if (request.mediaType == MediaType.LIVE && request.liveChannelQueue.isNotEmpty() && !isMultiview) {
-                                showChannelDrawer = true
-                            } else {
-                                hudVisible = true
-                                hudInteractionTick++
+                        if (fullscreenIdle) {
+                            if (isKeyUp) {
+                                if (request.mediaType == MediaType.LIVE && request.liveChannelQueue.isNotEmpty() && !isMultiview) {
+                                    showChannelDrawer = true
+                                } else {
+                                    hudVisible = true
+                                    hudInteractionTick++
+                                }
                             }
                             true
                         } else false
                     }
                     Key.MediaPlayPause, Key.Spacebar -> {
-                        if (primaryPlayer.isPlaying) primaryPlayer.pause() else primaryPlayer.play()
+                        if (isKeyUp) {
+                            if (primaryPlayer.isPlaying) primaryPlayer.pause() else primaryPlayer.play()
+                        }
                         true
                     }
                     Key.MediaPrevious, Key.Captions -> {
                         if (request.mediaType == MediaType.LIVE) {
-                            onRecallLastChannel()
+                            if (isKeyUp) onRecallLastChannel()
                             true
                         } else false
                     }
@@ -1609,6 +1630,8 @@ private fun ExoSurfaceBox(
                 PlayerView(ctx).apply {
                     useController = false
                     keepScreenOn = true
+                    isFocusable = false
+                    isFocusableInTouchMode = false
                     this.player = player
                 }
             },

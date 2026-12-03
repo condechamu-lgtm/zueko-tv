@@ -81,7 +81,6 @@ jobs:
             gh release upload "${VERSION_TAG}" ZUEKO-TV.apk --clobber
             gh release edit "${VERSION_TAG}" \
               --title "ZUEKO TV ${VERSION_TAG}" \
-              --notes "${NOTES}" \
               --latest
           else
             gh release create "${VERSION_TAG}" ZUEKO-TV.apk \

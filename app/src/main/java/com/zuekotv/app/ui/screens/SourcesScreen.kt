@@ -360,10 +360,14 @@ fun GlassInput(
         onValueChange = onValueChange,
         label = { Text(label, color = ZuekoTextMuted, fontSize = 12.sp) },
         singleLine = true,
+        shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
         visualTransformation = if (isPassword) PasswordVisualTransformation() else androidx.compose.ui.text.input.VisualTransformation.None,
         colors = OutlinedTextFieldDefaults.colors(
             focusedBorderColor = ZuekoCyan,
-            unfocusedBorderColor = Color.White.copy(alpha = 0.22f),
+            unfocusedBorderColor = Color.White.copy(alpha = 0.24f),
+            focusedContainerColor = Color(0xFF0F3B5E).copy(alpha = 0.28f),
+            unfocusedContainerColor = Color.Transparent,
+            focusedLabelColor = ZuekoCyan,
             focusedTextColor = Color.White,
             unfocusedTextColor = Color.White,
             cursorColor = ZuekoCyan

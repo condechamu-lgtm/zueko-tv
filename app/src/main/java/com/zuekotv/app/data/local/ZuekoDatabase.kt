@@ -6,6 +6,8 @@ import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.TypeConverter
 import androidx.room.TypeConverters
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.SourceType
 import com.zuekotv.app.data.model.UserAgentPreset
@@ -41,7 +43,7 @@ class ZuekoTypeConverters {
         CategoryPrefEntity::class,
         EpgProgramEntity::class
     ],
-    version = 1,
+    version = 2,
     exportSchema = false
 )
 @TypeConverters(ZuekoTypeConverters::class)
@@ -52,6 +54,99 @@ abstract class ZuekoDatabase : RoomDatabase() {
         @Volatile
         private var INSTANCE: ZuekoDatabase? = null
 
+        private val MIGRATION_1_2 = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `playlist_sources_new` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `type` TEXT NOT NULL,
+                        `url` TEXT NOT NULL,
+                        `epgUrl` TEXT NOT NULL,
+                        `userAgentPreset` TEXT NOT NULL,
+                        `customUserAgent` TEXT NOT NULL,
+                        `autoUpdateHours` INTEGER NOT NULL,
+                        `isParentalLocked` INTEGER NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `lastSyncTimestamp` INTEGER NOT NULL,
+                        `itemCount` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `playlist_sources_new` (
+                        `id`, `name`, `type`, `url`, `epgUrl`, `userAgentPreset`,
+                        `customUserAgent`, `autoUpdateHours`, `isParentalLocked`,
+                        `isEnabled`, `lastSyncTimestamp`, `itemCount`
+                    )
+                    SELECT
+                        `id`, `name`, `type`, `url`, `epgUrl`, `userAgentPreset`,
+                        `customUserAgent`, `autoUpdateHours`, `isParentalLocked`,
+                        `isEnabled`, `lastSyncTimestamp`, `itemCount`
+                    FROM `playlist_sources`
+                    WHERE `type` IN ('M3U_URL', 'M3U_FILE')
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `playlist_sources`")
+                db.execSQL("ALTER TABLE `playlist_sources_new` RENAME TO `playlist_sources`")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `media_items_new` (
+                        `streamKey` TEXT NOT NULL,
+                        `sourceId` INTEGER NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `cleanTitle` TEXT NOT NULL,
+                        `mediaType` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `streamUrl` TEXT NOT NULL,
+                        `logoUrl` TEXT NOT NULL,
+                        `backdropUrl` TEXT NOT NULL,
+                        `epgChannelId` TEXT NOT NULL,
+                        `seriesName` TEXT NOT NULL,
+                        `seasonNumber` INTEGER NOT NULL,
+                        `episodeNumber` INTEGER NOT NULL,
+                        `genre` TEXT NOT NULL,
+                        `year` TEXT NOT NULL,
+                        `rating` TEXT NOT NULL,
+                        `synopsis` TEXT NOT NULL,
+                        `userAgent` TEXT NOT NULL,
+                        `isFavorite` INTEGER NOT NULL,
+                        `isDeadSignal` INTEGER NOT NULL,
+                        PRIMARY KEY(`streamKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    INSERT INTO `media_items_new` (
+                        `streamKey`, `sourceId`, `title`, `cleanTitle`, `mediaType`,
+                        `category`, `streamUrl`, `logoUrl`, `backdropUrl`, `epgChannelId`,
+                        `seriesName`, `seasonNumber`, `episodeNumber`, `genre`, `year`,
+                        `rating`, `synopsis`, `userAgent`, `isFavorite`, `isDeadSignal`
+                    )
+                    SELECT
+                        `streamKey`, `sourceId`, `title`, `cleanTitle`, `mediaType`,
+                        `category`, `streamUrl`, `logoUrl`, `backdropUrl`, `epgChannelId`,
+                        `seriesName`, `seasonNumber`, `episodeNumber`, `genre`, `year`,
+                        `rating`, `synopsis`, `userAgent`, `isFavorite`, `isDeadSignal`
+                    FROM `media_items`
+                    WHERE `sourceId` IN (SELECT `id` FROM `playlist_sources`)
+                    """.trimIndent()
+                )
+                db.execSQL("DROP TABLE `media_items`")
+                db.execSQL("ALTER TABLE `media_items_new` RENAME TO `media_items`")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_items_sourceId` ON `media_items` (`sourceId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_items_mediaType_isDeadSignal_category` ON `media_items` (`mediaType`, `isDeadSignal`, `category`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_items_mediaType_seriesName` ON `media_items` (`mediaType`, `seriesName`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_items_isFavorite` ON `media_items` (`isFavorite`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_items_epgChannelId` ON `media_items` (`epgChannelId`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_media_items_title` ON `media_items` (`title`)")
+            }
+        }
+
         fun getInstance(context: Context): ZuekoDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -59,6 +154,7 @@ abstract class ZuekoDatabase : RoomDatabase() {
                     ZuekoDatabase::class.java,
                     "zueko_tv.db"
                 )
+                    .addMigrations(MIGRATION_1_2)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

@@ -108,8 +108,6 @@ interface ZuekoDao {
             MAX(synopsis) AS synopsis,
             COUNT(*) AS episodeCount,
             MAX(sourceId) AS sourceId,
-            MAX(stremioMetaId) AS stremioMetaId,
-            MAX(xtreamSeriesId) AS xtreamSeriesId,
             MIN(streamKey) AS representativeKey
         FROM media_items
         WHERE mediaType = 'SERIES'

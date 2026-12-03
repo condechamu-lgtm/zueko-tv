@@ -24,8 +24,6 @@ import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
@@ -47,6 +45,7 @@ import com.zuekotv.app.data.local.PlaylistSourceEntity
 import com.zuekotv.app.data.model.UserAgentPreset
 import com.zuekotv.app.ui.components.GlassButton
 import com.zuekotv.app.ui.components.GlassFilterChip
+import com.zuekotv.app.ui.components.GlassIconButton
 import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.ZuekoIcons
 import com.zuekotv.app.ui.theme.ZuekoAmber
@@ -64,33 +63,18 @@ fun SourcesScreen(
     onOpenQrMagic: () -> Unit,
     onAddM3uUrl: (name: String, url: String, epgUrl: String, ua: UserAgentPreset, customUa: String, autoHours: Int) -> Unit,
     onAddM3uFile: (name: String, uri: Uri, ua: UserAgentPreset, customUa: String) -> Unit,
-    onAddXtream: (name: String, server: String, user: String, pass: String, ua: UserAgentPreset, customUa: String, autoHours: Int) -> Unit,
-    onAddStremioPlugin: (manifestUrl: String) -> Unit,
     onSyncSource: (PlaylistSourceEntity) -> Unit,
     onToggleLockSource: (PlaylistSourceEntity) -> Unit,
     onDeleteSource: (Long) -> Unit,
-    onLoadDemoCatalog: () -> Unit
+    onShowToast: (String) -> Unit
 ) {
-    var activeTab by remember { mutableIntStateOf(0) } // 0 = M3U, 1 = Xtream, 2 = Stremio Plugins
-
-    // Shared User-Agent & Auto-Sync States
     var uaPreset by remember { mutableStateOf(UserAgentPreset.DEFAULT) }
     var customUa by remember { mutableStateOf("") }
     var autoHours by remember { mutableIntStateOf(12) }
 
-    // M3U form
     var m3uName by remember { mutableStateOf("") }
     var m3uUrl by remember { mutableStateOf("") }
     var m3uEpg by remember { mutableStateOf("") }
-
-    // Xtream form
-    var xtName by remember { mutableStateOf("") }
-    var xtServer by remember { mutableStateOf("") }
-    var xtUser by remember { mutableStateOf("") }
-    var xtPass by remember { mutableStateOf("") }
-
-    // Stremio form
-    var stremioUrl by remember { mutableStateOf("") }
 
     val localM3uPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -105,7 +89,7 @@ fun SourcesScreen(
         contentPadding = PaddingValues(horizontal = 22.dp, vertical = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Header + QR Magic Upload Hero
+        // 1. Header
         item {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -114,13 +98,13 @@ fun SourcesScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Fuentes y Plugins",
+                        text = "Listas",
                         fontSize = 24.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White
                     )
                     Text(
-                        text = "Motor híbrido: M3U/M3U8 (30.000+ entradas), Xtream Codes, EPG XMLTV y Plugins Stremio",
+                        text = "Motor M3U / M3U8 de alta velocidad (IPTV en vivo, Películas VOD, Series y guía EPG XMLTV)",
                         fontSize = 12.sp,
                         color = ZuekoTextSecondary
                     )
@@ -135,7 +119,7 @@ fun SourcesScreen(
             }
         }
 
-        // 2. Magic QR Card (Phone -> TV)
+        // 2. QR Celular Card (Simplified to M3U & Wallpaper)
         item {
             GlassPanel(modifier = Modifier.fillMaxWidth(), extraOpacityBoost = 0.08f) {
                 Row(
@@ -145,21 +129,21 @@ fun SourcesScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Carga Mágica por Código QR (Celular → TV)",
+                            text = "QR Celular (Enviar M3U y Fondo al TV)",
                             color = ZuekoCyan,
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Escanea el QR con tu teléfono en la misma red Wi-Fi para pegar URLs largas M3U, cuentas Xtream, plugins Stremio o subir tu fondo de pantalla al instante.",
+                            text = "Escanea el QR con tu teléfono en la misma red Wi-Fi para pegar enlaces M3U / M3U8, subir archivos .m3u o cambiar el fondo de pantalla al instante.",
                             color = ZuekoTextSecondary,
                             fontSize = 13.sp
                         )
                     }
                     Spacer(Modifier.width(14.dp))
                     GlassButton(
-                        text = "Agregar desde celular",
+                        text = "QR Celular",
                         icon = ZuekoIcons.QrCode,
                         accent = true,
                         onClick = onOpenQrMagic
@@ -168,154 +152,74 @@ fun SourcesScreen(
             }
         }
 
-        // 3. Source Type Tabs
-        item {
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                GlassFilterChip(
-                    label = "Lista M3U / M3U8",
-                    selected = activeTab == 0,
-                    onClick = { activeTab = 0 }
-                )
-                GlassFilterChip(
-                    label = "Xtream Codes",
-                    selected = activeTab == 1,
-                    onClick = { activeTab = 1 }
-                )
-                GlassFilterChip(
-                    label = "Plugins estilo Stremio",
-                    selected = activeTab == 2,
-                    onClick = { activeTab = 2 }
-                )
-            }
-        }
-
-        // 4. Active Form Panel
+        // 3. M3U / M3U8 URL + Local File Form
         item {
             GlassPanel(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    when (activeTab) {
-                        0 -> {
-                            Text("Agregar Lista M3U / M3U8 (URL o Archivo Local)", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 16.sp)
-                            GlassInput(value = m3uName, onValueChange = { m3uName = it }, label = "Nombre de la lista (Ej: Mi IPTV)")
-                            GlassInput(value = m3uUrl, onValueChange = { m3uUrl = it }, label = "URL de la lista (.m3u / .m3u8)")
-                            GlassInput(value = m3uEpg, onValueChange = { m3uEpg = it }, label = "URL Guía EPG XMLTV (opcional)")
+                    Text(
+                        text = "Agregar Lista M3U / M3U8 (URL o Archivo Local)",
+                        fontWeight = FontWeight.Bold,
+                        color = Color.White,
+                        fontSize = 16.sp
+                    )
+                    GlassInput(
+                        value = m3uName,
+                        onValueChange = { m3uName = it },
+                        label = "Nombre de la lista (Ej: Mi IPTV M3U)"
+                    )
+                    GlassInput(
+                        value = m3uUrl,
+                        onValueChange = { m3uUrl = it },
+                        label = "URL de la lista (.m3u / .m3u8)"
+                    )
+                    GlassInput(
+                        value = m3uEpg,
+                        onValueChange = { m3uEpg = it },
+                        label = "URL Guía EPG XMLTV (opcional)"
+                    )
 
-                            UserAgentAndSyncSelector(
-                                uaPreset = uaPreset,
-                                customUa = customUa,
-                                autoHours = autoHours,
-                                onSelectUa = { uaPreset = it },
-                                onCustomUaChange = { customUa = it },
-                                onSelectHours = { autoHours = it }
-                            )
+                    UserAgentAndSyncSelector(
+                        uaPreset = uaPreset,
+                        customUa = customUa,
+                        autoHours = autoHours,
+                        onSelectUa = { uaPreset = it },
+                        onCustomUaChange = { customUa = it },
+                        onSelectHours = { autoHours = it }
+                    )
 
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                GlassButton(
-                                    text = "Conectar URL M3U",
-                                    icon = Icons.Default.Add,
-                                    accent = true,
-                                    enabled = m3uUrl.isNotBlank() && !isSyncing,
-                                    onClick = {
-                                        onAddM3uUrl(m3uName, m3uUrl, m3uEpg, uaPreset, customUa, autoHours)
-                                        m3uName = ""
-                                        m3uUrl = ""
-                                    }
-                                )
-                                GlassButton(
-                                    text = "Elegir archivo .m3u local",
-                                    onClick = { localM3uPicker.launch(arrayOf("*/*")) }
-                                )
-                                GlassButton(
-                                    text = "Cargar Demo Legal",
-                                    onClick = onLoadDemoCatalog
-                                )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        GlassButton(
+                            text = "Agregar URL M3U",
+                            icon = Icons.Default.Add,
+                            accent = true,
+                            enabled = m3uUrl.isNotBlank() && !isSyncing,
+                            onClick = {
+                                onAddM3uUrl(m3uName, m3uUrl, m3uEpg, uaPreset, customUa, autoHours)
+                                m3uName = ""
+                                m3uUrl = ""
                             }
-                        }
-
-                        1 -> {
-                            Text("Conectar Servidor Xtream Codes", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 16.sp)
-                            GlassInput(value = xtName, onValueChange = { xtName = it }, label = "Nombre (Ej: Servidor Principal)")
-                            GlassInput(value = xtServer, onValueChange = { xtServer = it }, label = "URL Servidor (Ej: http://servidor.com:8080)")
-                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
-                                GlassInput(
-                                    value = xtUser,
-                                    onValueChange = { xtUser = it },
-                                    label = "Usuario",
-                                    modifier = Modifier.weight(1f)
-                                )
-                                GlassInput(
-                                    value = xtPass,
-                                    onValueChange = { xtPass = it },
-                                    label = "Contraseña",
-                                    isPassword = true,
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-
-                            UserAgentAndSyncSelector(
-                                uaPreset = uaPreset,
-                                customUa = customUa,
-                                autoHours = autoHours,
-                                onSelectUa = { uaPreset = it },
-                                onCustomUaChange = { customUa = it },
-                                onSelectHours = { autoHours = it }
-                            )
-
-                            GlassButton(
-                                text = "Conectar Xtream Codes",
-                                icon = Icons.Default.Add,
-                                accent = true,
-                                enabled = xtServer.isNotBlank() && xtUser.isNotBlank() && !isSyncing,
-                                onClick = {
-                                    onAddXtream(xtName, xtServer, xtUser, xtPass, uaPreset, customUa, autoHours)
-                                    xtName = ""
-                                    xtServer = ""
-                                    xtUser = ""
-                                    xtPass = ""
-                                }
-                            )
-                        }
-
-                        2 -> {
-                            Text("Instalar Plugin HTTP estilo Stremio", fontWeight = FontWeight.Bold, color = Color.White, fontSize = 16.sp)
-                            Text(
-                                text = "Pega la URL de cualquier manifest.json compatible con Stremio (soporta catálogos, pósteres, metadatos y streams directos HTTP / HLS .m3u8 / .mp4 / Debrid).",
-                                color = ZuekoTextSecondary,
-                                fontSize = 13.sp
-                            )
-                            GlassInput(
-                                value = stremioUrl,
-                                onValueChange = { stremioUrl = it },
-                                label = "URL del manifest.json (https://.../manifest.json)"
-                            )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                GlassButton(
-                                    text = "Instalar Plugin",
-                                    icon = ZuekoIcons.Plugins,
-                                    accent = true,
-                                    enabled = stremioUrl.isNotBlank() && !isSyncing,
-                                    onClick = {
-                                        onAddStremioPlugin(stremioUrl)
-                                        stremioUrl = ""
+                        )
+                        GlassButton(
+                            text = "Importar archivo .m3u / .m3u8",
+                            onClick = {
+                                runCatching { localM3uPicker.launch(arrayOf("*/*")) }
+                                    .onFailure {
+                                        onShowToast("Sin explorador local en este TV; usa 'QR Celular' para subir tu archivo .m3u")
                                     }
-                                )
-                                GlassButton(
-                                    text = "Probar Catálogo Oficial Cinemeta",
-                                    onClick = {
-                                        onAddStremioPlugin("https://v3-cinemeta.strem.io/manifest.json")
-                                    }
-                                )
                             }
-                        }
+                        )
                     }
                 }
             }
         }
 
-        // 5. Installed Sources & Plugins List
+        // 4. Saved M3U Lists
         item {
             Text(
-                text = "Fuentes y Plugins activos (${sources.size})",
+                text = "Tus listas M3U guardadas (${sources.size})",
                 fontWeight = FontWeight.Bold,
                 fontSize = 18.sp,
                 color = Color.White
@@ -326,7 +230,7 @@ fun SourcesScreen(
             item {
                 GlassPanel(modifier = Modifier.fillMaxWidth()) {
                     Text(
-                        text = "No has agregado ninguna lista o plugin todavía.",
+                        text = "No has agregado ninguna lista M3U / M3U8 todavía.",
                         color = ZuekoTextSecondary,
                         modifier = Modifier.padding(18.dp)
                     )
@@ -374,20 +278,25 @@ fun SourcesScreen(
                             )
                         }
 
-                        Row {
-                            IconButton(onClick = { onToggleLockSource(src) }) {
-                                Icon(
-                                    Icons.Default.Lock,
-                                    contentDescription = "Control Parental",
-                                    tint = if (src.isParentalLocked) ZuekoAmber else ZuekoTextMuted
-                                )
-                            }
-                            IconButton(onClick = { onSyncSource(src) }) {
-                                Icon(Icons.Default.Refresh, contentDescription = "Actualizar", tint = ZuekoCyan)
-                            }
-                            IconButton(onClick = { onDeleteSource(src.id) }) {
-                                Icon(Icons.Default.Delete, contentDescription = "Eliminar", tint = ZuekoRose)
-                            }
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GlassIconButton(
+                                icon = Icons.Default.Lock,
+                                contentDescription = "Control Parental",
+                                tint = if (src.isParentalLocked) ZuekoAmber else ZuekoTextMuted,
+                                onClick = { onToggleLockSource(src) }
+                            )
+                            GlassIconButton(
+                                icon = Icons.Default.Refresh,
+                                contentDescription = "Actualizar",
+                                tint = ZuekoCyan,
+                                onClick = { onSyncSource(src) }
+                            )
+                            GlassIconButton(
+                                icon = Icons.Default.Delete,
+                                contentDescription = "Eliminar",
+                                tint = ZuekoRose,
+                                onClick = { onDeleteSource(src.id) }
+                            )
                         }
                     }
                 }
@@ -407,7 +316,7 @@ private fun UserAgentAndSyncSelector(
     onSelectHours: (Int) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("User-Agent (para destrabar proveedores):", color = ZuekoTextSecondary, fontSize = 12.sp)
+        Text("User-Agent (compatibilidad con proveedores M3U):", color = ZuekoTextSecondary, fontSize = 12.sp)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             UserAgentPreset.entries.forEach { preset ->
                 GlassFilterChip(

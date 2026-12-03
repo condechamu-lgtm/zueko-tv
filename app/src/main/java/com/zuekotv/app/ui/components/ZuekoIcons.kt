@@ -94,27 +94,18 @@ object ZuekoIcons {
         }
     }
 
-    val Plugins: ImageVector by lazy {
-        buildIcon("Plugins") {
+    val Playlists: ImageVector by lazy {
+        buildIcon("Playlists") {
             path(
                 stroke = SolidColor(Color.White),
                 strokeLineWidth = 2f,
                 strokeLineCap = StrokeCap.Round,
                 strokeLineJoin = StrokeJoin.Round
             ) {
-                moveTo(10f, 4f)
-                lineTo(14f, 4f)
-                lineTo(14f, 7f)
-                lineTo(19f, 7f)
-                lineTo(19f, 12f)
-                lineTo(21f, 12f)
-                lineTo(21f, 15f)
-                lineTo(19f, 15f)
-                lineTo(19f, 20f)
-                lineTo(5f, 20f)
-                lineTo(5f, 7f)
-                lineTo(10f, 7f)
-                close()
+                moveTo(4f, 6f); lineTo(15f, 6f)
+                moveTo(4f, 11f); lineTo(15f, 11f)
+                moveTo(4f, 16f); lineTo(11f, 16f)
+                moveTo(15f, 14f); lineTo(20f, 17f); lineTo(15f, 20f); close()
             }
         }
     }

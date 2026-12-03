@@ -14,15 +14,11 @@ import com.zuekotv.app.data.local.ZuekoDatabase
 import com.zuekotv.app.data.model.AiRecommendation
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.SourceType
-import com.zuekotv.app.data.model.StremioDetailedMeta
-import com.zuekotv.app.data.model.StremioStream
 import com.zuekotv.app.data.model.UpdateReleaseInfo
 import com.zuekotv.app.data.model.UserAgentPreset
 import com.zuekotv.app.data.parser.M3uStreamingParser
 import com.zuekotv.app.data.parser.XmlTvParser
 import com.zuekotv.app.data.prefs.AppSettingsRepository
-import com.zuekotv.app.data.remote.XtreamClient
-import com.zuekotv.app.data.stremio.StremioAddonManager
 import com.zuekotv.app.data.updater.AppUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -46,8 +42,6 @@ class ZuekoRepository(private val context: Context) {
     val dao = db.dao()
 
     val settingsRepo = AppSettingsRepository(context)
-    val xtreamClient = XtreamClient(httpClient)
-    val stremioManager = StremioAddonManager(httpClient)
     val groqAiService = GroqAiService(httpClient)
     val appUpdater = AppUpdater(context, httpClient)
     val backupManager = BackupManager(dao, settingsRepo)
@@ -83,7 +77,7 @@ class ZuekoRepository(private val context: Context) {
     fun observeActiveEpg(nowMs: Long): Flow<List<EpgProgramEntity>> =
         dao.observeActiveEpgWindow(nowMs, nowMs + 6 * 3600_000L)
 
-    // --- Add & Sync Sources ---
+    // --- Add & Sync M3U / M3U8 Sources ---
     suspend fun addM3uUrlSource(
         name: String,
         url: String,
@@ -148,51 +142,6 @@ class ZuekoRepository(private val context: Context) {
         }
     }
 
-    suspend fun addXtreamSource(
-        name: String,
-        serverUrl: String,
-        username: String,
-        password: String,
-        uaPreset: UserAgentPreset = UserAgentPreset.DEFAULT,
-        customUa: String = "",
-        autoUpdateHours: Int = 12
-    ): Result<Int> = withContext(Dispatchers.IO) {
-        runCatching {
-            val normalizedUrl = xtreamClient.normalizeServerUrl(serverUrl)
-            val source = PlaylistSourceEntity(
-                name = name.trim().ifBlank { "Xtream Codes" },
-                type = SourceType.XTREAM,
-                url = normalizedUrl,
-                username = username.trim(),
-                password = password.trim(),
-                userAgentPreset = uaPreset,
-                customUserAgent = customUa.trim(),
-                autoUpdateHours = autoUpdateHours
-            )
-            val id = dao.insertSource(source)
-            val withEpg = source.copy(id = id, epgUrl = xtreamClient.buildXmlTvUrl(source))
-            dao.updateSource(withEpg)
-            syncSource(withEpg)
-        }
-    }
-
-    suspend fun addStremioAddon(rawManifestUrl: String): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val manifest = stremioManager.fetchManifest(rawManifestUrl)
-            val source = PlaylistSourceEntity(
-                name = manifest.name,
-                type = SourceType.STREMIO_ADDON,
-                url = manifest.manifestUrl,
-                autoUpdateHours = 24,
-                addonId = manifest.id,
-                addonDescription = manifest.description
-            )
-            val id = dao.insertSource(source)
-            syncSource(source.copy(id = id))
-            manifest.name
-        }
-    }
-
     suspend fun syncSource(source: PlaylistSourceEntity): Int = withContext(Dispatchers.IO) {
         val favKeys = dao.getFavoriteStreamKeys().toHashSet()
         val deadKeys = dao.getDeadSignalStreamKeys().toHashSet()
@@ -250,26 +199,6 @@ class ZuekoRepository(private val context: Context) {
                         epgUrlToSync = summary.discoveredEpgUrl
                     }
                 }
-            }
-
-            SourceType.XTREAM -> {
-                insertedCount = xtreamClient.syncXtreamCatalog(
-                    source = source,
-                    existingFavorites = favKeys,
-                    existingDeadKeys = deadKeys
-                ) { batch ->
-                    dao.insertMediaBatch(batch)
-                }
-                if (epgUrlToSync.isBlank()) {
-                    epgUrlToSync = xtreamClient.buildXmlTvUrl(source)
-                }
-            }
-
-            SourceType.STREMIO_ADDON -> {
-                val manifest = stremioManager.fetchManifest(source.url)
-                val items = stremioManager.syncAddonCatalogsToEntities(source, manifest, favKeys)
-                items.chunked(500).forEach { dao.insertMediaBatch(it) }
-                insertedCount = items.size
             }
         }
 
@@ -332,38 +261,6 @@ class ZuekoRepository(private val context: Context) {
         dao.updateSource(updated)
     }
 
-    // --- Xtream & Stremio On-Demand Details / Streams ---
-    suspend fun loadXtreamEpisodesIfNeeded(group: SeriesGroupSummary): List<MediaItemEntity> =
-        withContext(Dispatchers.IO) {
-            if (group.xtreamSeriesId.isBlank()) return@withContext emptyList()
-            val src = dao.getSourceById(group.sourceId) ?: return@withContext emptyList()
-            val episodes = xtreamClient.fetchXtreamSeriesEpisodes(
-                source = src,
-                xtreamSeriesId = group.xtreamSeriesId,
-                seriesName = group.seriesName,
-                fallbackPoster = group.posterUrl,
-                category = group.category
-            )
-            if (episodes.isNotEmpty()) {
-                dao.insertMediaBatch(episodes)
-            }
-            episodes
-        }
-
-    suspend fun fetchStremioMeta(type: String, metaId: String): StremioDetailedMeta? =
-        withContext(Dispatchers.IO) {
-            val addons = dao.getAllSources().filter { it.type == SourceType.STREMIO_ADDON && it.isEnabled }
-            if (addons.isEmpty()) return@withContext null
-            stremioManager.fetchDetailedMeta(addons, type, metaId)
-        }
-
-    suspend fun resolveStremioStreams(type: String, videoId: String): List<StremioStream> =
-        withContext(Dispatchers.IO) {
-            val addons = dao.getAllSources().filter { it.type == SourceType.STREMIO_ADDON && it.isEnabled }
-            if (addons.isEmpty()) return@withContext emptyList()
-            stremioManager.resolveStreamsFromAddons(addons, type, videoId)
-        }
-
     // --- Favorites, Dead Signal ("Sin señal") & Watch Progress ---
     suspend fun toggleFavorite(streamKey: String, favorite: Boolean) {
         dao.setFavorite(streamKey, favorite)
@@ -414,7 +311,7 @@ class ZuekoRepository(private val context: Context) {
 
     suspend fun checkGitHubUpdates(): Result<UpdateReleaseInfo> = appUpdater.checkLatestRelease()
 
-    // --- Optional Open Demo Playlist Helper (only if user clicks "Cargar Demo Legal") ---
+    // --- Optional Open Demo Playlist Helper ---
     suspend fun installDemoOpenPlaylist(): Result<Int> {
         val demoM3u = """
             #EXTM3U
@@ -439,7 +336,7 @@ class ZuekoRepository(private val context: Context) {
         return withContext(Dispatchers.IO) {
             runCatching {
                 val source = PlaylistSourceEntity(
-                    name = "Canales y VOD Abiertos (Demo)",
+                    name = "Canales y VOD Abiertos (Demo M3U)",
                     type = SourceType.M3U_FILE,
                     url = ""
                 )

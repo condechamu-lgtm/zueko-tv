@@ -24,7 +24,6 @@ import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
@@ -42,6 +41,7 @@ import com.zuekotv.app.data.local.MediaItemEntity
 import com.zuekotv.app.data.local.WatchProgressEntity
 import com.zuekotv.app.ui.components.GlassButton
 import com.zuekotv.app.ui.components.GlassFocusableCard
+import com.zuekotv.app.ui.components.GlassIconButton
 import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.MediaArtwork
 import com.zuekotv.app.ui.components.ZuekoIcons
@@ -83,7 +83,7 @@ fun HomeScreen(
         contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // 1. Header + "¿Qué veo hoy?" + QR Magic Button (Responsive Portrait vs Landscape)
+        // 1. Header + "¿Qué veo hoy?" + QR Celular Button
         item {
             if (isPortrait) {
                 Column(
@@ -101,7 +101,7 @@ fun HomeScreen(
                             softWrap = false
                         )
                         Text(
-                            text = "IPTV • VOD • Series • Stremio Plugins",
+                            text = "IPTV • VOD • Series (M3U)",
                             fontSize = 12.sp,
                             color = ZuekoCyan,
                             fontWeight = FontWeight.Medium,
@@ -145,7 +145,7 @@ fun HomeScreen(
                             softWrap = false
                         )
                         Text(
-                            text = "IPTV • VOD • Series • Stremio Plugins",
+                            text = "IPTV • VOD • Series (M3U)",
                             fontSize = 12.sp,
                             color = ZuekoCyan,
                             fontWeight = FontWeight.Medium
@@ -187,14 +187,16 @@ fun HomeScreen(
                     },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
-                            IconButton(onClick = { onSearchQueryChange("") }) {
-                                Icon(Icons.Default.Close, contentDescription = "Limpiar", tint = Color.White)
-                            }
+                            GlassIconButton(
+                                icon = Icons.Default.Close,
+                                contentDescription = "Limpiar",
+                                onClick = { onSearchQueryChange("") }
+                            )
                         }
                     },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color.Transparent,
+                        focusedBorderColor = ZuekoCyan,
                         unfocusedBorderColor = Color.Transparent,
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White,
@@ -257,7 +259,7 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Conecta tus listas M3U/M3U8, credenciales Xtream Codes o Plugins HTTP estilo Stremio. En Android TV puedes enviarlas sin escribir usando el Código QR desde tu celular.",
+                            text = "Agrega tus listas M3U / M3U8 por URL o archivo local. En Google TV y Android TV puedes enviarlas sin escribir escaneando el botón 'QR Celular'.",
                             color = ZuekoTextSecondary,
                             fontSize = 14.sp
                         )
@@ -267,14 +269,14 @@ fun HomeScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             GlassButton(
-                                text = "Agregar desde celular (QR)",
+                                text = "QR Celular",
                                 icon = ZuekoIcons.QrCode,
                                 accent = true,
                                 onClick = onOpenQrMagic
                             )
                             GlassButton(
-                                text = "Configurar Fuentes y Plugins",
-                                icon = ZuekoIcons.Plugins,
+                                text = "Ir a Listas",
+                                icon = ZuekoIcons.Playlists,
                                 onClick = { onNavigate(AppDestination.SOURCES) }
                             )
                             GlassButton(
@@ -351,10 +353,10 @@ fun HomeScreen(
                     modifier = Modifier.width(210.dp)
                 )
                 QuickAccessGlassTile(
-                    title = "Fuentes y Plugins",
-                    subtitle = "$sourceCount conectadas",
+                    title = "Listas",
+                    subtitle = "$sourceCount guardadas",
                     accentColor = ZuekoCyan,
-                    icon = ZuekoIcons.Plugins,
+                    icon = ZuekoIcons.Playlists,
                     onClick = { onNavigate(AppDestination.SOURCES) },
                     modifier = Modifier.width(210.dp)
                 )
@@ -412,12 +414,16 @@ private fun ContinueWatchingCard(
                     title = wp.title,
                     modifier = Modifier.fillMaxSize()
                 )
-                IconButton(
+                GlassIconButton(
+                    icon = Icons.Default.Close,
+                    contentDescription = "Quitar",
                     onClick = onDismiss,
-                    modifier = Modifier.align(Alignment.TopEnd).size(30.dp)
-                ) {
-                    Icon(Icons.Default.Close, contentDescription = "Quitar", tint = Color.White, modifier = Modifier.size(16.dp))
-                }
+                    buttonSize = 30.dp,
+                    iconSize = 15.dp,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(6.dp)
+                )
                 LinearProgressIndicator(
                     progress = { fraction },
                     color = ZuekoCyan,

@@ -1,12 +1,12 @@
 package com.zuekotv.app
 
 import com.zuekotv.app.data.local.MediaItemEntity
+import com.zuekotv.app.data.model.BundledWallpaper
 import com.zuekotv.app.data.model.MediaType
+import com.zuekotv.app.data.model.SourceType
 import com.zuekotv.app.data.parser.M3uStreamingParser
 import com.zuekotv.app.data.prefs.AppSettingsRepository
-import com.zuekotv.app.data.stremio.StremioAddonManager
 import kotlinx.coroutines.runBlocking
-import okhttp3.OkHttpClient
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -103,20 +103,9 @@ class ZuekoEngineUnitTest {
     }
 
     @Test
-    fun stremioManifestUrlNormalization_handlesStremioSchemeAndBasePaths() {
-        val mgr = StremioAddonManager(OkHttpClient())
-        assertEquals(
-            "https://v3-cinemeta.strem.io/manifest.json",
-            mgr.normalizeManifestUrl("stremio://v3-cinemeta.strem.io/manifest.json")
-        )
-        assertEquals(
-            "https://addon.example.com/sub/manifest.json",
-            mgr.normalizeManifestUrl("https://addon.example.com/sub/")
-        )
-        assertEquals(
-            "https://addon.example.com/sub",
-            mgr.extractBaseUrl("https://addon.example.com/sub/manifest.json")
-        )
+    fun m3uFocusAndBundledWallpapers_verifyPureM3uSourcesAnd15IncludedWallpapers() {
+        assertEquals(listOf(SourceType.M3U_URL, SourceType.M3U_FILE), SourceType.entries)
+        assertEquals(15, BundledWallpaper.entries.size)
     }
 
     @Test

@@ -59,7 +59,7 @@ class GroqAiService(private val httpClient: OkHttpClient) {
                 throw IllegalStateException("Configura tu API Key de Groq (gsk_...) en Ajustes.")
             }
             if (candidates.isEmpty()) {
-                throw IllegalStateException("Primero agrega una lista M3U, Xtream o Plugin para recomendar títulos reales.")
+                throw IllegalStateException("Primero agrega una lista M3U / M3U8 en 'Listas' para recomendar títulos reales.")
             }
 
             val byKey = candidates.associateBy { it.streamKey }

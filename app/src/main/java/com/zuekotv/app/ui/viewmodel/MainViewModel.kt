@@ -13,11 +13,10 @@ import com.zuekotv.app.data.local.PlaylistSourceEntity
 import com.zuekotv.app.data.local.SeriesGroupSummary
 import com.zuekotv.app.data.local.WatchProgressEntity
 import com.zuekotv.app.data.model.AiRecommendation
+import com.zuekotv.app.data.model.BundledWallpaper
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.PlaybackRequest
 import com.zuekotv.app.data.model.PresetWallpaper
-import com.zuekotv.app.data.model.StremioDetailedMeta
-import com.zuekotv.app.data.model.StremioStream
 import com.zuekotv.app.data.model.UpdateReleaseInfo
 import com.zuekotv.app.data.model.UserAgentPreset
 import com.zuekotv.app.data.prefs.AppSettingsState
@@ -46,7 +45,7 @@ enum class AppDestination(val label: String) {
     LIVE_TV("TV en Vivo"),
     MOVIES("Películas"),
     SERIES("Series"),
-    SOURCES("Fuentes y Plugins"),
+    SOURCES("Listas"),
     SETTINGS("Ajustes")
 }
 
@@ -186,12 +185,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _activeSeriesGroup = MutableStateFlow<SeriesGroupSummary?>(null)
     val activeSeriesGroup: StateFlow<SeriesGroupSummary?> = _activeSeriesGroup.asStateFlow()
 
-    private val _stremioSeriesMeta = MutableStateFlow<StremioDetailedMeta?>(null)
-    val stremioSeriesMeta: StateFlow<StremioDetailedMeta?> = _stremioSeriesMeta.asStateFlow()
-
-    private val _isLoadingSeriesDetail = MutableStateFlow(false)
-    val isLoadingSeriesDetail: StateFlow<Boolean> = _isLoadingSeriesDetail.asStateFlow()
-
     val activeSeriesEpisodes: StateFlow<List<MediaItemEntity>> = _activeSeriesGroup
         .flatMapLatest { grp ->
             if (grp == null) flowOf(emptyList())
@@ -202,12 +195,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Movie / Stream Detail Modal ---
     private val _selectedDetailItem = MutableStateFlow<MediaItemEntity?>(null)
     val selectedDetailItem: StateFlow<MediaItemEntity?> = _selectedDetailItem.asStateFlow()
-
-    private val _resolvedStremioStreams = MutableStateFlow<List<StremioStream>>(emptyList())
-    val resolvedStremioStreams: StateFlow<List<StremioStream>> = _resolvedStremioStreams.asStateFlow()
-
-    private val _isResolvingStreams = MutableStateFlow(false)
-    val isResolvingStreams: StateFlow<Boolean> = _isResolvingStreams.asStateFlow()
 
     // --- Active Player & PiP ---
     private val _activePlayback = MutableStateFlow<PlaybackRequest?>(null)
@@ -295,20 +282,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     // --- Category Filtering & Parental Lock ---
-    private fun applyCategoryPreferences(
-        type: MediaType,
-        rawCategories: List<String>,
-        prefs: List<CategoryPrefEntity>
-    ): List<String> {
-        val map = prefs.filter { it.mediaType == type }.associateBy { it.categoryName }
-        return rawCategories
-            .filter { cat -> map[cat]?.isVisible != false }
-            .sortedWith(
-                compareBy<String> { cat -> map[cat]?.sortOrder ?: 9999 }
-                    .thenBy { it }
-            )
-    }
-
     fun isCategoryLocked(type: MediaType, category: String): Boolean {
         if (category.isBlank()) return false
         val key = "${type.name}:$category"
@@ -380,11 +353,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun playMediaItemInternal(item: MediaItemEntity, multiviewPartner: MediaItemEntity?) {
-        // If Stremio item without direct URL yet, open detail sheet to resolve HTTP streams
-        if (item.streamUrl.isBlank() && item.stremioMetaId.isNotBlank()) {
-            openItemDetail(item)
-            return
-        }
         if (item.streamUrl.isBlank()) {
             emitToast("Este elemento no contiene un enlace directo reproducible.")
             return
@@ -477,35 +445,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         )
     }
 
-    fun playStremioStream(
-        metaId: String,
-        title: String,
-        subtitle: String,
-        posterUrl: String,
-        mediaType: MediaType,
-        stream: StremioStream,
-        seriesName: String = "",
-        season: Int = 0,
-        episode: Int = 0
-    ) {
-        val key = "stremio_play_${metaId}_${season}_$episode"
-        val savedPos = watchProgressMap.value[key]?.positionMs ?: 0L
-        _selectedDetailItem.value = null
-        _activePlayback.value = PlaybackRequest(
-            streamKey = key,
-            title = title,
-            subtitle = "$subtitle • ${stream.addonName}",
-            streamUrl = stream.url,
-            logoUrl = posterUrl,
-            mediaType = mediaType,
-            extraHeaders = stream.headers,
-            seriesName = seriesName,
-            seasonNumber = season,
-            episodeNumber = episode,
-            startPositionMs = savedPos
-        )
-    }
-
     fun switchPlaybackRequest(nextReq: PlaybackRequest) {
         if (nextReq.mediaType == MediaType.LIVE) {
             viewModelScope.launch { repo.settingsRepo.recordLiveChannelVisit(nextReq.streamKey) }
@@ -586,71 +525,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Item & Series Details ---
     fun openItemDetail(item: MediaItemEntity) {
         _selectedDetailItem.value = item
-        _resolvedStremioStreams.value = emptyList()
-        if (item.stremioMetaId.isNotBlank()) {
-            _isResolvingStreams.value = true
-            viewModelScope.launch {
-                val type = item.stremioType.ifBlank {
-                    if (item.mediaType == MediaType.SERIES) "series" else "movie"
-                }
-                _resolvedStremioStreams.value = repo.resolveStremioStreams(type, item.stremioMetaId)
-                _isResolvingStreams.value = false
-            }
-        }
     }
 
     fun closeItemDetail() {
         _selectedDetailItem.value = null
-        _resolvedStremioStreams.value = emptyList()
     }
 
     fun openSeriesGroup(group: SeriesGroupSummary) {
         _activeSeriesGroup.value = group
-        _stremioSeriesMeta.value = null
-        viewModelScope.launch {
-            _isLoadingSeriesDetail.value = true
-            if (group.xtreamSeriesId.isNotBlank()) {
-                repo.loadXtreamEpisodesIfNeeded(group)
-            }
-            if (group.stremioMetaId.isNotBlank()) {
-                _stremioSeriesMeta.value = repo.fetchStremioMeta("series", group.stremioMetaId)
-            }
-            _isLoadingSeriesDetail.value = false
-        }
     }
 
     fun closeSeriesGroup() {
         _activeSeriesGroup.value = null
-        _stremioSeriesMeta.value = null
-    }
-
-    fun resolveAndPlayStremioEpisode(
-        seriesTitle: String,
-        posterUrl: String,
-        videoId: String,
-        season: Int,
-        episode: Int,
-        epTitle: String
-    ) {
-        viewModelScope.launch {
-            emitToast("Buscando streams directos para T$season E$episode...")
-            val streams = repo.resolveStremioStreams("series", videoId)
-            if (streams.isEmpty()) {
-                emitToast("Ningún plugin devolvió un stream HTTP/HLS directo para este episodio.")
-            } else {
-                playStremioStream(
-                    metaId = videoId,
-                    title = "$seriesTitle - T$season E$episode: $epTitle",
-                    subtitle = "T$season E$episode",
-                    posterUrl = posterUrl,
-                    mediaType = MediaType.SERIES,
-                    stream = streams.first(),
-                    seriesName = seriesTitle,
-                    season = season,
-                    episode = episode
-                )
-            }
-        }
     }
 
     // --- Favorites & Dead Signal ("Sin señal") ---
@@ -669,7 +555,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Sources Management ---
+    // --- M3U / M3U8 Lists Management ---
     fun addM3uUrl(
         name: String,
         url: String,
@@ -697,34 +583,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun addXtream(
-        name: String,
-        serverUrl: String,
-        user: String,
-        pass: String,
-        uaPreset: UserAgentPreset,
-        customUa: String,
-        autoUpdateHours: Int
-    ) {
-        viewModelScope.launch {
-            _isSyncing.value = true
-            repo.addXtreamSource(name, serverUrl, user, pass, uaPreset, customUa, autoUpdateHours)
-                .onSuccess { count -> emitToast("¡Xtream conectado ($count elementos)!") }
-                .onFailure { e -> emitToast("Error Xtream: ${e.message}") }
-            _isSyncing.value = false
-        }
-    }
-
-    fun addStremioPlugin(manifestUrl: String) {
-        viewModelScope.launch {
-            _isSyncing.value = true
-            repo.addStremioAddon(manifestUrl)
-                .onSuccess { addonName -> emitToast("¡Plugin Stremio '$addonName' activado!") }
-                .onFailure { e -> emitToast("Error Plugin: ${e.message}") }
-            _isSyncing.value = false
-        }
-    }
-
     fun syncSingleSource(source: PlaylistSourceEntity) {
         viewModelScope.launch {
             _isSyncing.value = true
@@ -738,7 +596,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteSource(sourceId: Long) {
         viewModelScope.launch {
             repo.deleteSource(sourceId)
-            emitToast("Fuente eliminada")
+            emitToast("Lista eliminada")
         }
     }
 
@@ -752,13 +610,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isSyncing.value = true
             repo.installDemoOpenPlaylist()
-                .onSuccess { count -> emitToast("¡Catálogo demo abierto cargado ($count elementos)!") }
+                .onSuccess { count -> emitToast("¡Catálogo demo M3U cargado ($count elementos)!") }
                 .onFailure { e -> emitToast("Error cargando demo: ${e.message}") }
             _isSyncing.value = false
         }
     }
 
-    // --- QR Magic Server (Phone -> TV) ---
+    // --- QR Magic Server (Phone -> TV: M3U & Wallpaper) ---
     fun startQrMagicServer() {
         if (qrServer == null) {
             qrServer = QrMagicServer(
@@ -770,16 +628,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onAddM3uContent = { name, content, ua ->
                     val res = repo.addM3uRawContent(name, content, ua)
                     res.onSuccess { c -> appendQrLog("Archivo M3U recibido: $name ($c items)") }
-                    res
-                },
-                onAddXtream = { name, srv, u, p ->
-                    val res = repo.addXtreamSource(name, srv, u, p)
-                    res.onSuccess { c -> appendQrLog("Xtream conectado: $name ($c items)") }
-                    res
-                },
-                onAddStremio = { manifestUrl ->
-                    val res = repo.addStremioAddon(manifestUrl)
-                    res.onSuccess { n -> appendQrLog("Plugin Stremio instalado: $n") }
                     res
                 },
                 onUploadWallpaperBytes = { bytes ->
@@ -829,6 +677,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repo.settingsRepo.setPresetWallpaper(preset) }
     }
 
+    fun selectBundledWallpaper(wallpaper: BundledWallpaper) {
+        viewModelScope.launch {
+            repo.settingsRepo.setBundledWallpaper(wallpaper)
+            val blurPath = WallpaperCacheManager.prepareBundledBlur(
+                context = getApplication(),
+                resId = wallpaper.resId,
+                keyName = wallpaper.name
+            ).orEmpty()
+            if (blurPath.isNotBlank()) {
+                repo.settingsRepo.setBundledWallpaper(wallpaper, blurPath)
+            }
+            emitToast("${wallpaper.label} aplicado")
+        }
+    }
+
     fun importWallpaperFromGallery(uri: Uri) {
         viewModelScope.launch {
             val cached = WallpaperCacheManager.importFromUri(getApplication(), uri)
@@ -845,7 +708,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             WallpaperCacheManager.removeCustomWallpaperFiles(getApplication())
             repo.settingsRepo.clearCustomWallpaper()
-            emitToast("Imagen de fondo quitada")
+            emitToast("Imagen personalizada quitada")
         }
     }
 
@@ -858,27 +721,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repo.settingsRepo.setParentalPin(newPin)
             _isParentalSessionUnlocked.value = newPin.isBlank()
             emitToast(if (newPin.isBlank()) "Control Parental desactivado" else "PIN Parental guardado")
-        }
-    }
-
-    fun updateCategoryPref(
-        mediaType: MediaType,
-        categoryName: String,
-        isVisible: Boolean,
-        sortOrder: Int,
-        isParentalLocked: Boolean
-    ) {
-        viewModelScope.launch {
-            repo.saveCategoryPref(
-                CategoryPrefEntity(
-                    categoryKey = "${mediaType.name}:$categoryName",
-                    mediaType = mediaType,
-                    categoryName = categoryName,
-                    isVisible = isVisible,
-                    sortOrder = sortOrder,
-                    isParentalLocked = isParentalLocked
-                )
-            )
         }
     }
 

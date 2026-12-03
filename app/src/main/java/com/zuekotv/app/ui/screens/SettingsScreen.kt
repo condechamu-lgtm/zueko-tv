@@ -4,14 +4,17 @@ import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -22,8 +25,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -34,22 +35,29 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.zuekotv.app.BuildConfig
 import com.zuekotv.app.data.ai.GroqAiService
+import com.zuekotv.app.data.model.BundledWallpaper
 import com.zuekotv.app.data.model.PresetWallpaper
 import com.zuekotv.app.data.prefs.AppSettingsState
 import com.zuekotv.app.ui.components.GlassButton
 import com.zuekotv.app.ui.components.GlassFilterChip
+import com.zuekotv.app.ui.components.GlassFocusableCard
 import com.zuekotv.app.ui.components.GlassPanel
+import com.zuekotv.app.ui.components.GlassTvSlider
 import com.zuekotv.app.ui.components.ZuekoIcons
+import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoCyan
 import com.zuekotv.app.ui.theme.ZuekoEmerald
 import com.zuekotv.app.ui.theme.ZuekoSky
@@ -67,6 +75,7 @@ fun SettingsScreen(
     onUpdateBackgroundDim: (Float) -> Unit,
     onUpdateBackgroundBlur: (Float) -> Unit,
     onSelectPresetWallpaper: (PresetWallpaper) -> Unit,
+    onSelectBundledWallpaper: (BundledWallpaper) -> Unit,
     onImportGalleryWallpaper: (Uri) -> Unit,
     onRemoveCustomWallpaper: () -> Unit,
     onOpenQrMagic: () -> Unit,
@@ -77,9 +86,13 @@ fun SettingsScreen(
     onImportBackup: (Uri) -> Unit,
     onSaveGroqSettings: (String, String) -> Unit,
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
-    onCheckUpdatesNow: () -> Unit
+    onCheckUpdatesNow: () -> Unit,
+    onShowToast: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val isTv = LocalIsTvDevice.current
+    val config = LocalConfiguration.current
+    val gridColumns = if (isTv || config.screenWidthDp >= 700) 5 else 3
 
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
@@ -107,6 +120,10 @@ fun SettingsScreen(
         settings.customWallpaperPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
     }
 
+    val bundledRows = remember(gridColumns) {
+        BundledWallpaper.entries.chunked(gridColumns)
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 22.dp, vertical = 16.dp),
@@ -115,23 +132,29 @@ fun SettingsScreen(
         item {
             Text("Ajustes", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
             Text(
-                "Personaliza Liquid Glass, fondo nítido, Control Parental, Respaldo .json, Groq AI y Actualizador",
+                "Personaliza Liquid Glass, galería de fondos incluidos, Control Parental, Respaldo .json, Groq AI y Actualizador",
                 fontSize = 12.sp,
                 color = ZuekoTextSecondary
             )
         }
 
-        // 1. Liquid Glass & Customizable Wallpaper (Thumbnail + Remove + 0% Blur Default)
+        // 1. Estilo Visual Liquid Glass + Galería de Fondos Integrados + Sliders con D-Pad
         item {
             GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
                     Text(
-                        text = "1. Estilo Visual 'Liquid Glass' y Fondo Personalizable",
+                        text = "1. Estilo Visual 'Liquid Glass' y Fondos",
                         fontWeight = FontWeight.Bold,
                         fontSize = 16.sp,
                         color = ZuekoCyan
                     )
 
+                    Text(
+                        text = "Fondos cósmicos animados:",
+                        color = ZuekoTextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(
                             PresetWallpaper.COSMIC_NEBULA,
@@ -147,11 +170,48 @@ fun SettingsScreen(
                         }
                     }
 
+                    // Integrated WebP Wallpaper Gallery (15 Bundled Wallpapers — D-Pad & Touch Ready)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "Galería de Fondos Incluidos (elige con OK o un toque):",
+                            color = Color.White,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        bundledRows.forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                rowItems.forEach { item ->
+                                    val isSelected = settings.presetWallpaper == PresetWallpaper.BUNDLED_IMAGE &&
+                                        settings.bundledWallpaper == item
+
+                                    BundledWallpaperThumbnail(
+                                        wallpaper = item,
+                                        selected = isSelected,
+                                        onClick = { onSelectBundledWallpaper(item) },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                repeat(gridColumns - rowItems.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
+
+                    // Phone Gallery + QR Magic Wallpaper Upload
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassButton(
                             text = "Elegir imagen de la Galería",
                             accent = settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE,
-                            onClick = { galleryLauncher.launch("image/*") }
+                            onClick = {
+                                runCatching { galleryLauncher.launch("image/*") }
+                                    .onFailure {
+                                        onShowToast("Este TV no incluye Galería; elige un fondo integrado arriba o usa 'Enviar por QR'")
+                                    }
+                            }
                         )
                         GlassButton(
                             text = "Enviar fondo desde Celular (QR)",
@@ -184,7 +244,7 @@ fun SettingsScreen(
                             ) {
                                 AsyncImage(
                                     model = previewRequest,
-                                    contentDescription = "Vista previa del fondo",
+                                    contentDescription = "Vista previa del fondo personalizado",
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .width(96.dp)
@@ -198,7 +258,7 @@ fun SettingsScreen(
                                         text = if (settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE) {
                                             "Imagen personalizada activa"
                                         } else {
-                                            "Imagen guardada (toca para activar)"
+                                            "Imagen personalizada guardada"
                                         },
                                         color = Color.White,
                                         fontWeight = FontWeight.SemiBold,
@@ -223,56 +283,57 @@ fun SettingsScreen(
                         }
                     }
 
-                    Text(
-                        text = "Desenfoque del Fondo: ${(settings.backgroundBlur * 100).roundToInt()}% (0% = nítido)",
-                        color = Color.White,
-                        fontSize = 13.sp
-                    )
-                    Slider(
+                    // D-Pad Left/Right & Touch Sliders
+                    GlassTvSlider(
+                        label = "Desenfoque del Fondo (0% = nítido)",
+                        valueText = "${(settings.backgroundBlur * 100).roundToInt()}%",
                         value = settings.backgroundBlur,
-                        onValueChange = onUpdateBackgroundBlur,
                         valueRange = 0.0f..1.0f,
-                        colors = SliderDefaults.colors(thumbColor = ZuekoCyan, activeTrackColor = ZuekoSky)
+                        onValueChange = onUpdateBackgroundBlur,
+                        stepsCount = 25
                     )
 
-                    Text(
-                        text = "Oscurecimiento del Fondo: ${(settings.backgroundDim * 100).roundToInt()}%",
-                        color = Color.White,
-                        fontSize = 13.sp
-                    )
-                    Slider(
+                    GlassTvSlider(
+                        label = "Oscurecimiento del Fondo",
+                        valueText = "${(settings.backgroundDim * 100).roundToInt()}%",
                         value = settings.backgroundDim,
-                        onValueChange = onUpdateBackgroundDim,
                         valueRange = 0.05f..0.94f,
-                        colors = SliderDefaults.colors(thumbColor = ZuekoCyan, activeTrackColor = ZuekoSky)
+                        onValueChange = onUpdateBackgroundDim,
+                        stepsCount = 25
                     )
 
-                    Text(
-                        text = "Opacidad del Cristal: ${(settings.glassOpacity * 100).roundToInt()}%",
-                        color = Color.White,
-                        fontSize = 13.sp
-                    )
-                    Slider(
+                    GlassTvSlider(
+                        label = "Opacidad del Cristal",
+                        valueText = "${(settings.glassOpacity * 100).roundToInt()}%",
                         value = settings.glassOpacity,
-                        onValueChange = onUpdateGlassOpacity,
                         valueRange = 0.06f..0.55f,
-                        colors = SliderDefaults.colors(thumbColor = ZuekoCyan, activeTrackColor = ZuekoSky)
+                        onValueChange = onUpdateGlassOpacity,
+                        stepsCount = 25
                     )
 
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
+                        GlassFocusableCard(
+                            onClick = { onToggleRealBlur12(!settings.enableRealBlurAndroid12) },
+                            shape = RoundedCornerShape(14.dp),
+                            focusScale = 1.015f,
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Desenfoque RenderEffect en modales clave (Android 12+)", color = Color.White, fontSize = 14.sp)
-                                Text("Desactívalo en TV Boxes básicos para mantener 60 FPS clavados", color = ZuekoTextMuted, fontSize = 12.sp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text("Desenfoque RenderEffect en modales clave (Android 12+)", color = Color.White, fontSize = 14.sp)
+                                    Text("Desactívalo en TV Boxes básicos para mantener 60 FPS clavados", color = ZuekoTextMuted, fontSize = 12.sp)
+                                }
+                                Switch(
+                                    checked = settings.enableRealBlurAndroid12,
+                                    onCheckedChange = null
+                                )
                             }
-                            Switch(
-                                checked = settings.enableRealBlurAndroid12,
-                                onCheckedChange = onToggleRealBlur12
-                            )
                         }
                     }
                 }
@@ -327,7 +388,7 @@ fun SettingsScreen(
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text("3. Copia de Seguridad en 1 Archivo (.json)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = ZuekoCyan)
                     Text(
-                        "Guarda o restaura todas tus listas M3U, cuentas Xtream, Plugins Stremio, favoritos, historial 'Seguir viendo' y diseño Liquid Glass.",
+                        "Guarda o restaura todas tus listas M3U / M3U8, favoritos, historial 'Seguir viendo' y diseño Liquid Glass.",
                         color = ZuekoTextSecondary,
                         fontSize = 13.sp
                     )
@@ -335,18 +396,24 @@ fun SettingsScreen(
                         GlassButton(
                             text = "Exportar Respaldo .json",
                             accent = true,
-                            onClick = { exportBackupLauncher.launch("zueko-tv-backup.json") }
+                            onClick = {
+                                runCatching { exportBackupLauncher.launch("zueko-tv-backup.json") }
+                                    .onFailure { onShowToast("No se encontró gestor de archivos en este dispositivo") }
+                            }
                         )
                         GlassButton(
                             text = "Importar Respaldo .json",
-                            onClick = { importBackupLauncher.launch(arrayOf("application/json", "*/*")) }
+                            onClick = {
+                                runCatching { importBackupLauncher.launch(arrayOf("application/json", "*/*")) }
+                                    .onFailure { onShowToast("No se encontró gestor de archivos en este dispositivo") }
+                            }
                         )
                     }
                 }
             }
         }
 
-        // 4. Optional Groq AI (Updated Models + Auto-Discovery)
+        // 4. Optional Groq AI
         item {
             GlassPanel(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -394,22 +461,31 @@ fun SettingsScreen(
                         color = ZuekoSky,
                         fontSize = 13.sp
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    GlassFocusableCard(
+                        onClick = { onToggleAutoCheckUpdates(!settings.autoCheckUpdates) },
+                        shape = RoundedCornerShape(14.dp),
+                        focusScale = 1.015f,
+                        modifier = Modifier.fillMaxWidth()
                     ) {
-                        Text(
-                            text = "Comprobar actualizaciones automáticamente al iniciar",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            modifier = Modifier.weight(1f)
-                        )
-                        Spacer(Modifier.width(8.dp))
-                        Switch(
-                            checked = settings.autoCheckUpdates,
-                            onCheckedChange = onToggleAutoCheckUpdates
-                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Comprobar actualizaciones automáticamente al iniciar",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Switch(
+                                checked = settings.autoCheckUpdates,
+                                onCheckedChange = null
+                            )
+                        }
                     }
                     GlassButton(
                         text = if (isCheckingUpdate) "Consultando GitHub..." else "Buscar actualización ahora",
@@ -419,6 +495,65 @@ fun SettingsScreen(
                         onClick = onCheckUpdatesNow
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun BundledWallpaperThumbnail(
+    wallpaper: BundledWallpaper,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val thumbReq = remember(wallpaper.resId) {
+        ImageRequest.Builder(context)
+            .data(wallpaper.resId)
+            .size(360, 240)
+            .memoryCacheKey("bundled_thumb_${wallpaper.name}")
+            .crossfade(false)
+            .build()
+    }
+
+    GlassFocusableCard(
+        onClick = onClick,
+        selected = selected,
+        shape = RoundedCornerShape(14.dp),
+        focusScale = 1.06f,
+        modifier = modifier.aspectRatio(1.45f)
+    ) { isFocused ->
+        Box(modifier = Modifier.fillMaxSize()) {
+            AsyncImage(
+                model = thumbReq,
+                contentDescription = wallpaper.label,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(Color.Transparent, Color.Black.copy(alpha = 0.80f))
+                        )
+                    )
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
+            ) {
+                Text(
+                    text = if (selected) "✓ ${wallpaper.label}" else wallpaper.label,
+                    color = when {
+                        selected -> ZuekoEmerald
+                        isFocused -> ZuekoCyan
+                        else -> Color.White
+                    },
+                    fontWeight = if (selected || isFocused) FontWeight.ExtraBold else FontWeight.SemiBold,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }

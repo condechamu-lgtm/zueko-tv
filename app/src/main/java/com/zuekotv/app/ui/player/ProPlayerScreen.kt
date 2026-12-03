@@ -43,6 +43,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -51,7 +52,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Text
@@ -116,6 +116,7 @@ import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.PlaybackRequest
 import com.zuekotv.app.ui.components.GlassButton
 import com.zuekotv.app.ui.components.GlassFocusableCard
+import com.zuekotv.app.ui.components.GlassIconButton
 import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.MediaArtwork
 import com.zuekotv.app.ui.components.ZuekoIcons
@@ -167,7 +168,7 @@ private fun buildIptvMediaSource(
         useVlcFallbackUa = useVlcFallbackUa
     )
 
-    // Smart Xtream `.m3u8` <-> `.ts` swap on progressive fallback if live m3u8 failed
+    // Smart IPTV live `.m3u8` <-> `.ts` swap on progressive fallback if live m3u8 failed
     val targetUrl = if (
         stage == SourceFallbackStage.FORCE_PROGRESSIVE_TS &&
         spec.cleanUrl.contains("/live/") &&
@@ -272,9 +273,12 @@ fun ProPlayerScreen(
     val config = LocalConfiguration.current
     val isLandscape = config.screenWidthDp >= config.screenHeightDp
 
-    var hudVisible by remember { mutableStateOf(true) }
+    var hudVisible by remember(request.streamKey) {
+        mutableStateOf(!(isTv && request.mediaType == MediaType.LIVE))
+    }
     var hudInteractionTick by remember { mutableIntStateOf(0) }
     val rootFocusRequester = remember { FocusRequester() }
+    val hudPrimaryFocusRequester = remember { FocusRequester() }
 
     // Playback, Quality & Diagnostic Reconnect States
     var isPlaying by remember { mutableStateOf(true) }
@@ -520,13 +524,32 @@ fun ProPlayerScreen(
     // Auto-hide Gesture Overlay
     LaunchedEffect(gestureOverlayTick) {
         if (gestureOverlayText != null) {
-            delay(1_200L)
+            delay(2_200L)
             gestureOverlayText = null
         }
     }
 
-    LaunchedEffect(Unit) {
-        runCatching { rootFocusRequester.requestFocus() }
+    // Show quick zapping hint pill when switching/opening Live TV on Google TV
+    LaunchedEffect(request.streamKey) {
+        if (isTv && request.mediaType == MediaType.LIVE) {
+            gestureOverlayText = "▶ ${request.title}  •  ↑↓ Cambiar canal  •  ◀ / OK Canales"
+            gestureOverlayTick++
+        }
+    }
+
+    // Keep D-Pad focus deterministic across fullscreen player, HUD, and Channel Drawer
+    LaunchedEffect(hudVisible, showChannelDrawer) {
+        when {
+            showChannelDrawer -> Unit // Drawer focuses active channel itself
+            hudVisible && isTv -> {
+                delay(60L)
+                runCatching { hudPrimaryFocusRequester.requestFocus() }
+            }
+            else -> {
+                delay(40L)
+                runCatching { rootFocusRequester.requestFocus() }
+            }
+        }
     }
 
     BackHandler {
@@ -614,6 +637,18 @@ fun ProPlayerScreen(
                 if (ev.type != KeyEventType.KeyUp) return@onKeyEvent false
                 if (isTouchLocked) return@onKeyEvent true
                 when (ev.key) {
+                    Key.ChannelUp, Key.PageUp -> {
+                        if (request.mediaType == MediaType.LIVE && !isMultiview) {
+                            zapLiveChannel(-1)
+                            true
+                        } else false
+                    }
+                    Key.ChannelDown, Key.PageDown -> {
+                        if (request.mediaType == MediaType.LIVE && !isMultiview) {
+                            zapLiveChannel(+1)
+                            true
+                        } else false
+                    }
                     Key.DirectionUp -> {
                         if (!hudVisible && !showChannelDrawer && request.mediaType == MediaType.LIVE && !isMultiview) {
                             zapLiveChannel(-1)
@@ -632,6 +667,14 @@ fun ProPlayerScreen(
                             gestureOverlayText = "Audio: Pantalla 1 (${request.title})"
                             gestureOverlayTick++
                             true
+                        } else if (!hudVisible && !showChannelDrawer && request.mediaType == MediaType.LIVE) {
+                            if (request.liveChannelQueue.isNotEmpty()) {
+                                showChannelDrawer = true
+                            } else {
+                                hudVisible = true
+                                hudInteractionTick++
+                            }
+                            true
                         } else if (!hudVisible && !showChannelDrawer && request.mediaType != MediaType.LIVE) {
                             primaryPlayer.seekTo((primaryPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
                             gestureOverlayText = "⏪ -10s"
@@ -645,8 +688,9 @@ fun ProPlayerScreen(
                             gestureOverlayText = "Audio: Pantalla 2 (${secondChannelReq?.title ?: ""})"
                             gestureOverlayTick++
                             true
-                        } else if (!hudVisible && !showChannelDrawer && request.mediaType == MediaType.LIVE && request.liveChannelQueue.isNotEmpty()) {
-                            showChannelDrawer = true
+                        } else if (!hudVisible && !showChannelDrawer && request.mediaType == MediaType.LIVE) {
+                            hudVisible = true
+                            hudInteractionTick++
                             true
                         } else if (!hudVisible && !showChannelDrawer && request.mediaType != MediaType.LIVE) {
                             primaryPlayer.seekTo(primaryPlayer.currentPosition + 10_000L)
@@ -655,16 +699,26 @@ fun ProPlayerScreen(
                             true
                         } else false
                     }
-                    Key.Menu, Key.Guide -> {
+                    Key.Guide -> {
                         if (request.liveChannelQueue.isNotEmpty()) {
                             showChannelDrawer = !showChannelDrawer
                             true
                         } else false
                     }
+                    Key.Menu, Key.Info -> {
+                        showChannelDrawer = false
+                        hudVisible = !hudVisible
+                        hudInteractionTick++
+                        true
+                    }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
                         if (!hudVisible && !showChannelDrawer) {
-                            hudVisible = true
-                            hudInteractionTick++
+                            if (request.mediaType == MediaType.LIVE && request.liveChannelQueue.isNotEmpty() && !isMultiview) {
+                                showChannelDrawer = true
+                            } else {
+                                hudVisible = true
+                                hudInteractionTick++
+                            }
                             true
                         } else false
                     }
@@ -1187,6 +1241,7 @@ fun ProPlayerScreen(
                                 text = if (isPlaying) "Pausar" else "Reproducir",
                                 icon = if (isPlaying) ZuekoIcons.Pause else Icons.Default.PlayArrow,
                                 accent = true,
+                                modifier = Modifier.focusRequester(hudPrimaryFocusRequester),
                                 onClick = {
                                     hudInteractionTick++
                                     if (primaryPlayer.isPlaying) primaryPlayer.pause() else primaryPlayer.play()
@@ -1201,7 +1256,8 @@ fun ProPlayerScreen(
                                     accent = showChannelDrawer,
                                     onClick = {
                                         hudInteractionTick++
-                                        showChannelDrawer = !showChannelDrawer
+                                        hudVisible = false
+                                        showChannelDrawer = true
                                     }
                                 )
                             }
@@ -1346,12 +1402,12 @@ fun ProPlayerScreen(
             }
         }
 
-        // --- Visual Zapping Liquid Glass Side Panel ("Canales") ---
+        // --- Visual Zapping Liquid Glass Side Panel ("Canales" — Opens with Left / OK on TV) ---
         AnimatedVisibility(
             visible = !isInPipMode && !isTouchLocked && showChannelDrawer,
-            enter = slideInHorizontally(initialOffsetX = { it }),
-            exit = slideOutHorizontally(targetOffsetX = { it }),
-            modifier = Modifier.align(Alignment.CenterEnd)
+            enter = slideInHorizontally(initialOffsetX = { -it }),
+            exit = slideOutHorizontally(targetOffsetX = { -it }),
+            modifier = Modifier.align(Alignment.CenterStart)
         ) {
             VisualZappingSideDrawer(
                 channels = request.liveChannelQueue,
@@ -1359,6 +1415,11 @@ fun ProPlayerScreen(
                 onSelectChannel = { chosen ->
                     showChannelDrawer = false
                     onSwitchRequest(chosen.copy(liveChannelQueue = request.liveChannelQueue))
+                },
+                onOpenHudControls = {
+                    showChannelDrawer = false
+                    hudVisible = true
+                    hudInteractionTick++
                 },
                 onCloseDrawer = { showChannelDrawer = false }
             )
@@ -1401,17 +1462,39 @@ private fun VisualZappingSideDrawer(
     channels: List<PlaybackRequest>,
     activeStreamKey: String,
     onSelectChannel: (PlaybackRequest) -> Unit,
+    onOpenHudControls: () -> Unit,
     onCloseDrawer: () -> Unit
 ) {
+    val activeIdx = remember(channels, activeStreamKey) {
+        channels.indexOfFirst { it.streamKey == activeStreamKey }.coerceAtLeast(0)
+    }
+    val listState = rememberLazyListState(
+        initialFirstVisibleItemIndex = (activeIdx - 2).coerceAtLeast(0)
+    )
+    val activeFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(activeIdx) {
+        delay(80L)
+        runCatching { activeFocusRequester.requestFocus() }
+    }
+
     GlassPanel(
         modifier = Modifier
             .fillMaxHeight()
-            .width(320.dp)
+            .width(340.dp)
             .statusBarsPadding()
             .navigationBarsPadding()
-            .padding(10.dp),
+            .padding(10.dp)
+            .onKeyEvent { ev ->
+                if (ev.type == KeyEventType.KeyUp && ev.key == Key.DirectionRight) {
+                    onCloseDrawer()
+                    true
+                } else {
+                    false
+                }
+            },
         shape = RoundedCornerShape(22.dp),
-        extraOpacityBoost = 0.56f
+        extraOpacityBoost = 0.58f
     ) {
         Column(modifier = Modifier.fillMaxSize().padding(14.dp)) {
             Row(
@@ -1427,30 +1510,46 @@ private fun VisualZappingSideDrawer(
                         fontSize = 16.sp
                     )
                     Text(
-                        text = "Zapping rápido sin salir del video",
+                        text = "↑↓ Elegir • OK Ver • ▶ Cerrar",
                         color = ZuekoCyan,
                         fontSize = 11.sp
                     )
                 }
-                IconButton(onClick = onCloseDrawer, modifier = Modifier.size(32.dp)) {
-                    Icon(Icons.Default.Close, contentDescription = "Cerrar", tint = Color.White)
-                }
+                GlassButton(
+                    text = "Controles",
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    onClick = onOpenHudControls
+                )
+                Spacer(Modifier.width(6.dp))
+                GlassIconButton(
+                    icon = Icons.Default.Close,
+                    contentDescription = "Cerrar",
+                    onClick = onCloseDrawer,
+                    buttonSize = 32.dp,
+                    iconSize = 16.dp
+                )
             }
 
             Spacer(Modifier.height(10.dp))
 
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 items(channels, key = { it.streamKey }) { ch ->
                     val isCurrent = ch.streamKey == activeStreamKey
+                    val itemMod = if (isCurrent) {
+                        Modifier.fillMaxWidth().focusRequester(activeFocusRequester)
+                    } else {
+                        Modifier.fillMaxWidth()
+                    }
                     GlassFocusableCard(
                         onClick = { onSelectChannel(ch) },
                         selected = isCurrent,
                         focusScale = 1.02f,
                         shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
+                        modifier = itemMod
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth().padding(10.dp),

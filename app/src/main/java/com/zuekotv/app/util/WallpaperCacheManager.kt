@@ -78,6 +78,40 @@ object WallpaperCacheManager {
             )
         }
 
+    suspend fun prepareBundledBlur(context: Context, resId: Int, keyName: String): String? =
+        withContext(Dispatchers.Default) {
+            val outFile = File(context.filesDir, "bundled_blur_${keyName.lowercase()}.jpg")
+            if (outFile.exists() && outFile.length() > 0L) {
+                return@withContext outFile.absolutePath
+            }
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeResource(context.resources, resId, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
+
+            var sample = 1
+            while (bounds.outWidth / sample > 480 || bounds.outHeight / sample > 480) {
+                sample *= 2
+            }
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val decoded = BitmapFactory.decodeResource(context.resources, resId, opts)
+                ?: return@withContext null
+            val smallW = max(120, decoded.width / 2)
+            val smallH = max(68, decoded.height / 2)
+            val small = Bitmap.createScaledBitmap(decoded, smallW, smallH, true)
+            val blurred = fastStackBlur(small, radius = 14)
+
+            FileOutputStream(outFile).use { out ->
+                blurred.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            }
+            if (small !== decoded) decoded.recycle()
+            if (small !== blurred) small.recycle()
+            blurred.recycle()
+            outFile.absolutePath
+        }
+
     suspend fun removeCustomWallpaperFiles(context: Context) = withContext(Dispatchers.IO) {
         runCatching { File(context.filesDir, SHARP_FILENAME).delete() }
         runCatching { File(context.filesDir, BLUR_FILENAME).delete() }

@@ -11,6 +11,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.zuekotv.app.data.ai.GroqAiService
+import com.zuekotv.app.data.model.BundledWallpaper
 import com.zuekotv.app.data.model.PresetWallpaper
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -23,6 +24,8 @@ data class AppSettingsState(
     val backgroundDim: Float = 0.56f,
     val backgroundBlur: Float = 0.0f, // 0% sharp by default!
     val presetWallpaper: PresetWallpaper = PresetWallpaper.COSMIC_NEBULA,
+    val bundledWallpaper: BundledWallpaper = BundledWallpaper.WALLPAPER_01,
+    val bundledBlurredPath: String = "",
     val customWallpaperPath: String = "",
     val customBlurredPath: String = "",
     val wallpaperTimestamp: Long = 0L,
@@ -45,6 +48,8 @@ class AppSettingsRepository(private val context: Context) {
         val BACKGROUND_DIM = floatPreferencesKey("background_dim")
         val BACKGROUND_BLUR = floatPreferencesKey("background_blur")
         val PRESET_WALLPAPER = stringPreferencesKey("preset_wallpaper")
+        val BUNDLED_WALLPAPER = stringPreferencesKey("bundled_wallpaper")
+        val BUNDLED_BLURRED = stringPreferencesKey("bundled_blurred_path")
         val CUSTOM_WALLPAPER = stringPreferencesKey("custom_wallpaper_path")
         val CUSTOM_BLURRED = stringPreferencesKey("custom_blurred_path")
         val WALLPAPER_TIMESTAMP = longPreferencesKey("wallpaper_timestamp")
@@ -63,6 +68,10 @@ class AppSettingsRepository(private val context: Context) {
         val preset = runCatching { PresetWallpaper.valueOf(presetName) }
             .getOrDefault(PresetWallpaper.COSMIC_NEBULA)
 
+        val bundledName = prefs[Keys.BUNDLED_WALLPAPER] ?: BundledWallpaper.WALLPAPER_01.name
+        val bundled = runCatching { BundledWallpaper.valueOf(bundledName) }
+            .getOrDefault(BundledWallpaper.WALLPAPER_01)
+
         val storedGroqModel = prefs[Keys.GROQ_MODEL].orEmpty()
         val effectiveGroqModel = if (
             storedGroqModel.isBlank() ||
@@ -79,6 +88,8 @@ class AppSettingsRepository(private val context: Context) {
             backgroundDim = (prefs[Keys.BACKGROUND_DIM] ?: 0.56f).coerceIn(0.05f, 0.94f),
             backgroundBlur = (prefs[Keys.BACKGROUND_BLUR] ?: 0.0f).coerceIn(0.0f, 1.0f),
             presetWallpaper = preset,
+            bundledWallpaper = bundled,
+            bundledBlurredPath = prefs[Keys.BUNDLED_BLURRED] ?: "",
             customWallpaperPath = prefs[Keys.CUSTOM_WALLPAPER] ?: "",
             customBlurredPath = prefs[Keys.CUSTOM_BLURRED] ?: "",
             wallpaperTimestamp = prefs[Keys.WALLPAPER_TIMESTAMP] ?: 0L,
@@ -108,6 +119,15 @@ class AppSettingsRepository(private val context: Context) {
     suspend fun setPresetWallpaper(preset: PresetWallpaper) {
         context.dataStore.edit {
             it[Keys.PRESET_WALLPAPER] = preset.name
+            it[Keys.WALLPAPER_TIMESTAMP] = System.currentTimeMillis()
+        }
+    }
+
+    suspend fun setBundledWallpaper(wallpaper: BundledWallpaper, blurredPath: String = "") {
+        context.dataStore.edit {
+            it[Keys.BUNDLED_WALLPAPER] = wallpaper.name
+            it[Keys.BUNDLED_BLURRED] = blurredPath
+            it[Keys.PRESET_WALLPAPER] = PresetWallpaper.BUNDLED_IMAGE.name
             it[Keys.WALLPAPER_TIMESTAMP] = System.currentTimeMillis()
         }
     }
@@ -175,6 +195,7 @@ class AppSettingsRepository(private val context: Context) {
         backgroundDim: Float,
         backgroundBlur: Float,
         presetWallpaper: String,
+        bundledWallpaper: String,
         enableRealBlur: Boolean,
         parentalPinHash: String,
         autoSyncHours: Int
@@ -184,6 +205,9 @@ class AppSettingsRepository(private val context: Context) {
             prefs[Keys.BACKGROUND_DIM] = backgroundDim.coerceIn(0.05f, 0.94f)
             prefs[Keys.BACKGROUND_BLUR] = backgroundBlur.coerceIn(0.0f, 1.0f)
             prefs[Keys.PRESET_WALLPAPER] = presetWallpaper
+            if (bundledWallpaper.isNotBlank()) {
+                prefs[Keys.BUNDLED_WALLPAPER] = bundledWallpaper
+            }
             prefs[Keys.REAL_BLUR_12] = enableRealBlur
             prefs[Keys.PARENTAL_PIN_HASH] = parentalPinHash
             prefs[Keys.AUTO_SYNC_HOURS] = autoSyncHours

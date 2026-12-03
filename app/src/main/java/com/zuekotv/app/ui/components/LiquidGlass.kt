@@ -1,7 +1,12 @@
 package com.zuekotv.app.ui.components
 
 import android.os.Build
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -13,15 +18,20 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -35,6 +45,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -44,15 +55,17 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.zuekotv.app.data.model.PresetWallpaper
 import com.zuekotv.app.data.prefs.AppSettingsState
 import com.zuekotv.app.ui.theme.LocalEnableRealBlur
@@ -66,22 +79,27 @@ import com.zuekotv.app.ui.theme.ZuekoViolet
 import java.io.File
 
 /**
- * Renders the customizable background sharp by default (0% blur) with instant timestamp refresh
- * and smooth 0%..100% backgroundBlur control.
+ * Renders the customizable background sharp by default (0% blur) with support for:
+ * - Animated cosmic presets (Nebulosa Espacial, Abismo Cuántico, Aurora Violeta, Negro Puro OLED)
+ * - 15 Bundled WebP wallpapers (res/drawable-nodpi/)
+ * - Custom gallery / QR uploaded wallpapers
  */
 @Composable
 fun CosmicBackgroundLayer(
     settings: AppSettingsState,
     modifier: Modifier = Modifier
 ) {
-    val context = androidx.compose.ui.platform.LocalContext.current
+    val context = LocalContext.current
     val blurFraction = settings.backgroundBlur.coerceIn(0f, 1f)
 
     val sharpFile = remember(settings.customWallpaperPath, settings.wallpaperTimestamp) {
         settings.customWallpaperPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
     }
-    val blurFile = remember(settings.customBlurredPath, settings.wallpaperTimestamp) {
+    val customBlurFile = remember(settings.customBlurredPath, settings.wallpaperTimestamp) {
         settings.customBlurredPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+    }
+    val bundledBlurFile = remember(settings.bundledBlurredPath, settings.wallpaperTimestamp) {
+        settings.bundledBlurredPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
     }
 
     val android12BlurMod = if (blurFraction > 0.01f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
@@ -90,110 +108,173 @@ fun CosmicBackgroundLayer(
         Modifier
     }
 
+    val isAnimatedPreset = settings.presetWallpaper == PresetWallpaper.COSMIC_NEBULA ||
+        settings.presetWallpaper == PresetWallpaper.QUANTUM_ABYSS ||
+        settings.presetWallpaper == PresetWallpaper.AURORA_VIOLET
+
+    val drift = if (isAnimatedPreset) {
+        val infinite = rememberInfiniteTransition(label = "cosmic_drift")
+        val anim by infinite.animateFloat(
+            initialValue = 0f,
+            targetValue = 1f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 9000, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "drift_phase"
+        )
+        anim
+    } else {
+        0f
+    }
+
     Box(modifier = modifier.fillMaxSize().background(ZuekoSpaceDark)) {
         Box(modifier = Modifier.fillMaxSize().then(android12BlurMod)) {
-            if (settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE && sharpFile != null) {
-                val sharpReq = remember(sharpFile.absolutePath, settings.wallpaperTimestamp) {
-                    coil.request.ImageRequest.Builder(context)
-                        .data(sharpFile)
-                        .memoryCacheKey("wp_sharp_${settings.wallpaperTimestamp}")
-                        .diskCacheKey("wp_sharp_${settings.wallpaperTimestamp}")
-                        .crossfade(false)
-                        .build()
-                }
-                AsyncImage(
-                    model = sharpReq,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize()
-                )
-
-                // On Android < 12, cross-fade pre-blurred image when user moves blur slider > 0%
-                if (blurFraction > 0.01f && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && blurFile != null) {
-                    val blurReq = remember(blurFile.absolutePath, settings.wallpaperTimestamp) {
-                        coil.request.ImageRequest.Builder(context)
-                            .data(blurFile)
-                            .memoryCacheKey("wp_blur_${settings.wallpaperTimestamp}")
-                            .diskCacheKey("wp_blur_${settings.wallpaperTimestamp}")
+            when {
+                settings.presetWallpaper == PresetWallpaper.BUNDLED_IMAGE -> {
+                    val bundled = settings.bundledWallpaper
+                    val bundledReq = remember(bundled.resId) {
+                        ImageRequest.Builder(context)
+                            .data(bundled.resId)
+                            .memoryCacheKey("wp_bundled_${bundled.name}")
                             .crossfade(false)
                             .build()
                     }
                     AsyncImage(
-                        model = blurReq,
+                        model = bundledReq,
                         contentDescription = null,
                         contentScale = ContentScale.Crop,
-                        alpha = blurFraction,
                         modifier = Modifier.fillMaxSize()
                     )
+
+                    if (blurFraction > 0.01f && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && bundledBlurFile != null) {
+                        val bBlurReq = remember(bundledBlurFile.absolutePath, bundled.name) {
+                            ImageRequest.Builder(context)
+                                .data(bundledBlurFile)
+                                .memoryCacheKey("wp_bundled_blur_${bundled.name}")
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = bBlurReq,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alpha = blurFraction,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
                 }
-            } else {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    when (settings.presetWallpaper) {
-                        PresetWallpaper.PURE_OLED -> {
-                            drawRect(Color(0xFF010206))
+
+                settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE && sharpFile != null -> {
+                    val sharpReq = remember(sharpFile.absolutePath, settings.wallpaperTimestamp) {
+                        ImageRequest.Builder(context)
+                            .data(sharpFile)
+                            .memoryCacheKey("wp_sharp_${settings.wallpaperTimestamp}")
+                            .diskCacheKey("wp_sharp_${settings.wallpaperTimestamp}")
+                            .crossfade(false)
+                            .build()
+                    }
+                    AsyncImage(
+                        model = sharpReq,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    if (blurFraction > 0.01f && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && customBlurFile != null) {
+                        val blurReq = remember(customBlurFile.absolutePath, settings.wallpaperTimestamp) {
+                            ImageRequest.Builder(context)
+                                .data(customBlurFile)
+                                .memoryCacheKey("wp_blur_${settings.wallpaperTimestamp}")
+                                .diskCacheKey("wp_blur_${settings.wallpaperTimestamp}")
+                                .crossfade(false)
+                                .build()
                         }
-                        PresetWallpaper.QUANTUM_ABYSS -> {
-                            drawRect(
-                                Brush.linearGradient(
-                                    colors = listOf(Color(0xFF020617), Color(0xFF0B1E38), Color(0xFF04091A)),
-                                    start = Offset.Zero,
-                                    end = Offset(size.width, size.height)
+                        AsyncImage(
+                            model = blurReq,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            alpha = blurFraction,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                }
+
+                else -> {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val shiftX = (drift - 0.5f) * size.width * 0.08f
+                        val shiftY = (drift - 0.5f) * size.height * 0.08f
+                        when (settings.presetWallpaper) {
+                            PresetWallpaper.PURE_OLED -> {
+                                drawRect(Color(0xFF010206))
+                            }
+                            PresetWallpaper.QUANTUM_ABYSS -> {
+                                drawRect(
+                                    Brush.linearGradient(
+                                        colors = listOf(Color(0xFF020617), Color(0xFF0B1E38), Color(0xFF04091A)),
+                                        start = Offset.Zero,
+                                        end = Offset(size.width, size.height)
+                                    )
                                 )
-                            )
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(Color(0x4000F0FF), Color.Transparent),
-                                    center = Offset(size.width * 0.82f, size.height * 0.22f),
-                                    radius = size.minDimension * 0.6f
-                                ),
-                                center = Offset(size.width * 0.82f, size.height * 0.22f),
-                                radius = size.minDimension * 0.6f
-                            )
-                        }
-                        PresetWallpaper.AURORA_VIOLET -> {
-                            drawRect(
-                                Brush.linearGradient(
-                                    colors = listOf(Color(0xFF0A051D), Color(0xFF1E103C), Color(0xFF061228)),
-                                    start = Offset.Zero,
-                                    end = Offset(size.width, size.height)
+                                val c = Offset(size.width * 0.80f + shiftX, size.height * 0.24f - shiftY)
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(Color(0x4500F0FF), Color.Transparent),
+                                        center = c,
+                                        radius = size.minDimension * 0.62f
+                                    ),
+                                    center = c,
+                                    radius = size.minDimension * 0.62f
                                 )
-                            )
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(Color(0x4DA855F7), Color.Transparent),
-                                    center = Offset(size.width * 0.25f, size.height * 0.25f),
-                                    radius = size.minDimension * 0.65f
-                                ),
-                                center = Offset(size.width * 0.25f, size.height * 0.25f),
-                                radius = size.minDimension * 0.65f
-                            )
-                        }
-                        else -> {
-                            drawRect(
-                                Brush.linearGradient(
-                                    colors = listOf(Color(0xFF040714), Color(0xFF0D1533), Color(0xFF150B2E)),
-                                    start = Offset.Zero,
-                                    end = Offset(size.width, size.height)
+                            }
+                            PresetWallpaper.AURORA_VIOLET -> {
+                                drawRect(
+                                    Brush.linearGradient(
+                                        colors = listOf(Color(0xFF0A051D), Color(0xFF1E103C), Color(0xFF061228)),
+                                        start = Offset.Zero,
+                                        end = Offset(size.width, size.height)
+                                    )
                                 )
-                            )
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(Color(0x3600F0FF), Color.Transparent),
-                                    center = Offset(size.width * 0.18f, size.height * 0.2f),
-                                    radius = size.minDimension * 0.55f
-                                ),
-                                center = Offset(size.width * 0.18f, size.height * 0.2f),
-                                radius = size.minDimension * 0.55f
-                            )
-                            drawCircle(
-                                brush = Brush.radialGradient(
-                                    colors = listOf(Color(0x38A855F7), Color.Transparent),
-                                    center = Offset(size.width * 0.85f, size.height * 0.78f),
-                                    radius = size.minDimension * 0.6f
-                                ),
-                                center = Offset(size.width * 0.85f, size.height * 0.78f),
-                                radius = size.minDimension * 0.6f
-                            )
+                                val c = Offset(size.width * 0.26f - shiftX, size.height * 0.26f + shiftY)
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(Color(0x52A855F7), Color.Transparent),
+                                        center = c,
+                                        radius = size.minDimension * 0.66f
+                                    ),
+                                    center = c,
+                                    radius = size.minDimension * 0.66f
+                                )
+                            }
+                            else -> {
+                                drawRect(
+                                    Brush.linearGradient(
+                                        colors = listOf(Color(0xFF040714), Color(0xFF0D1533), Color(0xFF150B2E)),
+                                        start = Offset.Zero,
+                                        end = Offset(size.width, size.height)
+                                    )
+                                )
+                                val c1 = Offset(size.width * 0.18f + shiftX, size.height * 0.22f + shiftY)
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(Color(0x3A00F0FF), Color.Transparent),
+                                        center = c1,
+                                        radius = size.minDimension * 0.56f
+                                    ),
+                                    center = c1,
+                                    radius = size.minDimension * 0.56f
+                                )
+                                val c2 = Offset(size.width * 0.84f - shiftX, size.height * 0.76f - shiftY)
+                                drawCircle(
+                                    brush = Brush.radialGradient(
+                                        colors = listOf(Color(0x3CA855F7), Color.Transparent),
+                                        center = c2,
+                                        radius = size.minDimension * 0.60f
+                                    ),
+                                    center = c2,
+                                    radius = size.minDimension * 0.60f
+                                )
+                            }
                         }
                     }
                 }
@@ -250,8 +331,8 @@ fun GlassPanel(
 }
 
 /**
- * Interactive Liquid Glass card supporting BOTH Mobile Touch and Android TV D-Pad Focus
- * with sharp glowing border + subtle 1.045x scale animation.
+ * Interactive Liquid Glass card supporting BOTH Mobile Touch and Google TV / Android TV D-Pad Focus
+ * with a bright, high-visibility luminous cyan/white border and single-node D-Pad navigation.
  */
 @Composable
 fun GlassFocusableCard(
@@ -259,13 +340,13 @@ fun GlassFocusableCard(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(18.dp),
     selected: Boolean = false,
-    focusScale: Float = 1.045f,
+    focusScale: Float = 1.04f,
     content: @Composable BoxScope.(isFocused: Boolean) -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isFocused) focusScale else 1f,
-        animationSpec = tween(durationMillis = 150),
+        animationSpec = tween(durationMillis = 140),
         label = "dpad_focus_scale"
     )
     val baseOpacity = LocalGlassOpacity.current
@@ -274,14 +355,14 @@ fun GlassFocusableCard(
         when {
             isFocused -> Brush.linearGradient(
                 listOf(
-                    Color(0xFF1E3A5F).copy(alpha = (baseOpacity + 0.32f).coerceAtMost(0.92f)),
-                    Color(0xFF2E1065).copy(alpha = (baseOpacity + 0.25f).coerceAtMost(0.90f))
+                    Color(0xFF0F3B5E).copy(alpha = (baseOpacity + 0.42f).coerceAtMost(0.95f)),
+                    Color(0xFF31136E).copy(alpha = (baseOpacity + 0.34f).coerceAtMost(0.92f))
                 )
             )
             selected -> Brush.linearGradient(
                 listOf(
-                    ZuekoSky.copy(alpha = 0.28f),
-                    ZuekoViolet.copy(alpha = 0.22f)
+                    ZuekoSky.copy(alpha = 0.32f),
+                    ZuekoViolet.copy(alpha = 0.25f)
                 )
             )
             else -> Brush.linearGradient(
@@ -293,11 +374,15 @@ fun GlassFocusableCard(
         }
     }
 
-    val borderWidth: Dp = if (isFocused) 2.dp else 1.dp
+    val borderWidth: Dp = when {
+        isFocused -> 3.dp
+        selected -> 1.8.dp
+        else -> 1.dp
+    }
     val borderBrush = remember(isFocused, selected) {
         when {
-            isFocused -> Brush.linearGradient(listOf(ZuekoCyan, ZuekoViolet))
-            selected -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.85f), ZuekoViolet.copy(alpha = 0.65f)))
+            isFocused -> Brush.linearGradient(listOf(Color.White, ZuekoCyan, ZuekoSky, Color.White))
+            selected -> Brush.linearGradient(listOf(ZuekoCyan.copy(alpha = 0.9f), ZuekoViolet.copy(alpha = 0.75f)))
             else -> Brush.linearGradient(listOf(Color.White.copy(alpha = 0.22f), Color.White.copy(alpha = 0.08f)))
         }
     }
@@ -307,22 +392,17 @@ fun GlassFocusableCard(
     Box(
         modifier = modifier
             .scale(scale)
-            .shadow(elevation = if (isFocused) 16.dp else 6.dp, shape = shape, clip = false)
+            .shadow(
+                elevation = if (isFocused) 18.dp else 6.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = if (isFocused) ZuekoCyan else Color.Black,
+                spotColor = if (isFocused) ZuekoCyan else Color.Black
+            )
             .clip(shape)
             .background(bgBrush)
             .border(width = borderWidth, brush = borderBrush, shape = shape)
             .onFocusChanged { state -> isFocused = state.isFocused }
-            .onKeyEvent { event ->
-                if (event.type == KeyEventType.KeyUp &&
-                    (event.key == Key.DirectionCenter || event.key == Key.Enter || event.key == Key.NumPadEnter)
-                ) {
-                    onClick()
-                    true
-                } else {
-                    false
-                }
-            }
-            .focusable(interactionSource = interactionSource)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -354,7 +434,7 @@ fun GlassButton(
 
     val bgBrush = when {
         !enabled -> Brush.linearGradient(listOf(Color(0x331E293B), Color(0x330F172A)))
-        isFocused -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.55f), ZuekoViolet.copy(alpha = 0.55f)))
+        isFocused -> Brush.linearGradient(listOf(Color(0xEE0284C7), Color(0xEE7C3AED)))
         accent -> Brush.linearGradient(listOf(Color(0xCC0284C7), Color(0xCC7C3AED)))
         else -> Brush.linearGradient(
             listOf(
@@ -365,9 +445,9 @@ fun GlassButton(
     }
 
     val borderStroke = when {
-        isFocused -> BorderStroke(2.dp, Brush.linearGradient(listOf(ZuekoCyan, Color.White)))
-        accent -> BorderStroke(1.dp, Color.White.copy(alpha = 0.38f))
-        else -> BorderStroke(1.dp, Color.White.copy(alpha = 0.22f))
+        isFocused -> BorderStroke(2.8.dp, Brush.linearGradient(listOf(Color.White, ZuekoCyan, Color.White)))
+        accent -> BorderStroke(1.2.dp, ZuekoCyan.copy(alpha = 0.55f))
+        else -> BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))
     }
 
     Surface(
@@ -378,7 +458,14 @@ fun GlassButton(
         border = borderStroke,
         modifier = modifier
             .scale(scale)
-            .onFocusChanged { isFocused = it.isFocused }
+            .shadow(
+                elevation = if (isFocused) 16.dp else 4.dp,
+                shape = shape,
+                clip = false,
+                ambientColor = if (isFocused) ZuekoCyan else Color.Black,
+                spotColor = if (isFocused) ZuekoCyan else Color.Black
+            )
+            .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
     ) {
         Row(
             modifier = Modifier
@@ -399,12 +486,64 @@ fun GlassButton(
             Text(
                 text = text,
                 color = if (enabled) ZuekoTextPrimary else ZuekoTextSecondary.copy(alpha = 0.5f),
-                fontWeight = FontWeight.SemiBold,
+                fontWeight = if (isFocused) FontWeight.Bold else FontWeight.SemiBold,
                 fontSize = 14.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
         }
+    }
+}
+
+/**
+ * Compact icon button with crisp luminous border on D-Pad focus for Google TV / Android TV.
+ */
+@Composable
+fun GlassIconButton(
+    icon: ImageVector,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    tint: Color = Color.White,
+    modifier: Modifier = Modifier,
+    buttonSize: Dp = 36.dp,
+    iconSize: Dp = 18.dp
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (isFocused) 1.12f else 1f,
+        animationSpec = tween(130),
+        label = "icon_btn_scale"
+    )
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(buttonSize)
+            .scale(scale)
+            .clip(CircleShape)
+            .background(
+                if (isFocused) ZuekoCyan.copy(alpha = 0.26f)
+                else Color.White.copy(alpha = 0.06f)
+            )
+            .border(
+                width = if (isFocused) 2.5.dp else 1.dp,
+                color = if (isFocused) ZuekoCyan else Color.White.copy(alpha = 0.16f),
+                shape = CircleShape
+            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (isFocused) Color.White else tint,
+            modifier = Modifier.size(iconSize)
+        )
     }
 }
 
@@ -442,6 +581,101 @@ fun GlassFilterChip(
                 fontWeight = if (selected || isFocused) FontWeight.Bold else FontWeight.Medium,
                 color = if (selected || isFocused) Color.White else ZuekoTextSecondary,
                 maxLines = 1
+            )
+        }
+    }
+}
+
+/**
+ * D-Pad & Touch friendly Slider card for Google TV / Android TV and Mobile.
+ * Intercepts Left/Right arrow keys when focused so the user can adjust Opacity, Dim, and Blur
+ * smoothly with the TV remote without losing focus to the side navigation rail.
+ */
+@Composable
+fun GlassTvSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    stepsCount: Int = 25
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(14.dp)
+    val stepDelta = (valueRange.endInclusive - valueRange.start) / stepsCount.coerceAtLeast(5).toFloat()
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(shape)
+            .background(
+                if (isFocused) Color(0xFF0F3B5E).copy(alpha = 0.55f)
+                else Color.White.copy(alpha = 0.04f)
+            )
+            .border(
+                width = if (isFocused) 2.8.dp else 1.dp,
+                brush = if (isFocused) {
+                    Brush.linearGradient(listOf(Color.White, ZuekoCyan, Color.White))
+                } else {
+                    Brush.linearGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.08f)))
+                },
+                shape = shape
+            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .onPreviewKeyEvent { ev ->
+                when (ev.key) {
+                    Key.DirectionLeft, Key.Minus -> {
+                        if (ev.type == KeyEventType.KeyDown) {
+                            val next = (value - stepDelta).coerceIn(valueRange.start, valueRange.endInclusive)
+                            onValueChange(next)
+                        }
+                        true
+                    }
+                    Key.DirectionRight, Key.Plus, Key.Equals -> {
+                        if (ev.type == KeyEventType.KeyDown) {
+                            val next = (value + stepDelta).coerceIn(valueRange.start, valueRange.endInclusive)
+                            onValueChange(next)
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .focusable()
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = label,
+                    color = Color.White,
+                    fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
+                    fontSize = 13.sp
+                )
+                Text(
+                    text = if (isFocused) "◀ $valueText ▶" else valueText,
+                    color = if (isFocused) ZuekoCyan else ZuekoSky,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+            }
+            Slider(
+                value = value.coerceIn(valueRange.start, valueRange.endInclusive),
+                onValueChange = onValueChange,
+                valueRange = valueRange,
+                colors = SliderDefaults.colors(
+                    thumbColor = if (isFocused) Color.White else ZuekoCyan,
+                    activeTrackColor = if (isFocused) ZuekoCyan else ZuekoSky,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.22f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusProperties { canFocus = false }
             )
         }
     }

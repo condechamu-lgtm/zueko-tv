@@ -19,8 +19,6 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -38,6 +36,7 @@ import com.zuekotv.app.data.local.MediaItemEntity
 import com.zuekotv.app.ui.components.GlassButton
 import com.zuekotv.app.ui.components.GlassFilterChip
 import com.zuekotv.app.ui.components.GlassFocusableCard
+import com.zuekotv.app.ui.components.GlassIconButton
 import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.MediaArtwork
 import com.zuekotv.app.ui.components.ZuekoIcons
@@ -77,7 +76,6 @@ fun LiveTvScreen(
             .fillMaxSize()
             .padding(horizontal = 18.dp, vertical = 16.dp)
     ) {
-        // Header with clean "Caídos (N)" / "Activos" button that never truncates
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -96,7 +94,7 @@ fun LiveTvScreen(
                     text = if (viewingDeadFolder) {
                         "Ocultos por falla — toca ↻ para restaurar"
                     } else {
-                        "${channels.size} canales • EPG en vivo • Zapping ↑↓"
+                        "${channels.size} canales • Zapping ↑↓ • Panel de canales ◀ / OK"
                     },
                     fontSize = 12.sp,
                     color = ZuekoTextSecondary,
@@ -118,7 +116,6 @@ fun LiveTvScreen(
 
         Spacer(Modifier.height(14.dp))
 
-        // Category Filter Row (100% of categories visible)
         if (!viewingDeadFolder) {
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -143,14 +140,13 @@ fun LiveTvScreen(
             }
         }
 
-        // Channel List prioritizing readable Channel Name + compact right action icons
         if (channels.isEmpty()) {
             GlassPanel(modifier = Modifier.fillMaxWidth().padding(top = 12.dp)) {
                 Text(
                     text = if (viewingDeadFolder) {
                         "No tienes canales marcados como caídos."
                     } else {
-                        "No hay canales en vivo cargados aún. Ve a 'Fuentes y Plugins' o usa el botón QR para cargar tu lista M3U o Xtream."
+                        "No hay canales en vivo cargados aún. Ve a 'Listas' o usa el botón 'QR Celular' para cargar tu lista M3U / M3U8."
                     },
                     color = ZuekoTextSecondary,
                     modifier = Modifier.padding(22.dp)
@@ -206,7 +202,6 @@ private fun LiveChannelGlassRow(
                 .padding(horizontal = 10.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Channel Logo
             MediaArtwork(
                 imageUrl = channel.logoUrl,
                 title = channel.title,
@@ -218,7 +213,6 @@ private fun LiveChannelGlassRow(
 
             Spacer(Modifier.width(10.dp))
 
-            // Full-priority Real Channel Name + Category + Live EPG Progress Bar
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = channel.title,
@@ -271,48 +265,38 @@ private fun LiveChannelGlassRow(
                 }
             }
 
-            Spacer(Modifier.width(4.dp))
+            Spacer(Modifier.width(6.dp))
 
-            // Compact 3 Right Action Icons (Multiview, Favorite, Dead Signal) so they never crush the title
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(2.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 if (!inDeadFolder) {
-                    IconButton(
-                        onClick = onMultiview,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(
-                            imageVector = ZuekoIcons.Multiview,
-                            contentDescription = "Multivista",
-                            tint = ZuekoCyan,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-                IconButton(
-                    onClick = onToggleFavorite,
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        imageVector = if (channel.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = "Favorito",
-                        tint = if (channel.isFavorite) ZuekoRose else ZuekoTextSecondary,
-                        modifier = Modifier.size(18.dp)
+                    GlassIconButton(
+                        icon = ZuekoIcons.Multiview,
+                        contentDescription = "Multivista",
+                        tint = ZuekoCyan,
+                        buttonSize = 32.dp,
+                        iconSize = 17.dp,
+                        onClick = onMultiview
                     )
                 }
-                IconButton(
-                    onClick = onToggleDead,
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Icon(
-                        imageVector = if (inDeadFolder) Icons.Default.Refresh else ZuekoIcons.SignalOff,
-                        contentDescription = if (inDeadFolder) "Restaurar canal" else "Mover a Caídos",
-                        tint = if (inDeadFolder) ZuekoEmerald else ZuekoAmber,
-                        modifier = Modifier.size(18.dp)
-                    )
-                }
+                GlassIconButton(
+                    icon = if (channel.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                    contentDescription = "Favorito",
+                    tint = if (channel.isFavorite) ZuekoRose else ZuekoTextSecondary,
+                    buttonSize = 32.dp,
+                    iconSize = 17.dp,
+                    onClick = onToggleFavorite
+                )
+                GlassIconButton(
+                    icon = if (inDeadFolder) Icons.Default.Refresh else ZuekoIcons.SignalOff,
+                    contentDescription = if (inDeadFolder) "Restaurar canal" else "Mover a Caídos",
+                    tint = if (inDeadFolder) ZuekoEmerald else ZuekoAmber,
+                    buttonSize = 32.dp,
+                    iconSize = 17.dp,
+                    onClick = onToggleDead
+                )
             }
         }
     }

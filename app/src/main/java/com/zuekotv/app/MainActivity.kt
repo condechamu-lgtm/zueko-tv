@@ -139,7 +139,6 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
     val watchProgressMap by viewModel.watchProgressMap.collectAsStateWithLifecycle()
-    val categoryPrefs by viewModel.categoryPrefs.collectAsStateWithLifecycle()
 
     val liveCategories by viewModel.liveCategories.collectAsStateWithLifecycle()
     val selectedLiveCat by viewModel.selectedLiveCategory.collectAsStateWithLifecycle()
@@ -156,12 +155,8 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val seriesGroups by viewModel.seriesGroups.collectAsStateWithLifecycle()
     val activeSeriesGroup by viewModel.activeSeriesGroup.collectAsStateWithLifecycle()
     val activeSeriesEpisodes by viewModel.activeSeriesEpisodes.collectAsStateWithLifecycle()
-    val stremioSeriesMeta by viewModel.stremioSeriesMeta.collectAsStateWithLifecycle()
-    val isLoadingSeriesDetail by viewModel.isLoadingSeriesDetail.collectAsStateWithLifecycle()
 
     val detailItem by viewModel.selectedDetailItem.collectAsStateWithLifecycle()
-    val resolvedStreams by viewModel.resolvedStremioStreams.collectAsStateWithLifecycle()
-    val isResolvingStreams by viewModel.isResolvingStreams.collectAsStateWithLifecycle()
 
     val showPinDialog by viewModel.showPinUnlockDialog.collectAsStateWithLifecycle()
     val qrUrl by viewModel.qrServerUrl.collectAsStateWithLifecycle()
@@ -210,7 +205,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val hasActiveModal = detailItem != null || qrUrl.isNotBlank() || showPinDialog || showAiDialog || availableUpdate != null
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 2. Cached 60 FPS Cosmic / Custom Background + adaptive Navigation Layout
+        // 2. Cached 60 FPS Cosmic / Bundled / Custom Background + adaptive Navigation Layout
         Box(modifier = Modifier.fillMaxSize().optionalKeyPanelBlur(hasActiveModal)) {
             CosmicBackgroundLayer(settings = settings)
 
@@ -240,7 +235,6 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                             continueWatching = continueWatching,
                             favorites = favorites,
                             watchProgressMap = watchProgressMap,
-                            categoryPrefs = categoryPrefs,
                             liveCategories = liveCategories,
                             selectedLiveCat = selectedLiveCat,
                             viewingDeadFolder = viewingDeadFolder,
@@ -254,8 +248,6 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                             seriesGroups = seriesGroups,
                             activeSeriesGroup = activeSeriesGroup,
                             activeSeriesEpisodes = activeSeriesEpisodes,
-                            stremioSeriesMeta = stremioSeriesMeta,
-                            isLoadingSeriesDetail = isLoadingSeriesDetail,
                             isCheckingUpdate = isCheckingUpdate
                         )
                     }
@@ -283,7 +275,6 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                             continueWatching = continueWatching,
                             favorites = favorites,
                             watchProgressMap = watchProgressMap,
-                            categoryPrefs = categoryPrefs,
                             liveCategories = liveCategories,
                             selectedLiveCat = selectedLiveCat,
                             viewingDeadFolder = viewingDeadFolder,
@@ -297,8 +288,6 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                             seriesGroups = seriesGroups,
                             activeSeriesGroup = activeSeriesGroup,
                             activeSeriesEpisodes = activeSeriesEpisodes,
-                            stremioSeriesMeta = stremioSeriesMeta,
-                            isLoadingSeriesDetail = isLoadingSeriesDetail,
                             isCheckingUpdate = isCheckingUpdate
                         )
                     }
@@ -314,20 +303,8 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
         detailItem?.let { item ->
             MediaDetailDialog(
                 item = item,
-                stremioStreams = resolvedStreams,
-                isResolvingStreams = isResolvingStreams,
                 hasGroqKey = settings.groqApiKey.isNotBlank(),
                 onPlayDirect = { viewModel.playMediaItem(item) },
-                onPlayStremioStream = { st ->
-                    viewModel.playStremioStream(
-                        metaId = item.stremioMetaId,
-                        title = item.cleanTitle.ifBlank { item.title },
-                        subtitle = item.category,
-                        posterUrl = item.logoUrl,
-                        mediaType = item.mediaType,
-                        stream = st
-                    )
-                },
                 onToggleFavorite = { viewModel.toggleFavorite(item) },
                 onGenerateAiSynopsis = { viewModel.generateMissingSynopsisForSelected() },
                 onDismiss = { viewModel.closeItemDetail() }
@@ -413,7 +390,6 @@ private fun DestinationHost(
     continueWatching: List<com.zuekotv.app.data.local.WatchProgressEntity>,
     favorites: List<com.zuekotv.app.data.local.MediaItemEntity>,
     watchProgressMap: Map<String, com.zuekotv.app.data.local.WatchProgressEntity>,
-    categoryPrefs: List<com.zuekotv.app.data.local.CategoryPrefEntity>,
     liveCategories: List<String>,
     selectedLiveCat: String,
     viewingDeadFolder: Boolean,
@@ -427,8 +403,6 @@ private fun DestinationHost(
     seriesGroups: List<com.zuekotv.app.data.local.SeriesGroupSummary>,
     activeSeriesGroup: com.zuekotv.app.data.local.SeriesGroupSummary?,
     activeSeriesEpisodes: List<com.zuekotv.app.data.local.MediaItemEntity>,
-    stremioSeriesMeta: com.zuekotv.app.data.model.StremioDetailedMeta?,
-    isLoadingSeriesDetail: Boolean,
     isCheckingUpdate: Boolean
 ) {
     when (destination) {
@@ -486,17 +460,12 @@ private fun DestinationHost(
             seriesGroups = seriesGroups,
             activeGroup = activeSeriesGroup,
             episodes = activeSeriesEpisodes,
-            stremioMeta = stremioSeriesMeta,
-            isLoadingDetail = isLoadingSeriesDetail,
             watchProgressMap = watchProgressMap,
             onSelectCategory = { viewModel.selectSeriesCategory(it) },
             onOpenSeriesGroup = { viewModel.openSeriesGroup(it) },
             onCloseSeriesGroup = { viewModel.closeSeriesGroup() },
             onPlayEpisode = { viewModel.playMediaItem(it) },
             onToggleEpisodeWatched = { ep, w -> viewModel.toggleEpisodeWatched(ep, w) },
-            onPlayStremioEpisode = { sTitle, poster, vId, s, e, epTitle ->
-                viewModel.resolveAndPlayStremioEpisode(sTitle, poster, vId, s, e, epTitle)
-            },
             isCategoryLocked = { viewModel.isCategoryLocked(MediaType.SERIES, it) }
         )
 
@@ -506,14 +475,12 @@ private fun DestinationHost(
             onOpenQrMagic = { viewModel.startQrMagicServer() },
             onAddM3uUrl = { n, u, epg, ua, cua, hrs -> viewModel.addM3uUrl(n, u, epg, ua, cua, hrs) },
             onAddM3uFile = { n, uri, ua, cua -> viewModel.addM3uFile(n, uri, ua, cua) },
-            onAddXtream = { n, s, u, p, ua, cua, hrs -> viewModel.addXtream(n, s, u, p, ua, cua, hrs) },
-            onAddStremioPlugin = { viewModel.addStremioPlugin(it) },
             onSyncSource = { viewModel.syncSingleSource(it) },
             onToggleLockSource = { src ->
                 viewModel.requireParentalUnlock { viewModel.toggleSourceParentalLock(src) }
             },
             onDeleteSource = { viewModel.deleteSource(it) },
-            onLoadDemoCatalog = { viewModel.loadOpenDemoContent() }
+            onShowToast = { viewModel.emitToast(it) }
         )
 
         AppDestination.SETTINGS -> SettingsScreen(
@@ -523,6 +490,7 @@ private fun DestinationHost(
             onUpdateBackgroundDim = { viewModel.updateBackgroundDim(it) },
             onUpdateBackgroundBlur = { viewModel.updateBackgroundBlur(it) },
             onSelectPresetWallpaper = { viewModel.selectPresetWallpaper(it) },
+            onSelectBundledWallpaper = { viewModel.selectBundledWallpaper(it) },
             onImportGalleryWallpaper = { viewModel.importWallpaperFromGallery(it) },
             onRemoveCustomWallpaper = { viewModel.removeCustomWallpaper() },
             onOpenQrMagic = { viewModel.startQrMagicServer() },
@@ -533,7 +501,8 @@ private fun DestinationHost(
             onImportBackup = { viewModel.importBackupFromUri(it) },
             onSaveGroqSettings = { k, m -> viewModel.saveGroqSettings(k, m) },
             onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
-            onCheckUpdatesNow = { viewModel.checkUpdatesManually() }
+            onCheckUpdatesNow = { viewModel.checkUpdatesManually() },
+            onShowToast = { viewModel.emitToast(it) }
         )
     }
 }
@@ -543,7 +512,7 @@ private fun iconForDestination(dest: AppDestination): ImageVector = when (dest) 
     AppDestination.LIVE_TV -> ZuekoIcons.LiveTv
     AppDestination.MOVIES -> ZuekoIcons.Movie
     AppDestination.SERIES -> ZuekoIcons.Series
-    AppDestination.SOURCES -> ZuekoIcons.Plugins
+    AppDestination.SOURCES -> ZuekoIcons.Playlists
     AppDestination.SETTINGS -> Icons.Default.Settings
 }
 
@@ -632,7 +601,6 @@ private fun LiquidBottomNavigation(
             AppDestination.entries.forEach { dest ->
                 val isSel = selected == dest
                 val shortLabel = when (dest) {
-                    AppDestination.SOURCES -> "Plugins"
                     AppDestination.LIVE_TV -> "En Vivo"
                     else -> dest.label
                 }
@@ -641,7 +609,7 @@ private fun LiquidBottomNavigation(
                     selected = isSel,
                     shape = RoundedCornerShape(14.dp),
                     focusScale = 1.03f
-                ) {
+                ) { isFocused ->
                     Column(
                         modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
                         horizontalAlignment = Alignment.CenterHorizontally
@@ -649,14 +617,14 @@ private fun LiquidBottomNavigation(
                         Icon(
                             imageVector = iconForDestination(dest),
                             contentDescription = shortLabel,
-                            tint = if (isSel) ZuekoCyan else ZuekoTextSecondary,
+                            tint = if (isSel || isFocused) ZuekoCyan else ZuekoTextSecondary,
                             modifier = Modifier.size(19.dp)
                         )
                         Text(
                             text = shortLabel,
-                            color = if (isSel) Color.White else ZuekoTextSecondary,
+                            color = if (isSel || isFocused) Color.White else ZuekoTextSecondary,
                             fontSize = 10.sp,
-                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                            fontWeight = if (isSel || isFocused) FontWeight.Bold else FontWeight.Normal,
                             maxLines = 1
                         )
                     }

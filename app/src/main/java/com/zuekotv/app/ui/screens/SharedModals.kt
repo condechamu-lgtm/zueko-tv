@@ -47,7 +47,6 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.zuekotv.app.data.local.MediaItemEntity
 import com.zuekotv.app.data.model.AiRecommendation
-import com.zuekotv.app.data.model.StremioStream
 import com.zuekotv.app.data.model.UpdateReleaseInfo
 import com.zuekotv.app.ui.components.GlassButton
 import com.zuekotv.app.ui.components.GlassFilterChip
@@ -59,7 +58,6 @@ import com.zuekotv.app.ui.theme.ZuekoAmber
 import com.zuekotv.app.ui.theme.ZuekoCyan
 import com.zuekotv.app.ui.theme.ZuekoEmerald
 import com.zuekotv.app.ui.theme.ZuekoRose
-import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoTextMuted
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 
@@ -77,14 +75,14 @@ fun QrMagicDialog(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "Carga Mágica Celular → TV",
+                    text = "QR Celular → ZUEKO TV",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Escanea este Código QR con la cámara de tu celular (conectado al mismo Wi-Fi) para enviar listas M3U, Xtream, Plugins Stremio o fondos de pantalla.",
+                    text = "Escanea este Código QR con la cámara de tu celular (en la misma red Wi-Fi) para enviar listas M3U / M3U8 o fondos de pantalla.",
                     color = ZuekoTextSecondary,
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center
@@ -138,11 +136,8 @@ fun QrMagicDialog(
 @Composable
 fun MediaDetailDialog(
     item: MediaItemEntity,
-    stremioStreams: List<StremioStream>,
-    isResolvingStreams: Boolean,
     hasGroqKey: Boolean,
     onPlayDirect: () -> Unit,
-    onPlayStremioStream: (StremioStream) -> Unit,
     onToggleFavorite: () -> Unit,
     onGenerateAiSynopsis: () -> Unit,
     onDismiss: () -> Unit
@@ -193,7 +188,7 @@ fun MediaDetailDialog(
                             )
                         } else {
                             Text(
-                                text = "Sin sinopsis incluida en esta lista.",
+                                text = "Sin sinopsis incluida en esta lista M3U.",
                                 color = ZuekoTextMuted,
                                 fontSize = 12.sp
                             )
@@ -242,55 +237,6 @@ fun MediaDetailDialog(
                         onClick = onToggleFavorite
                     )
                     GlassButton(text = "Cerrar", onClick = onDismiss)
-                }
-
-                if (item.stremioMetaId.isNotBlank()) {
-                    Spacer(Modifier.height(14.dp))
-                    Text(
-                        text = "Streams Directos desde Plugins Stremio (HTTP / HLS / Debrid):",
-                        color = ZuekoSky,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                    Spacer(Modifier.height(8.dp))
-                    if (isResolvingStreams) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            CircularProgressIndicator(color = ZuekoCyan, strokeWidth = 2.dp, modifier = Modifier.size(18.dp))
-                            Spacer(Modifier.width(10.dp))
-                            Text("Consultando plugins activos...", color = ZuekoTextSecondary, fontSize = 13.sp)
-                        }
-                    } else if (stremioStreams.isEmpty()) {
-                        Text(
-                            "No se recibieron enlaces HTTP/HLS directos (instala un plugin de streams HTTP/Debrid en 'Fuentes y Plugins').",
-                            color = ZuekoTextMuted,
-                            fontSize = 12.sp
-                        )
-                    } else {
-                        LazyColumn(modifier = Modifier.heightIn(max = 210.dp)) {
-                            items(stremioStreams) { st ->
-                                GlassFocusableCard(
-                                    onClick = { onPlayStremioStream(st) },
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp)
-                                ) {
-                                    Column(modifier = Modifier.padding(12.dp)) {
-                                        Text(
-                                            text = "${st.name} • ${st.addonName}",
-                                            color = ZuekoCyan,
-                                            fontWeight = FontWeight.Bold,
-                                            fontSize = 13.sp
-                                        )
-                                        Text(
-                                            text = st.title,
-                                            color = Color.White,
-                                            fontSize = 12.sp,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             }
         }
@@ -400,7 +346,7 @@ fun WhatToWatchAiDialog(
                     color = Color.White
                 )
                 Text(
-                    text = "Recomendaciones seleccionadas exclusivamente de tus listas cargadas",
+                    text = "Recomendaciones seleccionadas exclusivamente de tus listas M3U cargadas",
                     color = ZuekoCyan,
                     fontSize = 12.sp
                 )

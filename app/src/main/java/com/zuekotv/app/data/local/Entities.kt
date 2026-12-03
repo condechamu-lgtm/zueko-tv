@@ -13,8 +13,6 @@ data class PlaylistSourceEntity(
     val name: String,
     val type: SourceType,
     val url: String,
-    val username: String = "",
-    val password: String = "",
     val epgUrl: String = "",
     val userAgentPreset: UserAgentPreset = UserAgentPreset.DEFAULT,
     val customUserAgent: String = "",
@@ -22,9 +20,7 @@ data class PlaylistSourceEntity(
     val isParentalLocked: Boolean = false,
     val isEnabled: Boolean = true,
     val lastSyncTimestamp: Long = 0L,
-    val itemCount: Int = 0,
-    val addonId: String = "",
-    val addonDescription: String = ""
+    val itemCount: Int = 0
 ) {
     fun resolvedUserAgent(): String = userAgentPreset.resolve(customUserAgent)
 }
@@ -60,10 +56,7 @@ data class MediaItemEntity(
     val synopsis: String = "",
     val userAgent: String = UserAgentPreset.DEFAULT.agentString,
     val isFavorite: Boolean = false,
-    val isDeadSignal: Boolean = false,
-    val stremioMetaId: String = "",
-    val stremioType: String = "",
-    val xtreamSeriesId: String = ""
+    val isDeadSignal: Boolean = false
 )
 
 @Entity(tableName = "watch_progress")
@@ -119,7 +112,5 @@ data class SeriesGroupSummary(
     val synopsis: String,
     val episodeCount: Int,
     val sourceId: Long,
-    val stremioMetaId: String,
-    val xtreamSeriesId: String,
     val representativeKey: String
 )

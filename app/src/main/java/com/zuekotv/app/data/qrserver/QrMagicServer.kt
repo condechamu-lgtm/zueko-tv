@@ -19,8 +19,6 @@ import java.net.Socket
 class QrMagicServer(
     private val onAddM3uUrl: suspend (name: String, url: String, epgUrl: String, ua: UserAgentPreset) -> Result<Int>,
     private val onAddM3uContent: suspend (name: String, content: String, ua: UserAgentPreset) -> Result<Int>,
-    private val onAddXtream: suspend (name: String, serverUrl: String, user: String, pass: String) -> Result<Int>,
-    private val onAddStremio: suspend (manifestUrl: String) -> Result<String>,
     private val onUploadWallpaperBytes: suspend (bytes: ByteArray) -> Result<String>
 ) {
     private var serverSocket: ServerSocket? = null
@@ -131,7 +129,7 @@ class QrMagicServer(
                         .getOrDefault(UserAgentPreset.DEFAULT)
 
                     if (url.isBlank()) {
-                        writeJson(output, 400, false, "Ingresa una URL M3U válida")
+                        writeJson(output, 400, false, "Ingresa una URL M3U / M3U8 válida")
                         return
                     }
                     val res = onAddM3uUrl(name, url, epg, ua)
@@ -156,37 +154,6 @@ class QrMagicServer(
                     res.fold(
                         onSuccess = { count -> writeJson(output, 200, true, "¡Archivo \"$name\" importado ($count elementos)!") },
                         onFailure = { err -> writeJson(output, 500, false, err.message ?: "Error al importar M3U") }
-                    )
-                }
-
-                method == "POST" && path == "/api/xtream" -> {
-                    val json = runCatching { JSONObject(bodyString) }.getOrDefault(JSONObject())
-                    val name = json.optString("name", "Xtream TV").ifBlank { "Xtream TV" }
-                    val server = json.optString("server").trim()
-                    val user = json.optString("username").trim()
-                    val pass = json.optString("password").trim()
-                    if (server.isBlank() || user.isBlank()) {
-                        writeJson(output, 400, false, "Completa servidor y usuario Xtream")
-                        return
-                    }
-                    val res = onAddXtream(name, server, user, pass)
-                    res.fold(
-                        onSuccess = { count -> writeJson(output, 200, true, "¡Xtream \"$name\" conectado ($count elementos)!") },
-                        onFailure = { err -> writeJson(output, 500, false, err.message ?: "Error conectando Xtream") }
-                    )
-                }
-
-                method == "POST" && path == "/api/stremio" -> {
-                    val json = runCatching { JSONObject(bodyString) }.getOrDefault(JSONObject())
-                    val manifestUrl = json.optString("url").trim()
-                    if (manifestUrl.isBlank()) {
-                        writeJson(output, 400, false, "Ingresa la URL del manifest.json")
-                        return
-                    }
-                    val res = onAddStremio(manifestUrl)
-                    res.fold(
-                        onSuccess = { addonName -> writeJson(output, 200, true, "¡Plugin \"$addonName\" instalado en ZUEKO TV!") },
-                        onFailure = { err -> writeJson(output, 500, false, err.message ?: "Error instalando plugin") }
                     )
                 }
 
@@ -246,7 +213,7 @@ class QrMagicServer(
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>ZUEKO TV — Carga Mágica</title>
+<title>ZUEKO TV — QR Celular</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
@@ -289,20 +256,20 @@ class QrMagicServer(
 <div class="wrap">
   <div class="brand">
     <h1>ZUEKO TV</h1>
-    <p>Carga Mágica Celular &rarr; TV en tiempo real</p>
+    <p>Enviar Lista M3U o Fondo desde Celular &rarr; TV</p>
   </div>
 
   <div class="card">
     <h2>1. Enviar Lista M3U / M3U8 (URL o Archivo)</h2>
     <label>Nombre de la lista</label>
-    <input id="m3uName" placeholder="Ej: Mi IPTV Premium" />
+    <input id="m3uName" placeholder="Ej: Mi IPTV M3U" />
     <label>URL M3U / M3U8</label>
     <input id="m3uUrl" placeholder="http://servidor.com/playlist.m3u8" />
     <label>URL Guía EPG XMLTV (opcional)</label>
     <input id="m3uEpg" placeholder="http://servidor.com/epg.xml" />
     <label>User-Agent</label>
     <select id="m3uUa">
-      <option value="DEFAULT">Por defecto (ZuekoTV)</option>
+      <option value="DEFAULT">Por defecto (IPTVSmartersPro)</option>
       <option value="VLC">VLC Media Player</option>
       <option value="IPTV_SMARTERS">IPTV Smarters</option>
     </select>
@@ -313,28 +280,8 @@ class QrMagicServer(
   </div>
 
   <div class="card">
-    <h2>2. Conectar Xtream Codes</h2>
-    <label>Nombre</label>
-    <input id="xtName" placeholder="Ej: Xtream Hogar" />
-    <label>Servidor (URL:Puerto)</label>
-    <input id="xtServer" placeholder="http://servidor.com:8080" />
-    <label>Usuario</label>
-    <input id="xtUser" placeholder="Usuario" />
-    <label>Contraseña</label>
-    <input id="xtPass" type="password" placeholder="Contraseña" />
-    <button onclick="sendXtream(this)">Conectar Xtream en TV</button>
-  </div>
-
-  <div class="card">
-    <h2>3. Instalar Plugin estilo Stremio</h2>
-    <label>URL de manifest.json</label>
-    <input id="stUrl" placeholder="https://v3-cinemeta.strem.io/manifest.json" />
-    <button onclick="sendStremio(this)">Instalar Plugin en TV</button>
-  </div>
-
-  <div class="card">
-    <h2>4. Enviar Fondo Personalizado (Liquid Glass)</h2>
-    <label>Elige cualquier foto de tu galería</label>
+    <h2>2. Enviar Fondo Personalizado (Liquid Glass)</h2>
+    <label>Elige cualquier imagen de tu galería</label>
     <input type="file" id="bgFile" accept="image/*" />
     <button onclick="sendWallpaper(this)">Aplicar Fondo en el TV</button>
   </div>
@@ -374,7 +321,7 @@ function sendM3uUrl(btn) {
 }
 function sendM3uFile(btn) {
   const f = document.getElementById('m3uFile').files[0];
-  if (!f) return showToast('Selecciona un archivo .m3u', false);
+  if (!f) return showToast('Selecciona un archivo .m3u o .m3u8', false);
   const reader = new FileReader();
   reader.onload = () => postJson('/api/m3u-file', {
     name: document.getElementById('m3uName').value || f.name,
@@ -382,17 +329,6 @@ function sendM3uFile(btn) {
     ua: document.getElementById('m3uUa').value
   }, btn);
   reader.readAsText(f);
-}
-function sendXtream(btn) {
-  postJson('/api/xtream', {
-    name: document.getElementById('xtName').value,
-    server: document.getElementById('xtServer').value,
-    username: document.getElementById('xtUser').value,
-    password: document.getElementById('xtPass').value
-  }, btn);
-}
-function sendStremio(btn) {
-  postJson('/api/stremio', { url: document.getElementById('stUrl').value }, btn);
 }
 function sendWallpaper(btn) {
   const f = document.getElementById('bgFile').files[0];

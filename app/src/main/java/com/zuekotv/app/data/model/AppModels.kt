@@ -1,10 +1,11 @@
 package com.zuekotv.app.data.model
 
+import androidx.annotation.DrawableRes
+import com.zuekotv.app.R
+
 enum class SourceType(val label: String) {
     M3U_URL("Lista M3U / M3U8 (URL)"),
-    M3U_FILE("Archivo M3U Local"),
-    XTREAM("Xtream Codes"),
-    STREMIO_ADDON("Plugin Stremio")
+    M3U_FILE("Archivo M3U Local")
 }
 
 enum class MediaType(val label: String) {
@@ -47,60 +48,30 @@ enum class PresetWallpaper(val label: String) {
     QUANTUM_ABYSS("Abismo Cuántico"),
     AURORA_VIOLET("Aurora Violeta"),
     PURE_OLED("Negro Puro OLED"),
+    BUNDLED_IMAGE("Galería Integrada"),
     CUSTOM_IMAGE("Imagen Personalizada")
 }
 
-data class StremioCatalogDef(
-    val type: String,
-    val id: String,
-    val name: String,
-    val genres: List<String> = emptyList()
-)
-
-data class StremioManifest(
-    val id: String,
-    val name: String,
-    val version: String,
-    val description: String,
-    val logo: String?,
-    val baseUrl: String,
-    val manifestUrl: String,
-    val types: List<String>,
-    val catalogs: List<StremioCatalogDef>,
-    val supportsMeta: Boolean,
-    val supportsStream: Boolean
-)
-
-data class StremioStream(
-    val addonName: String,
-    val name: String,
-    val title: String,
-    val url: String,
-    val headers: Map<String, String> = emptyMap()
-)
-
-data class StremioEpisodeMeta(
-    val videoId: String,
-    val season: Int,
-    val episode: Int,
-    val title: String,
-    val overview: String,
-    val thumbnail: String?,
-    val released: String?
-)
-
-data class StremioDetailedMeta(
-    val id: String,
-    val type: String,
-    val name: String,
-    val poster: String?,
-    val background: String?,
-    val description: String,
-    val releaseInfo: String,
-    val imdbRating: String,
-    val genres: List<String>,
-    val episodes: List<StremioEpisodeMeta> = emptyList()
-)
+enum class BundledWallpaper(
+    val label: String,
+    @DrawableRes val resId: Int
+) {
+    WALLPAPER_01("Fondo 1", R.drawable.bg_gallery_01),
+    WALLPAPER_02("Fondo 2", R.drawable.bg_gallery_02),
+    WALLPAPER_03("Fondo 3", R.drawable.bg_gallery_03),
+    WALLPAPER_04("Fondo 4", R.drawable.bg_gallery_04),
+    WALLPAPER_05("Fondo 5", R.drawable.bg_gallery_05),
+    WALLPAPER_06("Fondo 6", R.drawable.bg_gallery_06),
+    WALLPAPER_07("Fondo 7", R.drawable.bg_gallery_07),
+    WALLPAPER_08("Fondo 8", R.drawable.bg_gallery_08),
+    WALLPAPER_09("Fondo 9", R.drawable.bg_gallery_09),
+    WALLPAPER_10("Fondo 10", R.drawable.bg_gallery_10),
+    WALLPAPER_11("Fondo 11", R.drawable.bg_gallery_11),
+    WALLPAPER_12("Fondo 12", R.drawable.bg_gallery_12),
+    WALLPAPER_13("Fondo 13", R.drawable.bg_gallery_13),
+    WALLPAPER_14("Fondo 14", R.drawable.bg_gallery_14),
+    WALLPAPER_15("Fondo 15", R.drawable.bg_gallery_15)
+}
 
 data class AiRecommendation(
     val streamKey: String,
@@ -122,8 +93,6 @@ data class UpdateReleaseInfo(
 
 sealed class QrUploadEvent {
     data class M3uAdded(val name: String, val url: String) : QrUploadEvent()
-    data class XtreamAdded(val name: String, val serverUrl: String) : QrUploadEvent()
-    data class StremioAdded(val manifestUrl: String) : QrUploadEvent()
     data class WallpaperUpdated(val filePath: String) : QrUploadEvent()
 }
 

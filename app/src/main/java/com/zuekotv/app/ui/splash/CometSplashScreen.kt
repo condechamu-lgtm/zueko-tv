@@ -328,7 +328,7 @@ fun CometSplashScreen(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "IPTV  •  VOD  •  SERIES  •  PLUGINS",
+                    text = "IPTV  •  VOD  •  SERIES (M3U)",
                     fontSize = 12.sp,
                     fontWeight = FontWeight.SemiBold,
                     letterSpacing = 2.4.sp,

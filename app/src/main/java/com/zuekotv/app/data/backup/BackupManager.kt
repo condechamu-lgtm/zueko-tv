@@ -29,7 +29,7 @@ class BackupManager(
 
         val root = JSONObject()
         root.put("app", "ZUEKO TV")
-        root.put("backupVersion", 1)
+        root.put("backupVersion", 2)
         root.put("exportedAt", System.currentTimeMillis())
 
         val settingsJson = JSONObject()
@@ -37,6 +37,7 @@ class BackupManager(
             .put("backgroundDim", settings.backgroundDim.toDouble())
             .put("backgroundBlur", settings.backgroundBlur.toDouble())
             .put("presetWallpaper", settings.presetWallpaper.name)
+            .put("bundledWallpaper", settings.bundledWallpaper.name)
             .put("enableRealBlurAndroid12", settings.enableRealBlurAndroid12)
             .put("parentalPinHash", settings.parentalPinHash)
             .put("autoSyncHours", settings.autoSyncHours)
@@ -49,16 +50,12 @@ class BackupManager(
                     .put("name", s.name)
                     .put("type", s.type.name)
                     .put("url", s.url)
-                    .put("username", s.username)
-                    .put("password", s.password)
                     .put("epgUrl", s.epgUrl)
                     .put("userAgentPreset", s.userAgentPreset.name)
                     .put("customUserAgent", s.customUserAgent)
                     .put("autoUpdateHours", s.autoUpdateHours)
                     .put("isParentalLocked", s.isParentalLocked)
                     .put("isEnabled", s.isEnabled)
-                    .put("addonId", s.addonId)
-                    .put("addonDescription", s.addonDescription)
             )
         }
         root.put("sources", sourcesArr)
@@ -116,40 +113,36 @@ class BackupManager(
                     backgroundDim = s.optDouble("backgroundDim", 0.56).toFloat(),
                     backgroundBlur = s.optDouble("backgroundBlur", 0.0).toFloat(),
                     presetWallpaper = s.optString("presetWallpaper", "COSMIC_NEBULA"),
+                    bundledWallpaper = s.optString("bundledWallpaper", "WALLPAPER_01"),
                     enableRealBlur = s.optBoolean("enableRealBlurAndroid12", true),
                     parentalPinHash = s.optString("parentalPinHash", ""),
                     autoSyncHours = s.optInt("autoSyncHours", 12)
                 )
             }
 
-            val existingUrls = dao.getAllSources().map { "${it.type.name}|${it.url}|${it.username}" }.toHashSet()
+            val existingUrls = dao.getAllSources().map { "${it.type.name}|${it.url}" }.toHashSet()
             val newlyInsertedIds = ArrayList<Long>()
 
             val sourcesArr = root.optJSONArray("sources") ?: JSONArray()
             for (i in 0 until sourcesArr.length()) {
                 val s = sourcesArr.optJSONObject(i) ?: continue
-                val type = runCatching { SourceType.valueOf(s.optString("type")) }
-                    .getOrDefault(SourceType.M3U_URL)
+                val typeStr = s.optString("type")
+                val type = SourceType.entries.firstOrNull { it.name == typeStr } ?: continue
                 val url = s.optString("url")
-                val username = s.optString("username")
-                val sig = "${type.name}|$url|$username"
+                val sig = "${type.name}|$url"
                 if (url.isNotBlank() && !existingUrls.contains(sig)) {
                     val id = dao.insertSource(
                         PlaylistSourceEntity(
-                            name = s.optString("name", "Fuente Restaurada"),
+                            name = s.optString("name", "Lista M3U Restaurada"),
                             type = type,
                             url = url,
-                            username = username,
-                            password = s.optString("password"),
                             epgUrl = s.optString("epgUrl"),
                             userAgentPreset = runCatching { UserAgentPreset.valueOf(s.optString("userAgentPreset")) }
                                 .getOrDefault(UserAgentPreset.DEFAULT),
                             customUserAgent = s.optString("customUserAgent"),
                             autoUpdateHours = s.optInt("autoUpdateHours", 12),
                             isParentalLocked = s.optBoolean("isParentalLocked", false),
-                            isEnabled = s.optBoolean("isEnabled", true),
-                            addonId = s.optString("addonId"),
-                            addonDescription = s.optString("addonDescription")
+                            isEnabled = s.optBoolean("isEnabled", true)
                         )
                     )
                     newlyInsertedIds.add(id)

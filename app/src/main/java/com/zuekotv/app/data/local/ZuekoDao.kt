@@ -1,0 +1,238 @@
+package com.zuekotv.app.data.local
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.OnConflictStrategy
+import androidx.room.Query
+import androidx.room.Transaction
+import androidx.room.Update
+import com.zuekotv.app.data.model.MediaType
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface ZuekoDao {
+
+    // --- Sources ---
+    @Query("SELECT * FROM playlist_sources ORDER BY id DESC")
+    fun observeSources(): Flow<List<PlaylistSourceEntity>>
+
+    @Query("SELECT * FROM playlist_sources")
+    suspend fun getAllSources(): List<PlaylistSourceEntity>
+
+    @Query("SELECT * FROM playlist_sources WHERE id = :id LIMIT 1")
+    suspend fun getSourceById(id: Long): PlaylistSourceEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertSource(source: PlaylistSourceEntity): Long
+
+    @Update
+    suspend fun updateSource(source: PlaylistSourceEntity)
+
+    @Query("DELETE FROM playlist_sources WHERE id = :sourceId")
+    suspend fun deleteSourceById(sourceId: Long)
+
+    @Query("DELETE FROM media_items WHERE sourceId = :sourceId")
+    suspend fun deleteItemsForSource(sourceId: Long)
+
+    @Query("DELETE FROM epg_programs WHERE sourceId = :sourceId")
+    suspend fun deleteEpgForSource(sourceId: Long)
+
+    @Transaction
+    suspend fun removeSourceCompletely(sourceId: Long) {
+        deleteItemsForSource(sourceId)
+        deleteEpgForSource(sourceId)
+        deleteSourceById(sourceId)
+    }
+
+    // --- Media Items (High-Speed Streaming Batch Sync Preserving Favorites & Dead Flags) ---
+    @Query("SELECT streamKey FROM media_items WHERE isFavorite = 1")
+    suspend fun getFavoriteStreamKeys(): List<String>
+
+    @Query("SELECT streamKey FROM media_items WHERE isDeadSignal = 1")
+    suspend fun getDeadSignalStreamKeys(): List<String>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertMediaBatch(items: List<MediaItemEntity>)
+
+    @Query("SELECT COUNT(*) FROM media_items WHERE sourceId = :sourceId")
+    suspend fun countItemsForSource(sourceId: Long): Int
+
+    @Query("UPDATE playlist_sources SET itemCount = :count, lastSyncTimestamp = :timestamp WHERE id = :sourceId")
+    suspend fun updateSourceSyncStats(sourceId: Long, count: Int, timestamp: Long)
+
+    // --- Counts & Overview ---
+    @Query("SELECT COUNT(*) FROM media_items WHERE mediaType = :type AND isDeadSignal = 0")
+    fun observeCountByType(type: MediaType): Flow<Int>
+
+    // --- Live TV ---
+    @Query(
+        """
+        SELECT * FROM media_items
+        WHERE mediaType = 'LIVE'
+          AND isDeadSignal = :showDeadOnly
+          AND (:category = '' OR category = :category)
+        ORDER BY isFavorite DESC, title ASC
+        LIMIT 3000
+        """
+    )
+    fun observeLiveChannels(category: String, showDeadOnly: Boolean = false): Flow<List<MediaItemEntity>>
+
+    @Query("SELECT COUNT(*) FROM media_items WHERE mediaType = 'LIVE' AND isDeadSignal = 1")
+    fun observeDeadChannelCount(): Flow<Int>
+
+    @Query("SELECT * FROM media_items WHERE streamKey = :streamKey LIMIT 1")
+    suspend fun getItemByKey(streamKey: String): MediaItemEntity?
+
+    // --- Movies ---
+    @Query(
+        """
+        SELECT * FROM media_items
+        WHERE mediaType = 'MOVIE'
+          AND isDeadSignal = 0
+          AND (:category = '' OR category = :category OR genre LIKE '%' || :category || '%')
+        ORDER BY isFavorite DESC, cleanTitle ASC
+        LIMIT 2500
+        """
+    )
+    fun observeMovies(category: String): Flow<List<MediaItemEntity>>
+
+    // --- Series Grouped ---
+    @Query(
+        """
+        SELECT
+            CASE WHEN seriesName != '' THEN seriesName ELSE cleanTitle END AS seriesName,
+            MAX(logoUrl) AS posterUrl,
+            MAX(category) AS category,
+            MAX(genre) AS genre,
+            MAX(rating) AS rating,
+            MAX(synopsis) AS synopsis,
+            COUNT(*) AS episodeCount,
+            MAX(sourceId) AS sourceId,
+            MAX(stremioMetaId) AS stremioMetaId,
+            MAX(xtreamSeriesId) AS xtreamSeriesId,
+            MIN(streamKey) AS representativeKey
+        FROM media_items
+        WHERE mediaType = 'SERIES'
+          AND isDeadSignal = 0
+          AND (:category = '' OR category = :category OR genre LIKE '%' || :category || '%')
+        GROUP BY CASE WHEN seriesName != '' THEN seriesName ELSE cleanTitle END
+        ORDER BY seriesName ASC
+        LIMIT 2500
+        """
+    )
+    fun observeSeriesGroups(category: String): Flow<List<SeriesGroupSummary>>
+
+    @Query(
+        """
+        SELECT * FROM media_items
+        WHERE mediaType = 'SERIES'
+          AND (seriesName = :seriesName OR cleanTitle = :seriesName)
+        ORDER BY seasonNumber ASC, episodeNumber ASC, title ASC
+        """
+    )
+    fun observeEpisodesForSeries(seriesName: String): Flow<List<MediaItemEntity>>
+
+    // --- Categories ---
+    @Query(
+        """
+        SELECT DISTINCT category FROM media_items
+        WHERE mediaType = :mediaType AND isDeadSignal = 0 AND category != ''
+        ORDER BY category ASC
+        """
+    )
+    fun observeDistinctCategories(mediaType: MediaType): Flow<List<String>>
+
+    @Query("SELECT * FROM category_prefs ORDER BY sortOrder ASC, categoryName ASC")
+    fun observeCategoryPrefs(): Flow<List<CategoryPrefEntity>>
+
+    @Query("SELECT * FROM category_prefs")
+    suspend fun getAllCategoryPrefs(): List<CategoryPrefEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCategoryPref(pref: CategoryPrefEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCategoryPrefs(prefs: List<CategoryPrefEntity>)
+
+    // --- Global Instant Search ---
+    @Query(
+        """
+        SELECT * FROM media_items
+        WHERE isDeadSignal = 0
+          AND (title LIKE '%' || :query || '%' OR category LIKE '%' || :query || '%' OR seriesName LIKE '%' || :query || '%')
+        ORDER BY isFavorite DESC, title ASC
+        LIMIT 150
+        """
+    )
+    fun observeSearchResults(query: String): Flow<List<MediaItemEntity>>
+
+    // --- Favorites & Signal State ---
+    @Query("SELECT * FROM media_items WHERE isFavorite = 1 AND isDeadSignal = 0 ORDER BY title ASC")
+    fun observeFavorites(): Flow<List<MediaItemEntity>>
+
+    @Query("UPDATE media_items SET isFavorite = :favorite WHERE streamKey = :streamKey")
+    suspend fun setFavorite(streamKey: String, favorite: Boolean)
+
+    @Query("UPDATE media_items SET isDeadSignal = :isDead WHERE streamKey = :streamKey")
+    suspend fun setDeadSignal(streamKey: String, isDead: Boolean)
+
+    @Query("UPDATE media_items SET synopsis = :synopsis WHERE streamKey = :streamKey")
+    suspend fun updateSynopsis(streamKey: String, synopsis: String)
+
+    // --- Watch Progress & Episode Watched State ---
+    @Query(
+        """
+        SELECT * FROM watch_progress
+        WHERE isCompleted = 0 AND positionMs > 5000
+        ORDER BY updatedAt DESC
+        LIMIT 30
+        """
+    )
+    fun observeContinueWatching(): Flow<List<WatchProgressEntity>>
+
+    @Query("SELECT * FROM watch_progress")
+    fun observeAllWatchProgress(): Flow<List<WatchProgressEntity>>
+
+    @Query("SELECT * FROM watch_progress")
+    suspend fun getAllWatchProgress(): List<WatchProgressEntity>
+
+    @Query("SELECT * FROM watch_progress WHERE streamKey = :streamKey LIMIT 1")
+    suspend fun getWatchProgress(streamKey: String): WatchProgressEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWatchProgress(progress: WatchProgressEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWatchProgressList(list: List<WatchProgressEntity>)
+
+    @Query("DELETE FROM watch_progress WHERE streamKey = :streamKey")
+    suspend fun deleteWatchProgress(streamKey: String)
+
+    // --- EPG ---
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertEpgBatch(programs: List<EpgProgramEntity>)
+
+    @Query("DELETE FROM epg_programs WHERE endTimeMs < :cutoffMs")
+    suspend fun pruneExpiredEpg(cutoffMs: Long)
+
+    @Query(
+        """
+        SELECT * FROM epg_programs
+        WHERE startTimeMs <= :windowEndMs AND endTimeMs >= :nowMs
+        ORDER BY startTimeMs ASC
+        """
+    )
+    fun observeActiveEpgWindow(nowMs: Long, windowEndMs: Long): Flow<List<EpgProgramEntity>>
+
+    // --- Groq AI Candidate Sampling ---
+    @Query(
+        """
+        SELECT * FROM media_items
+        WHERE isDeadSignal = 0 AND (mediaType = 'MOVIE' OR mediaType = 'SERIES' OR mediaType = 'LIVE')
+        GROUP BY CASE WHEN seriesName != '' THEN seriesName ELSE streamKey END
+        ORDER BY isFavorite DESC, RANDOM()
+        LIMIT :limit
+        """
+    )
+    suspend fun sampleCatalogForAi(limit: Int = 80): List<MediaItemEntity>
+}

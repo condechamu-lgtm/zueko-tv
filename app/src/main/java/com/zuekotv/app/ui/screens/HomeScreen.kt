@@ -1,0 +1,473 @@
+package com.zuekotv.app.ui.screens
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.zuekotv.app.data.local.MediaItemEntity
+import com.zuekotv.app.data.local.WatchProgressEntity
+import com.zuekotv.app.ui.components.GlassButton
+import com.zuekotv.app.ui.components.GlassFocusableCard
+import com.zuekotv.app.ui.components.GlassPanel
+import com.zuekotv.app.ui.components.MediaArtwork
+import com.zuekotv.app.ui.components.ZuekoIcons
+import com.zuekotv.app.ui.player.formatDurationMs
+import com.zuekotv.app.ui.theme.ZuekoCyan
+import com.zuekotv.app.ui.theme.ZuekoRose
+import com.zuekotv.app.ui.theme.ZuekoSky
+import com.zuekotv.app.ui.theme.ZuekoTextMuted
+import com.zuekotv.app.ui.theme.ZuekoTextSecondary
+import com.zuekotv.app.ui.theme.ZuekoViolet
+import com.zuekotv.app.ui.viewmodel.AppDestination
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun HomeScreen(
+    searchQuery: String,
+    onSearchQueryChange: (String) -> Unit,
+    searchResults: List<MediaItemEntity>,
+    continueWatching: List<WatchProgressEntity>,
+    favorites: List<MediaItemEntity>,
+    liveCount: Int,
+    movieCount: Int,
+    seriesCount: Int,
+    sourceCount: Int,
+    onNavigate: (AppDestination) -> Unit,
+    onPlayItem: (MediaItemEntity) -> Unit,
+    onOpenDetail: (MediaItemEntity) -> Unit,
+    onResumeProgress: (WatchProgressEntity) -> Unit,
+    onRemoveProgress: (String) -> Unit,
+    onOpenQrMagic: () -> Unit,
+    onOpenWhatToWatchAi: () -> Unit,
+    onLoadDemoCatalog: () -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp),
+        verticalArrangement = Arrangement.spacedBy(20.dp)
+    ) {
+        // 1. Header + "¿Qué veo hoy?" + QR Magic Button
+        item {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "ZUEKO TV",
+                        fontSize = 28.sp,
+                        fontWeight = FontWeight.Black,
+                        letterSpacing = 3.sp,
+                        color = Color.White
+                    )
+                    Text(
+                        text = "IPTV • VOD • Series • Stremio Plugins",
+                        fontSize = 12.sp,
+                        color = ZuekoCyan,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    GlassButton(
+                        text = "¿Qué veo hoy?",
+                        icon = ZuekoIcons.Sparkles,
+                        accent = true,
+                        onClick = onOpenWhatToWatchAi
+                    )
+                    GlassButton(
+                        text = "QR Celular",
+                        icon = ZuekoIcons.QrCode,
+                        onClick = onOpenQrMagic
+                    )
+                }
+            }
+        }
+
+        // 2. Instant Global Search Bar
+        item {
+            GlassPanel(shape = RoundedCornerShape(18.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchQueryChange,
+                    placeholder = {
+                        Text(
+                            "Buscar canales en vivo, películas, series o categorías...",
+                            color = ZuekoTextMuted,
+                            fontSize = 14.sp
+                        )
+                    },
+                    leadingIcon = {
+                        Icon(Icons.Default.Search, contentDescription = null, tint = ZuekoCyan)
+                    },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            IconButton(onClick = { onSearchQueryChange("") }) {
+                                Icon(Icons.Default.Close, contentDescription = "Limpiar", tint = Color.White)
+                            }
+                        }
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        cursorColor = ZuekoCyan
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        // 3. Instant Search Results (if typing)
+        if (searchQuery.trim().length >= 2) {
+            item {
+                Text(
+                    text = "Resultados instantáneos (${searchResults.size})",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp,
+                    color = Color.White
+                )
+            }
+            if (searchResults.isEmpty()) {
+                item {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "No se encontraron coincidencias para \"$searchQuery\".",
+                            color = ZuekoTextSecondary,
+                            modifier = Modifier.padding(18.dp)
+                        )
+                    }
+                }
+            } else {
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        items(searchResults, key = { it.streamKey }) { item ->
+                            CompactMediaCard(
+                                item = item,
+                                onClick = {
+                                    if (item.streamUrl.isBlank()) onOpenDetail(item) else onPlayItem(item)
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 4. Empty State Onboarding if no playlists added yet
+        if (sourceCount == 0 && liveCount == 0 && movieCount == 0 && seriesCount == 0) {
+            item {
+                GlassPanel(
+                    modifier = Modifier.fillMaxWidth(),
+                    extraOpacityBoost = 0.10f
+                ) {
+                    Column(modifier = Modifier.padding(22.dp)) {
+                        Text(
+                            text = "¡Bienvenido a ZUEKO TV!",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = "Conecta tus listas M3U/M3U8, credenciales Xtream Codes o Plugins HTTP estilo Stremio. En Android TV puedes enviarlas sin escribir usando el Código QR desde tu celular.",
+                            color = ZuekoTextSecondary,
+                            fontSize = 14.sp
+                        )
+                        Spacer(Modifier.height(16.dp))
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            GlassButton(
+                                text = "Agregar desde celular (QR)",
+                                icon = ZuekoIcons.QrCode,
+                                accent = true,
+                                onClick = onOpenQrMagic
+                            )
+                            GlassButton(
+                                text = "Configurar Fuentes y Plugins",
+                                icon = ZuekoIcons.Plugins,
+                                onClick = { onNavigate(AppDestination.SOURCES) }
+                            )
+                            GlassButton(
+                                text = "Cargar Canales Abiertos Demo",
+                                icon = Icons.Default.PlayArrow,
+                                onClick = onLoadDemoCatalog
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 5. "Seguir viendo" (Continue Watching with exact minute)
+        if (continueWatching.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Seguir viendo",
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 18.sp,
+                    color = Color.White
+                )
+            }
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    items(continueWatching, key = { it.streamKey }) { wp ->
+                        ContinueWatchingCard(
+                            wp = wp,
+                            onResume = { onResumeProgress(wp) },
+                            onDismiss = { onRemoveProgress(wp.streamKey) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 6. Quick Access Hero Cards
+        item {
+            Text(
+                text = "Accesos rápidos",
+                fontWeight = FontWeight.Bold,
+                fontSize = 18.sp,
+                color = Color.White
+            )
+        }
+        item {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                QuickAccessGlassTile(
+                    title = "TV en Vivo",
+                    subtitle = "$liveCount canales activos",
+                    accentColor = ZuekoCyan,
+                    icon = ZuekoIcons.LiveTv,
+                    onClick = { onNavigate(AppDestination.LIVE_TV) },
+                    modifier = Modifier.width(210.dp)
+                )
+                QuickAccessGlassTile(
+                    title = "Películas (VOD)",
+                    subtitle = "$movieCount títulos",
+                    accentColor = ZuekoSky,
+                    icon = ZuekoIcons.Movie,
+                    onClick = { onNavigate(AppDestination.MOVIES) },
+                    modifier = Modifier.width(210.dp)
+                )
+                QuickAccessGlassTile(
+                    title = "Series",
+                    subtitle = "$seriesCount episodios/series",
+                    accentColor = ZuekoViolet,
+                    icon = ZuekoIcons.Series,
+                    onClick = { onNavigate(AppDestination.SERIES) },
+                    modifier = Modifier.width(210.dp)
+                )
+                QuickAccessGlassTile(
+                    title = "Fuentes y Plugins",
+                    subtitle = "$sourceCount conectadas",
+                    accentColor = ZuekoCyan,
+                    icon = ZuekoIcons.Plugins,
+                    onClick = { onNavigate(AppDestination.SOURCES) },
+                    modifier = Modifier.width(210.dp)
+                )
+            }
+        }
+
+        // 7. Favoritos Row
+        if (favorites.isNotEmpty()) {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Favorite, contentDescription = null, tint = ZuekoRose, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Mis Favoritos (${favorites.size})",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = Color.White
+                    )
+                }
+            }
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    items(favorites, key = { it.streamKey }) { fav ->
+                        CompactMediaCard(
+                            item = fav,
+                            onClick = {
+                                if (fav.streamUrl.isBlank()) onOpenDetail(fav) else onPlayItem(fav)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ContinueWatchingCard(
+    wp: WatchProgressEntity,
+    onResume: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val fraction = if (wp.durationMs > 0) {
+        (wp.positionMs.toFloat() / wp.durationMs.toFloat()).coerceIn(0.03f, 0.98f)
+    } else 0.35f
+
+    GlassFocusableCard(
+        onClick = onResume,
+        modifier = Modifier.width(250.dp)
+    ) {
+        Column {
+            Box(modifier = Modifier.fillMaxWidth().height(126.dp)) {
+                MediaArtwork(
+                    imageUrl = wp.logoUrl,
+                    title = wp.title,
+                    modifier = Modifier.fillMaxSize()
+                )
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.TopEnd).size(30.dp)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Quitar", tint = Color.White, modifier = Modifier.size(16.dp))
+                }
+                LinearProgressIndicator(
+                    progress = { fraction },
+                    color = ZuekoCyan,
+                    trackColor = Color.Black.copy(alpha = 0.6f),
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(4.dp)
+                )
+            }
+            Column(modifier = Modifier.padding(12.dp)) {
+                Text(
+                    text = wp.title,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Spacer(Modifier.height(2.dp))
+                Text(
+                    text = "Minuto ${formatDurationMs(wp.positionMs)}" +
+                        if (wp.durationMs > 0) " / ${formatDurationMs(wp.durationMs)}" else "",
+                    color = ZuekoCyan,
+                    fontSize = 12.sp,
+                    fontWeight = FontWeight.Medium
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactMediaCard(
+    item: MediaItemEntity,
+    onClick: () -> Unit
+) {
+    GlassFocusableCard(
+        onClick = onClick,
+        modifier = Modifier.width(156.dp)
+    ) {
+        Column {
+            MediaArtwork(
+                imageUrl = item.logoUrl,
+                title = item.title,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(195.dp)
+            )
+            Column(modifier = Modifier.padding(10.dp)) {
+                Text(
+                    text = item.cleanTitle.ifBlank { item.title },
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${item.mediaType.label} • ${item.category}",
+                    color = ZuekoTextSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickAccessGlassTile(
+    title: String,
+    subtitle: String,
+    accentColor: Color,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    GlassFocusableCard(
+        onClick = onClick,
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(16.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(42.dp)
+                    .clip(RoundedCornerShape(12.dp)),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(icon, contentDescription = null, tint = accentColor, modifier = Modifier.size(26.dp))
+            }
+            Spacer(Modifier.width(12.dp))
+            Column {
+                Text(title, color = Color.White, fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                Text(subtitle, color = ZuekoTextSecondary, fontSize = 12.sp)
+            }
+        }
+    }
+}

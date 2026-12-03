@@ -1,0 +1,119 @@
+package com.zuekotv.app.ui.theme
+
+import android.app.UiModeManager
+import android.content.Context
+import android.content.res.Configuration
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Typography
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.sp
+
+val ZuekoCyan = Color(0xFF00F0FF)
+val ZuekoSky = Color(0xFF38BDF8)
+val ZuekoViolet = Color(0xFFA855F7)
+val ZuekoDeepViolet = Color(0xFF7C3AED)
+val ZuekoSpaceDark = Color(0xFF050816)
+val ZuekoSurfaceDark = Color(0xFF0F172A)
+val ZuekoTextPrimary = Color(0xFFF8FAFC)
+val ZuekoTextSecondary = Color(0xFFCBD5E1)
+val ZuekoTextMuted = Color(0xFF94A3B8)
+val ZuekoEmerald = Color(0xFF10B981)
+val ZuekoAmber = Color(0xFFF59E0B)
+val ZuekoRose = Color(0xFFF43F5E)
+
+val LocalGlassOpacity = compositionLocalOf { 0.18f }
+val LocalIsTvDevice = compositionLocalOf { false }
+val LocalEnableRealBlur = compositionLocalOf { true }
+
+private val DarkPalette = darkColorScheme(
+    primary = ZuekoSky,
+    onPrimary = Color(0xFF020617),
+    secondary = ZuekoViolet,
+    onSecondary = Color.White,
+    tertiary = ZuekoCyan,
+    background = ZuekoSpaceDark,
+    onBackground = ZuekoTextPrimary,
+    surface = ZuekoSurfaceDark,
+    onSurface = ZuekoTextPrimary,
+    surfaceVariant = Color(0xFF1E293B),
+    onSurfaceVariant = ZuekoTextSecondary,
+    error = ZuekoRose
+)
+
+private val ZuekoTypography = Typography(
+    headlineLarge = TextStyle(
+        fontSize = 30.sp,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = 0.8.sp,
+        color = ZuekoTextPrimary
+    ),
+    headlineMedium = TextStyle(
+        fontSize = 23.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.4.sp,
+        color = ZuekoTextPrimary
+    ),
+    titleLarge = TextStyle(
+        fontSize = 19.sp,
+        fontWeight = FontWeight.Bold,
+        color = ZuekoTextPrimary
+    ),
+    titleMedium = TextStyle(
+        fontSize = 16.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = ZuekoTextPrimary
+    ),
+    bodyLarge = TextStyle(
+        fontSize = 15.sp,
+        fontWeight = FontWeight.Normal,
+        lineHeight = 22.sp,
+        color = ZuekoTextPrimary
+    ),
+    bodyMedium = TextStyle(
+        fontSize = 13.sp,
+        fontWeight = FontWeight.Normal,
+        lineHeight = 19.sp,
+        color = ZuekoTextSecondary
+    ),
+    labelMedium = TextStyle(
+        fontSize = 12.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = ZuekoTextSecondary
+    )
+)
+
+fun isRunningOnTv(context: Context): Boolean {
+    val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+    return uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+        context.packageManager.hasSystemFeature("android.software.leanback")
+}
+
+@Composable
+fun ZuekoTheme(
+    glassOpacity: Float = 0.18f,
+    enableRealBlur: Boolean = true,
+    content: @Composable () -> Unit
+) {
+    val context = LocalContext.current
+    val isTv = remember(context) { isRunningOnTv(context) }
+
+    CompositionLocalProvider(
+        LocalGlassOpacity provides glassOpacity,
+        LocalIsTvDevice provides isTv,
+        LocalEnableRealBlur provides enableRealBlur
+    ) {
+        MaterialTheme(
+            colorScheme = DarkPalette,
+            typography = ZuekoTypography,
+            content = content
+        )
+    }
+}

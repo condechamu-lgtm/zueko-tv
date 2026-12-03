@@ -1,0 +1,463 @@
+package com.zuekotv.app.data.repository
+
+import android.content.Context
+import android.net.Uri
+import com.zuekotv.app.data.ai.GroqAiService
+import com.zuekotv.app.data.backup.BackupManager
+import com.zuekotv.app.data.local.CategoryPrefEntity
+import com.zuekotv.app.data.local.EpgProgramEntity
+import com.zuekotv.app.data.local.MediaItemEntity
+import com.zuekotv.app.data.local.PlaylistSourceEntity
+import com.zuekotv.app.data.local.SeriesGroupSummary
+import com.zuekotv.app.data.local.WatchProgressEntity
+import com.zuekotv.app.data.local.ZuekoDatabase
+import com.zuekotv.app.data.model.AiRecommendation
+import com.zuekotv.app.data.model.MediaType
+import com.zuekotv.app.data.model.SourceType
+import com.zuekotv.app.data.model.StremioDetailedMeta
+import com.zuekotv.app.data.model.StremioStream
+import com.zuekotv.app.data.model.UpdateReleaseInfo
+import com.zuekotv.app.data.model.UserAgentPreset
+import com.zuekotv.app.data.parser.M3uStreamingParser
+import com.zuekotv.app.data.parser.XmlTvParser
+import com.zuekotv.app.data.prefs.AppSettingsRepository
+import com.zuekotv.app.data.remote.XtreamClient
+import com.zuekotv.app.data.stremio.StremioAddonManager
+import com.zuekotv.app.data.updater.AppUpdater
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.util.concurrent.TimeUnit
+
+class ZuekoRepository(private val context: Context) {
+
+    val httpClient: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(20, TimeUnit.SECONDS)
+        .readTimeout(45, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val db = ZuekoDatabase.getInstance(context)
+    val dao = db.dao()
+
+    val settingsRepo = AppSettingsRepository(context)
+    val xtreamClient = XtreamClient(httpClient)
+    val stremioManager = StremioAddonManager(httpClient)
+    val groqAiService = GroqAiService(httpClient)
+    val appUpdater = AppUpdater(context, httpClient)
+    val backupManager = BackupManager(dao, settingsRepo)
+
+    // --- Reactive Flows ---
+    val sourcesFlow: Flow<List<PlaylistSourceEntity>> = dao.observeSources()
+    val favoritesFlow: Flow<List<MediaItemEntity>> = dao.observeFavorites()
+    val continueWatchingFlow: Flow<List<WatchProgressEntity>> = dao.observeContinueWatching()
+    val allWatchProgressFlow: Flow<List<WatchProgressEntity>> = dao.observeAllWatchProgress()
+    val categoryPrefsFlow: Flow<List<CategoryPrefEntity>> = dao.observeCategoryPrefs()
+    val deadChannelCountFlow: Flow<Int> = dao.observeDeadChannelCount()
+
+    fun observeCountByType(type: MediaType): Flow<Int> = dao.observeCountByType(type)
+
+    fun observeLiveChannels(category: String, showDeadOnly: Boolean): Flow<List<MediaItemEntity>> =
+        dao.observeLiveChannels(category, showDeadOnly)
+
+    fun observeMovies(category: String): Flow<List<MediaItemEntity>> =
+        dao.observeMovies(category)
+
+    fun observeSeriesGroups(category: String): Flow<List<SeriesGroupSummary>> =
+        dao.observeSeriesGroups(category)
+
+    fun observeEpisodesForSeries(seriesName: String): Flow<List<MediaItemEntity>> =
+        dao.observeEpisodesForSeries(seriesName)
+
+    fun observeDistinctCategories(mediaType: MediaType): Flow<List<String>> =
+        dao.observeDistinctCategories(mediaType)
+
+    fun observeSearchResults(query: String): Flow<List<MediaItemEntity>> =
+        dao.observeSearchResults(query)
+
+    fun observeActiveEpg(nowMs: Long): Flow<List<EpgProgramEntity>> =
+        dao.observeActiveEpgWindow(nowMs, nowMs + 6 * 3600_000L)
+
+    // --- Add & Sync Sources ---
+    suspend fun addM3uUrlSource(
+        name: String,
+        url: String,
+        epgUrl: String = "",
+        uaPreset: UserAgentPreset = UserAgentPreset.DEFAULT,
+        customUa: String = "",
+        autoUpdateHours: Int = 12,
+        isParentalLocked: Boolean = false
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val source = PlaylistSourceEntity(
+                name = name.trim().ifBlank { "Lista M3U" },
+                type = SourceType.M3U_URL,
+                url = url.trim(),
+                epgUrl = epgUrl.trim(),
+                userAgentPreset = uaPreset,
+                customUserAgent = customUa.trim(),
+                autoUpdateHours = autoUpdateHours,
+                isParentalLocked = isParentalLocked
+            )
+            val id = dao.insertSource(source)
+            val saved = source.copy(id = id)
+            syncSource(saved)
+        }
+    }
+
+    suspend fun addM3uFileFromUri(
+        name: String,
+        uri: Uri,
+        uaPreset: UserAgentPreset = UserAgentPreset.DEFAULT,
+        customUa: String = ""
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val content = context.contentResolver.openInputStream(uri)?.use {
+                it.readBytes().toString(Charsets.UTF_8)
+            } ?: throw IllegalStateException("No se pudo leer el archivo M3U seleccionado")
+            addM3uRawContent(name, content, uaPreset, customUa).getOrThrow()
+        }
+    }
+
+    suspend fun addM3uRawContent(
+        name: String,
+        rawContent: String,
+        uaPreset: UserAgentPreset = UserAgentPreset.DEFAULT,
+        customUa: String = ""
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val dir = File(context.filesDir, "playlists").apply { mkdirs() }
+            val localFile = File(dir, "local_${System.currentTimeMillis()}.m3u8")
+            localFile.writeText(rawContent, Charsets.UTF_8)
+
+            val source = PlaylistSourceEntity(
+                name = name.trim().ifBlank { "Archivo M3U Local" },
+                type = SourceType.M3U_FILE,
+                url = localFile.absolutePath,
+                userAgentPreset = uaPreset,
+                customUserAgent = customUa.trim(),
+                autoUpdateHours = 0
+            )
+            val id = dao.insertSource(source)
+            syncSource(source.copy(id = id))
+        }
+    }
+
+    suspend fun addXtreamSource(
+        name: String,
+        serverUrl: String,
+        username: String,
+        password: String,
+        uaPreset: UserAgentPreset = UserAgentPreset.DEFAULT,
+        customUa: String = "",
+        autoUpdateHours: Int = 12
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val normalizedUrl = xtreamClient.normalizeServerUrl(serverUrl)
+            val source = PlaylistSourceEntity(
+                name = name.trim().ifBlank { "Xtream Codes" },
+                type = SourceType.XTREAM,
+                url = normalizedUrl,
+                username = username.trim(),
+                password = password.trim(),
+                userAgentPreset = uaPreset,
+                customUserAgent = customUa.trim(),
+                autoUpdateHours = autoUpdateHours
+            )
+            val id = dao.insertSource(source)
+            val withEpg = source.copy(id = id, epgUrl = xtreamClient.buildXmlTvUrl(source))
+            dao.updateSource(withEpg)
+            syncSource(withEpg)
+        }
+    }
+
+    suspend fun addStremioAddon(rawManifestUrl: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val manifest = stremioManager.fetchManifest(rawManifestUrl)
+            val source = PlaylistSourceEntity(
+                name = manifest.name,
+                type = SourceType.STREMIO_ADDON,
+                url = manifest.manifestUrl,
+                autoUpdateHours = 24,
+                addonId = manifest.id,
+                addonDescription = manifest.description
+            )
+            val id = dao.insertSource(source)
+            syncSource(source.copy(id = id))
+            manifest.name
+        }
+    }
+
+    suspend fun syncSource(source: PlaylistSourceEntity): Int = withContext(Dispatchers.IO) {
+        val favKeys = dao.getFavoriteStreamKeys().toHashSet()
+        val deadKeys = dao.getDeadSignalStreamKeys().toHashSet()
+
+        dao.deleteItemsForSource(source.id)
+        var insertedCount = 0
+        var epgUrlToSync = source.epgUrl
+
+        when (source.type) {
+            SourceType.M3U_URL -> {
+                val req = Request.Builder()
+                    .url(source.url)
+                    .header("User-Agent", source.resolvedUserAgent())
+                    .build()
+                httpClient.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        throw IllegalStateException("Servidor respondió HTTP ${resp.code} al descargar M3U")
+                    }
+                    val stream = resp.body?.byteStream()
+                        ?: throw IllegalStateException("Lista M3U vacía")
+                    val summary = M3uStreamingParser.parseStreamInBatches(
+                        inputStream = stream,
+                        sourceId = source.id,
+                        defaultUserAgent = source.resolvedUserAgent(),
+                        existingFavorites = favKeys,
+                        existingDeadKeys = deadKeys
+                    ) { batch ->
+                        dao.insertMediaBatch(batch)
+                    }
+                    insertedCount = summary.totalInserted
+                    if (epgUrlToSync.isBlank() && summary.discoveredEpgUrl.isNotBlank()) {
+                        epgUrlToSync = summary.discoveredEpgUrl
+                        dao.updateSource(source.copy(epgUrl = epgUrlToSync))
+                    }
+                }
+            }
+
+            SourceType.M3U_FILE -> {
+                val file = File(source.url)
+                if (!file.exists()) {
+                    throw IllegalStateException("El archivo M3U local ya no existe")
+                }
+                file.inputStream().use { stream ->
+                    val summary = M3uStreamingParser.parseStreamInBatches(
+                        inputStream = stream,
+                        sourceId = source.id,
+                        defaultUserAgent = source.resolvedUserAgent(),
+                        existingFavorites = favKeys,
+                        existingDeadKeys = deadKeys
+                    ) { batch ->
+                        dao.insertMediaBatch(batch)
+                    }
+                    insertedCount = summary.totalInserted
+                    if (epgUrlToSync.isBlank() && summary.discoveredEpgUrl.isNotBlank()) {
+                        epgUrlToSync = summary.discoveredEpgUrl
+                    }
+                }
+            }
+
+            SourceType.XTREAM -> {
+                insertedCount = xtreamClient.syncXtreamCatalog(
+                    source = source,
+                    existingFavorites = favKeys,
+                    existingDeadKeys = deadKeys
+                ) { batch ->
+                    dao.insertMediaBatch(batch)
+                }
+                if (epgUrlToSync.isBlank()) {
+                    epgUrlToSync = xtreamClient.buildXmlTvUrl(source)
+                }
+            }
+
+            SourceType.STREMIO_ADDON -> {
+                val manifest = stremioManager.fetchManifest(source.url)
+                val items = stremioManager.syncAddonCatalogsToEntities(source, manifest, favKeys)
+                items.chunked(500).forEach { dao.insertMediaBatch(it) }
+                insertedCount = items.size
+            }
+        }
+
+        val now = System.currentTimeMillis()
+        dao.updateSourceSyncStats(source.id, insertedCount, now)
+
+        if (epgUrlToSync.isNotBlank()) {
+            runCatching { syncEpgForSource(source.id, epgUrlToSync, source.resolvedUserAgent()) }
+        }
+
+        insertedCount
+    }
+
+    suspend fun syncEpgForSource(sourceId: Long, epgUrl: String, userAgent: String) =
+        withContext(Dispatchers.IO) {
+            val req = Request.Builder()
+                .url(epgUrl)
+                .header("User-Agent", userAgent)
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use
+                val stream = resp.body?.byteStream() ?: return@use
+                dao.deleteEpgForSource(sourceId)
+                dao.pruneExpiredEpg(System.currentTimeMillis() - 2 * 3600_000L)
+                XmlTvParser.parseXmlTvStream(
+                    rawStream = stream,
+                    sourceId = sourceId
+                ) { batch ->
+                    dao.insertEpgBatch(batch)
+                }
+            }
+        }
+
+    suspend fun syncDueSources(onStartup: Boolean) = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val sources = dao.getAllSources().filter { it.isEnabled }
+        for (src in sources) {
+            val shouldSync = when {
+                src.autoUpdateHours == 1 && onStartup -> true
+                src.autoUpdateHours >= 12 -> {
+                    (now - src.lastSyncTimestamp) >= src.autoUpdateHours * 3600_000L
+                }
+                else -> false
+            }
+            if (shouldSync) {
+                runCatching { syncSource(src) }
+            }
+        }
+    }
+
+    suspend fun deleteSource(sourceId: Long) = withContext(Dispatchers.IO) {
+        val src = dao.getSourceById(sourceId)
+        if (src?.type == SourceType.M3U_FILE) {
+            runCatching { File(src.url).delete() }
+        }
+        dao.removeSourceCompletely(sourceId)
+    }
+
+    suspend fun updateSourceConfig(updated: PlaylistSourceEntity) = withContext(Dispatchers.IO) {
+        dao.updateSource(updated)
+    }
+
+    // --- Xtream & Stremio On-Demand Details / Streams ---
+    suspend fun loadXtreamEpisodesIfNeeded(group: SeriesGroupSummary): List<MediaItemEntity> =
+        withContext(Dispatchers.IO) {
+            if (group.xtreamSeriesId.isBlank()) return@withContext emptyList()
+            val src = dao.getSourceById(group.sourceId) ?: return@withContext emptyList()
+            val episodes = xtreamClient.fetchXtreamSeriesEpisodes(
+                source = src,
+                xtreamSeriesId = group.xtreamSeriesId,
+                seriesName = group.seriesName,
+                fallbackPoster = group.posterUrl,
+                category = group.category
+            )
+            if (episodes.isNotEmpty()) {
+                dao.insertMediaBatch(episodes)
+            }
+            episodes
+        }
+
+    suspend fun fetchStremioMeta(type: String, metaId: String): StremioDetailedMeta? =
+        withContext(Dispatchers.IO) {
+            val addons = dao.getAllSources().filter { it.type == SourceType.STREMIO_ADDON && it.isEnabled }
+            if (addons.isEmpty()) return@withContext null
+            stremioManager.fetchDetailedMeta(addons, type, metaId)
+        }
+
+    suspend fun resolveStremioStreams(type: String, videoId: String): List<StremioStream> =
+        withContext(Dispatchers.IO) {
+            val addons = dao.getAllSources().filter { it.type == SourceType.STREMIO_ADDON && it.isEnabled }
+            if (addons.isEmpty()) return@withContext emptyList()
+            stremioManager.resolveStreamsFromAddons(addons, type, videoId)
+        }
+
+    // --- Favorites, Dead Signal ("Sin señal") & Watch Progress ---
+    suspend fun toggleFavorite(streamKey: String, favorite: Boolean) {
+        dao.setFavorite(streamKey, favorite)
+    }
+
+    suspend fun setDeadSignal(streamKey: String, isDead: Boolean) {
+        dao.setDeadSignal(streamKey, isDead)
+    }
+
+    suspend fun saveWatchProgress(progress: WatchProgressEntity) {
+        dao.upsertWatchProgress(progress)
+    }
+
+    suspend fun removeContinueWatching(streamKey: String) {
+        dao.deleteWatchProgress(streamKey)
+    }
+
+    suspend fun saveCategoryPref(pref: CategoryPrefEntity) {
+        dao.upsertCategoryPref(pref)
+    }
+
+    // --- Groq AI & Updater ---
+    suspend fun askWhatToWatch(apiKey: String, model: String, mood: String): Result<List<AiRecommendation>> {
+        val sample = dao.sampleCatalogForAi(85)
+        return groqAiService.recommendWhatToWatch(apiKey, model, mood, sample)
+    }
+
+    suspend fun generateAndSaveSynopsis(
+        apiKey: String,
+        model: String,
+        item: MediaItemEntity
+    ): Result<String> {
+        val res = groqAiService.generateSpanishSynopsis(
+            apiKey = apiKey,
+            model = model,
+            title = item.seriesName.ifBlank { item.cleanTitle.ifBlank { item.title } },
+            mediaType = item.mediaType,
+            year = item.year,
+            genre = item.genre.ifBlank { item.category }
+        )
+        res.onSuccess { synopsis ->
+            if (synopsis.isNotBlank()) {
+                dao.updateSynopsis(item.streamKey, synopsis)
+            }
+        }
+        return res
+    }
+
+    suspend fun checkGitHubUpdates(): Result<UpdateReleaseInfo> = appUpdater.checkLatestRelease()
+
+    // --- Optional Open Demo Playlist Helper (only if user clicks "Cargar Demo Legal") ---
+    suspend fun installDemoOpenPlaylist(): Result<Int> {
+        val demoM3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="nasa.tv" group-title="Ciencia y Espacio",NASA TV Public HD
+            https://ntv1.akamaized.net/hls/live/2014075/NASA-NTV1-HLS/master.m3u8
+            #EXTINF:-1 tvg-id="dw.es" group-title="Noticias Internacionales",DW Español HD
+            https://dwamdstream104.akamaized.net/hls/live/2015530/dwstream104/index.m3u8
+            #EXTINF:-1 tvg-id="redbull.tv" group-title="Deportes Extremos",Red Bull TV HD
+            https://rbmn-live.akamaized.net/hls/live/590964/BoRB-AT/master.m3u8
+            #EXTINF:-1 group-title="Películas Abiertas",Big Buck Bunny (2008) [1080p]
+            https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4
+            #EXTINF:-1 group-title="Películas Abiertas",Sintel (2010) [1080p]
+            https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/Sintel.mp4
+            #EXTINF:-1 group-title="Películas Abiertas",Tears of Steel (2012) [1080p]
+            https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/TearsOfSteel.mp4
+            #EXTINF:-1 group-title="Series Open Source",Cosmos Abierto S01 E01 - El Despegue
+            https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ElephantsDream.mp4
+            #EXTINF:-1 group-title="Series Open Source",Cosmos Abierto S01 E02 - Más Allá
+            https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/ForBiggerBlazes.mp4
+        """.trimIndent()
+        val stream = ByteArrayInputStream(demoM3u.toByteArray(Charsets.UTF_8))
+        return withContext(Dispatchers.IO) {
+            runCatching {
+                val source = PlaylistSourceEntity(
+                    name = "Canales y VOD Abiertos (Demo)",
+                    type = SourceType.M3U_FILE,
+                    url = ""
+                )
+                val dir = File(context.filesDir, "playlists").apply { mkdirs() }
+                val file = File(dir, "open_demo.m3u8")
+                file.writeText(demoM3u, Charsets.UTF_8)
+                val saved = source.copy(url = file.absolutePath)
+                val id = dao.insertSource(saved)
+                val summary = M3uStreamingParser.parseStreamInBatches(
+                    inputStream = stream,
+                    sourceId = id,
+                    defaultUserAgent = UserAgentPreset.DEFAULT.agentString,
+                    existingFavorites = emptySet(),
+                    existingDeadKeys = emptySet()
+                ) { batch -> dao.insertMediaBatch(batch) }
+                dao.updateSourceSyncStats(id, summary.totalInserted, System.currentTimeMillis())
+                summary.totalInserted
+            }
+        }
+    }
+}

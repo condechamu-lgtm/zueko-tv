@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <cache-path
+        name="apk_updates"
+        path="updates/" />
+    <cache-path
+        name="shared_cache"
+        path="." />
+    <files-path
+        name="backups"
+        path="backups/" />
+    <files-path
+        name="wallpapers"
+        path="wallpapers/" />
+</paths>

@@ -1,0 +1,73 @@
+name: Build & Publish ZUEKO-TV APK
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build Android APK & Update Latest Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+
+      - name: Grant execute permission for gradlew
+        run: chmod +x ./gradlew
+
+      - name: Build Debug APK
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare ZUEKO-TV.apk artifact
+        id: meta
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk ZUEKO-TV.apk
+          ls -lh ZUEKO-TV.apk
+          VERSION=$(grep 'versionName =' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
+          APK_SIZE=$(du -h ZUEKO-TV.apk | cut -f1)
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "apk_size=${APK_SIZE}" >> "$GITHUB_OUTPUT"
+
+      - name: Upload APK Workflow Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ZUEKO-TV-apk
+          path: ZUEKO-TV.apk
+
+      - name: Publish or Update 'latest' GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          APP_VERSION: ${{ steps.meta.outputs.version }}
+          APK_SIZE: ${{ steps.meta.outputs.apk_size }}
+        run: |
+          NOTES="Compilación automática de **ZUEKO TV v${APP_VERSION}** (${APK_SIZE}) desde commit \`${GITHUB_SHA::7}\`."
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git tag -fa latest -m "ZUEKO TV v${APP_VERSION}"
+          git push origin refs/tags/latest --force
+
+          if gh release view latest >/dev/null 2>&1; then
+            gh release upload latest ZUEKO-TV.apk --clobber
+            gh release edit latest \
+              --title "ZUEKO TV v${APP_VERSION}" \
+              --notes "${NOTES}" \
+              --latest
+          else
+            gh release create latest ZUEKO-TV.apk \
+              --title "ZUEKO TV v${APP_VERSION}" \
+              --notes "${NOTES}" \
+              --latest
+          fi

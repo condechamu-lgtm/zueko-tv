@@ -47,27 +47,45 @@ jobs:
           name: ZUEKO-TV-apk
           path: ZUEKO-TV.apk
 
-      - name: Publish or Update 'latest' GitHub Release
+      - name: Publish Versioned & 'latest' GitHub Releases
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           APP_VERSION: ${{ steps.meta.outputs.version }}
           APK_SIZE: ${{ steps.meta.outputs.apk_size }}
         run: |
-          NOTES="Compilación automática de **ZUEKO TV v${APP_VERSION}** (${APK_SIZE}) desde commit \`${GITHUB_SHA::7}\`."
+          VERSION_TAG="v${APP_VERSION}"
+          NOTES="Compilación oficial de **ZUEKO TV ${VERSION_TAG}** (${APK_SIZE}) desde commit \`${GITHUB_SHA::7}\`."
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git tag -fa latest -m "ZUEKO TV v${APP_VERSION}"
+
+          git tag -fa latest -m "ZUEKO TV ${VERSION_TAG}"
           git push origin refs/tags/latest --force
 
           if gh release view latest >/dev/null 2>&1; then
             gh release upload latest ZUEKO-TV.apk --clobber
             gh release edit latest \
-              --title "ZUEKO TV v${APP_VERSION}" \
+              --title "ZUEKO TV ${VERSION_TAG} (Rolling)" \
+              --notes "${NOTES}" \
+              --latest=false
+          else
+            gh release create latest ZUEKO-TV.apk \
+              --title "ZUEKO TV ${VERSION_TAG} (Rolling)" \
+              --notes "${NOTES}" \
+              --latest=false
+          fi
+
+          git tag -fa "${VERSION_TAG}" -m "ZUEKO TV ${VERSION_TAG}"
+          git push origin "refs/tags/${VERSION_TAG}" --force
+
+          if gh release view "${VERSION_TAG}" >/dev/null 2>&1; then
+            gh release upload "${VERSION_TAG}" ZUEKO-TV.apk --clobber
+            gh release edit "${VERSION_TAG}" \
+              --title "ZUEKO TV ${VERSION_TAG}" \
               --notes "${NOTES}" \
               --latest
           else
-            gh release create latest ZUEKO-TV.apk \
-              --title "ZUEKO TV v${APP_VERSION}" \
+            gh release create "${VERSION_TAG}" ZUEKO-TV.apk \
+              --title "ZUEKO TV ${VERSION_TAG}" \
               --notes "${NOTES}" \
               --latest
           fi

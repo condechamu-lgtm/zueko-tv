@@ -1,6 +1,8 @@
 package com.zuekotv.app.ui.screens
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -22,8 +24,6 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zuekotv.app.data.local.MediaItemEntity
 import com.zuekotv.app.data.local.SeriesGroupSummary
+import com.zuekotv.app.data.local.VodAddonEntity
 import com.zuekotv.app.data.local.VodWatchlistEntity
 import com.zuekotv.app.data.local.WatchProgressEntity
 import com.zuekotv.app.data.model.VodCatalogCardItem
@@ -65,6 +66,7 @@ import com.zuekotv.app.ui.components.GlassFocusableCard
 import com.zuekotv.app.ui.components.GlassIconButton
 import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.MediaArtwork
+import com.zuekotv.app.ui.components.ZuekoIcons
 import com.zuekotv.app.ui.theme.LocalDynamicAccentColor
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoAmber
@@ -80,6 +82,9 @@ import com.zuekotv.app.ui.theme.ZuekoViolet
 fun MoviesScreen(
     sectionFilter: VodSectionFilter,
     onSelectSectionFilter: (VodSectionFilter) -> Unit,
+    catalogAddons: List<VodAddonEntity>,
+    onOpenAddonHub: (VodAddonEntity) -> Unit,
+    onStartVoiceDictation: () -> Unit,
     catalogRows: List<VodCatalogRow>,
     isLoadingCatalog: Boolean,
     catalogSearchQuery: String,
@@ -104,7 +109,6 @@ fun MoviesScreen(
             .fillMaxSize()
             .padding(horizontal = 22.dp, vertical = 16.dp)
     ) {
-        // Top Header + "Actualizar cartelera" discrete button
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -145,7 +149,6 @@ fun MoviesScreen(
 
         Spacer(Modifier.height(12.dp))
 
-        // Top Mode Switcher: Todos | Por Add-on | Mis M3U | Mi Lista
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -173,9 +176,12 @@ fun MoviesScreen(
         when (sectionFilter) {
             VodSectionFilter.ALL -> {
                 StreamingCatalogRowsView(
-                    placeholder = "Buscar película en todos los catálogos y add-ons...",
+                    placeholder = "Buscar película o usar micrófono...",
                     searchQuery = catalogSearchQuery,
                     onSearchChange = onCatalogSearchChange,
+                    onStartVoiceDictation = onStartVoiceDictation,
+                    catalogAddons = catalogAddons,
+                    onOpenAddonHub = onOpenAddonHub,
                     searchResults = catalogSearchResults,
                     rows = catalogRows,
                     onlyAddonsMode = false,
@@ -191,6 +197,9 @@ fun MoviesScreen(
                     placeholder = "Buscar película en tus add-ons...",
                     searchQuery = catalogSearchQuery,
                     onSearchChange = onCatalogSearchChange,
+                    onStartVoiceDictation = onStartVoiceDictation,
+                    catalogAddons = catalogAddons,
+                    onOpenAddonHub = onOpenAddonHub,
                     searchResults = catalogSearchResults,
                     rows = addonRows,
                     onlyAddonsMode = true,
@@ -283,7 +292,8 @@ fun MoviesScreen(
                                     onOpenCatalogItem(
                                         VodCatalogCardItem(
                                             id = wl.imdbId,
-                                            imdbId = wl.imdbId,
+                                            imdbId = wl.imdbId.takeIf { it.startsWith("tt") }.orEmpty(),
+                                            rawCatalogType = wl.rawType,
                                             mediaType = wl.mediaType,
                                             title = wl.title,
                                             posterUrl = wl.posterUrl,
@@ -291,7 +301,8 @@ fun MoviesScreen(
                                             year = wl.year,
                                             rating = wl.rating,
                                             genre = wl.genre,
-                                            synopsis = wl.synopsis
+                                            synopsis = wl.synopsis,
+                                            sourceAddonId = wl.sourceAddonId
                                         )
                                     )
                                 }
@@ -318,6 +329,9 @@ fun MoviesScreen(
 fun SeriesScreen(
     sectionFilter: VodSectionFilter,
     onSelectSectionFilter: (VodSectionFilter) -> Unit,
+    catalogAddons: List<VodAddonEntity>,
+    onOpenAddonHub: (VodAddonEntity) -> Unit,
+    onStartVoiceDictation: () -> Unit,
     catalogRows: List<VodCatalogRow>,
     isLoadingCatalog: Boolean,
     catalogSearchQuery: String,
@@ -424,9 +438,12 @@ fun SeriesScreen(
         when (sectionFilter) {
             VodSectionFilter.ALL -> {
                 StreamingCatalogRowsView(
-                    placeholder = "Buscar serie o anime en todos los catálogos...",
+                    placeholder = "Buscar serie o anime o usar micrófono...",
                     searchQuery = catalogSearchQuery,
                     onSearchChange = onCatalogSearchChange,
+                    onStartVoiceDictation = onStartVoiceDictation,
+                    catalogAddons = catalogAddons,
+                    onOpenAddonHub = onOpenAddonHub,
                     searchResults = catalogSearchResults,
                     rows = catalogRows,
                     onlyAddonsMode = false,
@@ -442,6 +459,9 @@ fun SeriesScreen(
                     placeholder = "Buscar serie en tus add-ons...",
                     searchQuery = catalogSearchQuery,
                     onSearchChange = onCatalogSearchChange,
+                    onStartVoiceDictation = onStartVoiceDictation,
+                    catalogAddons = catalogAddons,
+                    onOpenAddonHub = onOpenAddonHub,
                     searchResults = catalogSearchResults,
                     rows = addonRows,
                     onlyAddonsMode = true,
@@ -537,7 +557,8 @@ fun SeriesScreen(
                                     onOpenCatalogItem(
                                         VodCatalogCardItem(
                                             id = wl.imdbId,
-                                            imdbId = wl.imdbId,
+                                            imdbId = wl.imdbId.takeIf { it.startsWith("tt") }.orEmpty(),
+                                            rawCatalogType = wl.rawType,
                                             mediaType = wl.mediaType,
                                             title = wl.title,
                                             posterUrl = wl.posterUrl,
@@ -545,7 +566,8 @@ fun SeriesScreen(
                                             year = wl.year,
                                             rating = wl.rating,
                                             genre = wl.genre,
-                                            synopsis = wl.synopsis
+                                            synopsis = wl.synopsis,
+                                            sourceAddonId = wl.sourceAddonId
                                         )
                                     )
                                 }
@@ -564,6 +586,9 @@ private fun StreamingCatalogRowsView(
     placeholder: String,
     searchQuery: String,
     onSearchChange: (String) -> Unit,
+    onStartVoiceDictation: () -> Unit,
+    catalogAddons: List<VodAddonEntity>,
+    onOpenAddonHub: (VodAddonEntity) -> Unit,
     searchResults: List<VodCatalogCardItem>,
     rows: List<VodCatalogRow>,
     onlyAddonsMode: Boolean,
@@ -592,10 +617,10 @@ private fun StreamingCatalogRowsView(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(20.dp),
+        verticalArrangement = Arrangement.spacedBy(18.dp),
         contentPadding = PaddingValues(bottom = 28.dp)
     ) {
-        // Catalog Search Bar
+        // Catalog Search Bar + Mic
         item {
             GlassPanel(shape = RoundedCornerShape(16.dp)) {
                 OutlinedTextField(
@@ -604,12 +629,24 @@ private fun StreamingCatalogRowsView(
                     placeholder = { Text(placeholder, color = ZuekoTextMuted, fontSize = 13.sp) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = dynAccent) },
                     trailingIcon = {
-                        if (searchQuery.isNotEmpty()) {
+                        Row(
+                            modifier = Modifier.padding(end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
                             GlassIconButton(
-                                icon = Icons.Default.Close,
-                                contentDescription = "Limpiar",
-                                onClick = { onSearchChange("") }
+                                icon = ZuekoIcons.Microphone,
+                                contentDescription = "Dictado por voz",
+                                tint = dynAccent,
+                                onClick = onStartVoiceDictation
                             )
+                            if (searchQuery.isNotEmpty()) {
+                                GlassIconButton(
+                                    icon = Icons.Default.Close,
+                                    contentDescription = "Limpiar",
+                                    onClick = { onSearchChange("") }
+                                )
+                            }
                         }
                     },
                     singleLine = true,
@@ -622,6 +659,20 @@ private fun StreamingCatalogRowsView(
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+        }
+
+        // Quick "Mis Add-ons" Hub Tiles Row
+        if (catalogAddons.isNotEmpty() && searchQuery.trim().length < 2) {
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    items(catalogAddons, key = { "vod_hub_${it.id}" }) { addon ->
+                        AddonQuickHubTile(
+                            addon = addon,
+                            onClick = { onOpenAddonHub(addon) }
+                        )
+                    }
+                }
             }
         }
 
@@ -669,7 +720,7 @@ private fun StreamingCatalogRowsView(
             } else {
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(searchResults, key = { it.effectiveId }) { item ->
+                        items(searchResults, key = { it.primaryMetaId }) { item ->
                             CatalogRowPosterCard(
                                 item = item,
                                 cardWidth = cardWidth,
@@ -703,7 +754,7 @@ private fun StreamingCatalogRowsView(
                         ) {
                             Text(
                                 text = if (onlyAddonsMode) {
-                                    "Aún no tienes filas de catálogos de Add-ons activas aquí. Instala o prueba un Add-on con recurso 'catalog' en Ajustes → Extensiones VOD."
+                                    "Aún no tienes filas de catálogos de Add-ons activas aquí. Instala o configura un Add-on con recurso 'catalog' en Ajustes → Extensiones VOD."
                                 } else {
                                     "No hay filas visibles actualmente (verifica tu conexión o si activaste 'Ocultar catálogo base')."
                                 },
@@ -721,41 +772,58 @@ private fun StreamingCatalogRowsView(
                 }
             } else {
                 items(filteredRows, key = { it.rowId }) { row ->
+                    val matchingAddon = remember(row.addonId, catalogAddons) {
+                        catalogAddons.firstOrNull { it.id == row.addonId }
+                    }
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            if (row.isAddonRow) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(6.dp))
-                                        .background(ZuekoViolet.copy(alpha = 0.24f))
-                                        .border(1.dp, ZuekoViolet.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
-                                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                                ) {
-                                    Text(
-                                        text = "ADD-ON",
-                                        color = Color.White,
-                                        fontSize = 10.sp,
-                                        fontWeight = FontWeight.ExtraBold
-                                    )
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                if (row.isAddonRow) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(ZuekoViolet.copy(alpha = 0.24f))
+                                            .border(1.dp, ZuekoViolet.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "ADD-ON",
+                                            color = Color.White,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
                                 }
+                                Text(
+                                    text = row.title,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = if (isTv) 19.sp else 17.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            Text(
-                                text = row.title,
-                                color = Color.White,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = if (isTv) 19.sp else 17.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (matchingAddon != null) {
+                                GlassButton(
+                                    text = "Ver todo",
+                                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 5.dp),
+                                    onClick = { onOpenAddonHub(matchingAddon) }
+                                )
+                            }
                         }
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp)
                         ) {
-                            items(row.items, key = { "${row.rowId}_${it.effectiveId}" }) { item ->
+                            items(row.items, key = { "${row.rowId}_${it.primaryMetaId}" }) { item ->
                                 CatalogRowPosterCard(
                                     item = item,
                                     cardWidth = cardWidth,

@@ -2,6 +2,7 @@ package com.zuekotv.app.data.stremio
 
 import android.content.Context
 import com.zuekotv.app.data.local.VodAddonEntity
+import com.zuekotv.app.data.model.AddonCatalogSpec
 import com.zuekotv.app.data.model.AddonDiagnosticResult
 import com.zuekotv.app.data.model.ExternalSubtitleTrack
 import com.zuekotv.app.data.model.MediaType
@@ -41,7 +42,7 @@ class VodCatalogAddonEngine(
         .build()
 
     private val cacheDir: File by lazy {
-        File(context.cacheDir, "vod_catalog_v2").apply { mkdirs() }
+        File(context.cacheDir, "vod_catalog_v3").apply { mkdirs() }
     }
 
     fun clearCatalogCache() {
@@ -50,7 +51,84 @@ class VodCatalogAddonEngine(
         }
     }
 
-    // --- 1. Dynamic Catalog Rows (Add-on Rows FIRST + 6h Cache + Optional Base Hide) ---
+    // --- 1A. Automatic Home Add-on Rows (Ordered by User sortOrder, Live Reactive) ---
+
+    suspend fun loadHomeAddonRows(
+        enabledAddons: List<VodAddonEntity>,
+        forceRefresh: Boolean = false
+    ): List<VodCatalogRow> = withContext(Dispatchers.IO) {
+        val activeAddons = enabledAddons
+            .filter { it.isEnabled && it.supportsCatalog }
+            .sortedWith(compareBy<VodAddonEntity> { it.sortOrder }.thenBy { it.installedAt })
+
+        if (activeAddons.isEmpty()) return@withContext emptyList()
+
+        val sig = buildHomeAddonsCacheSignature(activeAddons)
+        val cacheFile = File(cacheDir, "home_addons_$sig.json")
+        val nowMs = System.currentTimeMillis()
+
+        if (forceRefresh) {
+            runCatching { cacheFile.delete() }
+        } else if (cacheFile.exists()) {
+            val cached = readCachedRows(cacheFile, nowMs)
+            if (!cached.isNullOrEmpty()) return@withContext cached
+        }
+
+        val rows = coroutineScope {
+            activeAddons.flatMap { addon ->
+                parseCatalogSpecs(addon.catalogSpecsJson)
+                    .filter { it.isBrowseable }
+                    .map { spec ->
+                        async {
+                            withTimeoutOrNull(10_000L) {
+                                val targetMediaType = resolveDefaultMediaTypeForSpec(spec)
+                                fetchAddonCatalogRow(addon, targetMediaType, spec)
+                            }
+                        }
+                    }
+            }.awaitAll().filterNotNull().filter { it.items.isNotEmpty() }
+        }
+
+        if (rows.isNotEmpty()) {
+            runCatching { writeCachedRows(cacheFile, rows, nowMs) }
+        } else if (!forceRefresh && cacheFile.exists()) {
+            readCachedRows(cacheFile, nowMs, ignoreExpiry = true)?.let { return@withContext it }
+        }
+
+        rows
+    }
+
+    // --- 1B. Dedicated Add-on Hub Paginated Catalog Fetch (Genre/Category Filter + Skip) ---
+
+    suspend fun fetchAddonCatalogPage(
+        addon: VodAddonEntity,
+        spec: AddonCatalogSpec,
+        selectedOption: String = "",
+        skip: Int = 0
+    ): List<VodCatalogCardItem> = withContext(Dispatchers.IO) {
+        val extraParts = ArrayList<String>(2)
+        val cleanSelected = selectedOption.trim()
+        if (cleanSelected.isNotBlank() && spec.filterExtraKey.isNotBlank()) {
+            extraParts.add("${encodePathPart(spec.filterExtraKey)}=${encodePathPart(cleanSelected)}")
+        } else if (spec.defaultExtraKey.isNotBlank() && spec.defaultExtraVal.isNotBlank()) {
+            extraParts.add("${encodePathPart(spec.defaultExtraKey)}=${encodePathPart(spec.defaultExtraVal)}")
+        }
+        if (skip > 0) {
+            extraParts.add("skip=$skip")
+        }
+        val extraSegment = extraParts.joinToString("&")
+        val url = buildAddonCatalogUrl(addon.baseUrl, spec.rawType, spec.id, extraSegment)
+        val fallbackMediaType = resolveDefaultMediaTypeForSpec(spec)
+        fetchStremioMetasList(
+            url = url,
+            defaultMediaType = fallbackMediaType,
+            rawCatalogType = spec.rawType,
+            sourceAddonId = addon.id,
+            sourceAddonName = addon.name
+        )
+    }
+
+    // --- 1C. Dynamic Catalog Rows for Películas & Series (Add-on Rows FIRST + 6h Cache) ---
 
     suspend fun loadCatalogRows(
         mediaType: MediaType,
@@ -60,7 +138,9 @@ class VodCatalogAddonEngine(
         forceRefresh: Boolean = false
     ): List<VodCatalogRow> = withContext(Dispatchers.IO) {
         val year = currentDeviceYear()
-        val activeAddons = enabledAddons.filter { it.isEnabled && it.supportsCatalog }
+        val activeAddons = enabledAddons
+            .filter { it.isEnabled && it.supportsCatalog }
+            .sortedWith(compareBy<VodAddonEntity> { it.sortOrder }.thenBy { it.installedAt })
         val sig = buildCacheSignature(mediaType, year, tmdbApiKey, activeAddons, hideBaseCatalog)
         val cacheFile = File(cacheDir, "rows_${mediaType.name.lowercase()}_$sig.json")
         val nowMs = System.currentTimeMillis()
@@ -75,7 +155,6 @@ class VodCatalogAddonEngine(
         }
 
         val fetchedRows = coroutineScope {
-            // 1. Installed Add-on Catalogs (each with independent 10s timeout)
             val addonRowDeferreds = activeAddons.flatMap { addon ->
                 parseCatalogSpecs(addon.catalogSpecsJson)
                     .filter { spec -> spec.isBrowseable && specMatchesMediaType(spec, mediaType) }
@@ -88,7 +167,6 @@ class VodCatalogAddonEngine(
                     }
             }
 
-            // 2. Base Catalog (Cinemeta / TMDB) unless hidden by user
             val baseDeferred = async {
                 if (hideBaseCatalog) {
                     emptyList()
@@ -105,8 +183,6 @@ class VodCatalogAddonEngine(
 
             val addonRows = addonRowDeferreds.awaitAll().filterNotNull().filter { it.items.isNotEmpty() }
             val baseRows = baseDeferred.await()
-
-            // Show installed Add-on rows FIRST (on top), followed by base catalog rows
             addonRows + baseRows
         }
 
@@ -123,19 +199,19 @@ class VodCatalogAddonEngine(
         coroutineScope {
             val tStr = stremioTypeString(mediaType)
             val trendingDef = async {
-                fetchStremioMetasList("$CINEMETA_BASE/catalog/$tStr/top.json", mediaType)
+                fetchStremioMetasList("$CINEMETA_BASE/catalog/$tStr/top.json", mediaType, rawCatalogType = tStr)
             }
             val currentYearDef = async {
-                val cur = fetchStremioMetasList("$CINEMETA_BASE/catalog/$tStr/year/genre=$currentYear.json", mediaType)
+                val cur = fetchStremioMetasList("$CINEMETA_BASE/catalog/$tStr/year/genre=$currentYear.json", mediaType, rawCatalogType = tStr)
                 if (cur.size >= 12) {
                     cur
                 } else {
-                    val prev = fetchStremioMetasList("$CINEMETA_BASE/catalog/$tStr/year/genre=${currentYear - 1}.json", mediaType)
+                    val prev = fetchStremioMetasList("$CINEMETA_BASE/catalog/$tStr/year/genre=${currentYear - 1}.json", mediaType, rawCatalogType = tStr)
                     (cur + prev).distinctBy { it.effectiveId }
                 }
             }
             val topRatedDef = async {
-                fetchStremioMetasList("$CINEMETA_BASE/catalog/$tStr/imdbRating.json", mediaType)
+                fetchStremioMetasList("$CINEMETA_BASE/catalog/$tStr/imdbRating.json", mediaType, rawCatalogType = tStr)
             }
 
             listOfNotNull(
@@ -199,10 +275,21 @@ class VodCatalogAddonEngine(
     private fun fetchAddonCatalogRow(
         addon: VodAddonEntity,
         mediaType: MediaType,
-        spec: CatalogSpec
+        spec: AddonCatalogSpec
     ): VodCatalogRow? {
-        val url = buildAddonCatalogUrl(addon.baseUrl, spec.rawType, spec.id)
-        val items = fetchStremioMetasList(url, mediaType, sourceAddonName = addon.name)
+        val defaultExtra = if (spec.defaultExtraKey.isNotBlank() && spec.defaultExtraVal.isNotBlank()) {
+            "${encodePathPart(spec.defaultExtraKey)}=${encodePathPart(spec.defaultExtraVal)}"
+        } else {
+            ""
+        }
+        val url = buildAddonCatalogUrl(addon.baseUrl, spec.rawType, spec.id, defaultExtra)
+        val items = fetchStremioMetasList(
+            url = url,
+            defaultMediaType = mediaType,
+            rawCatalogType = spec.rawType,
+            sourceAddonId = addon.id,
+            sourceAddonName = addon.name
+        )
         if (items.isEmpty()) return null
         val specLabel = spec.name.trim().ifBlank { spec.id }
         val rowTitle = if (!specLabel.equals(addon.name, ignoreCase = true)) {
@@ -220,7 +307,7 @@ class VodCatalogAddonEngine(
         )
     }
 
-    // --- 2. Unified Parallel Search (Base Catalog + Searchable Add-ons, Deduped by imdbId) ---
+    // --- 2. Unified Parallel Search (Base Catalog + Searchable Add-ons) ---
 
     suspend fun searchCatalog(
         mediaType: MediaType,
@@ -240,12 +327,18 @@ class VodCatalogAddonEngine(
                 .flatMap { addon ->
                     parseCatalogSpecs(addon.catalogSpecsJson)
                         .filter { spec -> spec.supportsSearch && specMatchesMediaType(spec, mediaType) }
-                        .take(3)
+                        .take(4)
                         .map { spec ->
                             async {
                                 withTimeoutOrNull(8_000L) {
                                     val url = buildAddonCatalogUrl(addon.baseUrl, spec.rawType, spec.id, "search=$encoded")
-                                    fetchStremioMetasList(url, mediaType, sourceAddonName = addon.name)
+                                    fetchStremioMetasList(
+                                        url = url,
+                                        defaultMediaType = mediaType,
+                                        rawCatalogType = spec.rawType,
+                                        sourceAddonId = addon.id,
+                                        sourceAddonName = addon.name
+                                    )
                                 } ?: emptyList()
                             }
                         }
@@ -255,13 +348,14 @@ class VodCatalogAddonEngine(
                 if (hideBaseCatalog && addonDefs.isNotEmpty()) {
                     emptyList()
                 } else {
+                    val tStr = stremioTypeString(mediaType)
                     if (cleanTmdb.isNotBlank()) {
                         val pathType = if (mediaType == MediaType.MOVIE) "movie" else "tv"
                         val tmdbRes = fetchTmdbList("$TMDB_BASE/search/$pathType?language=es-MX&query=$encoded", mediaType, cleanTmdb)
                         if (tmdbRes.isNotEmpty()) tmdbRes
-                        else fetchStremioMetasList("$CINEMETA_BASE/catalog/${stremioTypeString(mediaType)}/top/search=$encoded.json", mediaType)
+                        else fetchStremioMetasList("$CINEMETA_BASE/catalog/$tStr/top/search=$encoded.json", mediaType, rawCatalogType = tStr)
                     } else {
-                        fetchStremioMetasList("$CINEMETA_BASE/catalog/${stremioTypeString(mediaType)}/top/search=$encoded.json", mediaType)
+                        fetchStremioMetasList("$CINEMETA_BASE/catalog/$tStr/top/search=$encoded.json", mediaType, rawCatalogType = tStr)
                     }
                 }
             }
@@ -274,7 +368,7 @@ class VodCatalogAddonEngine(
         deduplicateCatalogCards(allHits)
     }
 
-    // --- 3. Detailed Metadata + TMDB es-MX Cross-Reference + Add-on Meta Fallback ---
+    // --- 3. Universal Metadata Resolution (Source Add-on + Compatible idPrefixes + TMDB/Cinemeta + Basic Fallback) ---
 
     suspend fun fetchDetailedMeta(
         card: VodCatalogCardItem,
@@ -283,6 +377,7 @@ class VodCatalogAddonEngine(
     ): Result<VodDetailedMeta> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanTmdb = tmdbApiKey.trim()
+            val primaryId = card.primaryMetaId
             var resolvedImdbId = card.imdbId.takeIf { it.startsWith("tt") }.orEmpty()
                 .ifBlank { card.id.takeIf { it.startsWith("tt") }.orEmpty() }
 
@@ -290,6 +385,91 @@ class VodCatalogAddonEngine(
                 card.id.substringAfterLast(':').toIntOrNull()
             } else null
 
+            var addonTitle = ""
+            var addonPoster = ""
+            var addonBackdrop = ""
+            var addonYear = ""
+            var addonRating = ""
+            var addonGenres = ""
+            var addonSynopsis = ""
+            var addonYoutubeTrailer = ""
+            val episodes = ArrayList<VodEpisodeInfo>()
+            var resolvedMediaType = card.mediaType
+
+            val fallbackTypeStr = stremioTypeString(card.mediaType)
+            val candidateTypes = listOfNotNull(
+                card.rawCatalogType.trim().takeIf { it.isNotBlank() },
+                fallbackTypeStr
+            ).distinct()
+
+            // 1. Query source add-on and compatible `/meta/` add-ons first (essential for kitsu:, mal:, marvel:, archive:, etc.)
+            val metaCandidates = buildOrderedCompatibleAddons(
+                enabledAddons = enabledAddons,
+                resourceName = "meta",
+                candidateTypes = candidateTypes,
+                targetId = primaryId,
+                sourceAddonId = card.sourceAddonId
+            )
+
+            var customMetaFetched = false
+            if (primaryId.isNotBlank() && (!primaryId.startsWith("tt") || metaCandidates.any { it.id == card.sourceAddonId })) {
+                for (addon in metaCandidates) {
+                    for (tCandidate in candidateTypes) {
+                        val metaUrl = buildSafeAddonEndpointUrl(
+                            addon.baseUrl,
+                            "meta/${encodePathPart(tCandidate)}/${encodePathPart(primaryId)}.json"
+                        )
+                        val raw = httpGet(metaUrl) ?: continue
+                        val metaObj = runCatching { JSONObject(raw).optJSONObject("meta") }.getOrNull() ?: continue
+                        customMetaFetched = true
+                        val foundImdb = metaObj.optCleanString("imdb_id").takeIf { it.startsWith("tt") }.orEmpty()
+                        if (resolvedImdbId.isBlank() && foundImdb.isNotBlank()) {
+                            resolvedImdbId = foundImdb
+                        }
+                        addonTitle = metaObj.optCleanString("name").ifBlank { metaObj.optCleanString("title") }
+                        addonPoster = metaObj.optCleanString("poster")
+                        addonBackdrop = metaObj.optCleanString("background")
+                        addonYear = extractYearString(metaObj)
+                        addonRating = extractRatingString(metaObj)
+                        addonSynopsis = metaObj.optCleanString("description").ifBlank { metaObj.optCleanString("overview") }
+                        addonGenres = parseGenresString(metaObj)
+                        addonYoutubeTrailer = extractCinemetaYoutubeId(metaObj)
+                        val parsedEps = parseMetaVideos(metaObj, primaryId, card.mediaType)
+                        if (parsedEps.isNotEmpty()) {
+                            episodes.clear()
+                            episodes.addAll(parsedEps)
+                            resolvedMediaType = MediaType.SERIES
+                        }
+                        break
+                    }
+                    if (customMetaFetched) break
+                }
+            }
+
+            // 2. Cinemeta `/meta/` when an IMDb `tt...` ID is known and episodes/details are still needed
+            if (resolvedImdbId.startsWith("tt") && (!customMetaFetched || (resolvedMediaType == MediaType.SERIES && episodes.isEmpty()))) {
+                val cmTypeStr = stremioTypeString(resolvedMediaType)
+                val cmRaw = httpGet("$CINEMETA_BASE/meta/$cmTypeStr/${encodePathPart(resolvedImdbId)}.json")
+                val metaObj = cmRaw?.let { runCatching { JSONObject(it).optJSONObject("meta") }.getOrNull() }
+                if (metaObj != null) {
+                    if (addonTitle.isBlank()) addonTitle = metaObj.optCleanString("name")
+                    if (addonPoster.isBlank()) addonPoster = metaObj.optCleanString("poster")
+                    if (addonBackdrop.isBlank()) addonBackdrop = metaObj.optCleanString("background")
+                    if (addonYear.isBlank()) addonYear = extractYearString(metaObj)
+                    if (addonRating.isBlank()) addonRating = extractRatingString(metaObj)
+                    if (addonSynopsis.isBlank()) addonSynopsis = metaObj.optCleanString("description")
+                    if (addonGenres.isBlank()) addonGenres = parseGenresString(metaObj)
+                    if (addonYoutubeTrailer.isBlank()) addonYoutubeTrailer = extractCinemetaYoutubeId(metaObj)
+                    if (episodes.isEmpty()) {
+                        val parsedEps = parseMetaVideos(metaObj, resolvedImdbId, resolvedMediaType)
+                        if (parsedEps.isNotEmpty()) {
+                            episodes.addAll(parsedEps)
+                        }
+                    }
+                }
+            }
+
+            // 3. Optional TMDB es-MX Cross-Reference when TMDB API Key is set
             var esTitle = ""
             var esSynopsis = ""
             var esPoster = ""
@@ -299,14 +479,14 @@ class VodCatalogAddonEngine(
             var esGenres = ""
             var esYoutubeTrailer = ""
 
-            if (cleanTmdb.isNotBlank()) {
-                val tmdbPathType = if (card.mediaType == MediaType.MOVIE) "movie" else "tv"
+            if (cleanTmdb.isNotBlank() && (tmdbId != null || resolvedImdbId.startsWith("tt"))) {
+                val tmdbPathType = if (resolvedMediaType == MediaType.MOVIE) "movie" else "tv"
                 if (tmdbId == null && resolvedImdbId.startsWith("tt")) {
                     val findRaw = httpGet("$TMDB_BASE/find/$resolvedImdbId?external_source=imdb_id&language=es-MX", cleanTmdb)
                     if (findRaw != null) {
-                        val findObj = JSONObject(findRaw)
-                        val arrKey = if (card.mediaType == MediaType.MOVIE) "movie_results" else "tv_results"
-                        val firstMatch = findObj.optJSONArray(arrKey)?.optJSONObject(0)
+                        val findObj = runCatching { JSONObject(findRaw) }.getOrNull()
+                        val arrKey = if (resolvedMediaType == MediaType.MOVIE) "movie_results" else "tv_results"
+                        val firstMatch = findObj?.optJSONArray(arrKey)?.optJSONObject(0)
                         if (firstMatch != null) {
                             tmdbId = firstMatch.optInt("id").takeIf { it > 0 }
                         }
@@ -316,15 +496,15 @@ class VodCatalogAddonEngine(
                 if (tmdbId != null) {
                     val detailUrl = "$TMDB_BASE/$tmdbPathType/$tmdbId?language=es-MX&append_to_response=external_ids,videos"
                     val detRaw = httpGet(detailUrl, cleanTmdb)
-                    if (detRaw != null) {
-                        val det = JSONObject(detRaw)
-                        esTitle = det.optString("title").ifBlank { det.optString("name") }.trim()
-                        esSynopsis = det.optString("overview").trim()
-                        val pPath = det.optString("poster_path")
+                    val det = detRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
+                    if (det != null) {
+                        esTitle = det.optCleanString("title").ifBlank { det.optCleanString("name") }
+                        esSynopsis = det.optCleanString("overview")
+                        val pPath = det.optCleanString("poster_path")
                         if (pPath.startsWith("/")) esPoster = "$TMDB_IMG_W500$pPath"
-                        val bPath = det.optString("backdrop_path")
+                        val bPath = det.optCleanString("backdrop_path")
                         if (bPath.startsWith("/")) esBackdrop = "$TMDB_IMG_W780$bPath"
-                        val rel = det.optString("release_date").ifBlank { det.optString("first_air_date") }
+                        val rel = det.optCleanString("release_date").ifBlank { det.optCleanString("first_air_date") }
                         if (rel.length >= 4) esYear = rel.take(4)
                         val vote = det.optDouble("vote_average", 0.0)
                         if (vote > 0.1) esRating = String.format(Locale.US, "%.1f", vote)
@@ -333,15 +513,15 @@ class VodCatalogAddonEngine(
                         if (gArr != null && gArr.length() > 0) {
                             val names = ArrayList<String>()
                             for (i in 0 until gArr.length()) {
-                                val gName = gArr.optJSONObject(i)?.optString("name").orEmpty()
+                                val gName = gArr.optJSONObject(i)?.optCleanString("name").orEmpty()
                                 if (gName.isNotBlank()) names.add(gName)
                             }
                             esGenres = names.joinToString(" • ")
                         }
 
                         if (resolvedImdbId.isBlank()) {
-                            val extImdb = det.optString("imdb_id")
-                                .ifBlank { det.optJSONObject("external_ids")?.optString("imdb_id").orEmpty() }
+                            val extImdb = det.optCleanString("imdb_id")
+                                .ifBlank { det.optJSONObject("external_ids")?.optCleanString("imdb_id").orEmpty() }
                             if (extImdb.startsWith("tt")) {
                                 resolvedImdbId = extImdb
                             }
@@ -352,96 +532,43 @@ class VodCatalogAddonEngine(
                 }
             }
 
-            var cmTitle = ""
-            var cmPoster = ""
-            var cmBackdrop = ""
-            var cmYear = ""
-            var cmRating = ""
-            var cmGenres = ""
-            var cmSynopsis = ""
-            var cmYoutubeTrailer = ""
-            val episodes = ArrayList<VodEpisodeInfo>()
-
-            val metaTargetId = resolvedImdbId.ifBlank { card.effectiveId }
-            val tStr = stremioTypeString(card.mediaType)
-            val metaRaw = if (metaTargetId.startsWith("tt")) {
-                httpGet("$CINEMETA_BASE/meta/$tStr/${encodePathPart(metaTargetId)}.json")
-            } else {
-                // Try active add-ons first for custom IDs (e.g. kitsu:..., tmdb:...)
-                enabledAddons.filter { it.isEnabled }.firstNotNullOfOrNull { addon ->
-                    httpGet(buildSafeAddonEndpointUrl(addon.baseUrl, "meta/$tStr/${encodePathPart(metaTargetId)}.json"))
-                }
-            }
-
-            if (metaRaw != null) {
-                val metaObj = JSONObject(metaRaw).optJSONObject("meta")
+            // If we discovered a new `tt...` ID from TMDB and still have 0 episodes for a series, try Cinemeta once
+            if (resolvedMediaType == MediaType.SERIES && episodes.isEmpty() && resolvedImdbId.startsWith("tt")) {
+                val cmRaw = httpGet("$CINEMETA_BASE/meta/series/${encodePathPart(resolvedImdbId)}.json")
+                val metaObj = cmRaw?.let { runCatching { JSONObject(it).optJSONObject("meta") }.getOrNull() }
                 if (metaObj != null) {
-                    val foundImdb = metaObj.optString("imdb_id").takeIf { it.startsWith("tt") }.orEmpty()
-                    if (resolvedImdbId.isBlank() && foundImdb.isNotBlank()) {
-                        resolvedImdbId = foundImdb
-                    }
-                    cmTitle = metaObj.optString("name").trim()
-                    cmPoster = metaObj.optString("poster").trim()
-                    cmBackdrop = metaObj.optString("background").trim()
-                    cmYear = metaObj.optString("releaseInfo").ifBlank { metaObj.optString("year") }.take(9).trim()
-                    cmRating = metaObj.optString("imdbRating").trim()
-                    cmSynopsis = metaObj.optString("description").trim()
-                    cmGenres = parseGenresString(metaObj)
-                    cmYoutubeTrailer = extractCinemetaYoutubeId(metaObj)
-
-                    if (card.mediaType == MediaType.SERIES) {
-                        val vids = metaObj.optJSONArray("videos")
-                        if (vids != null) {
-                            for (i in 0 until vids.length()) {
-                                val v = vids.optJSONObject(i) ?: continue
-                                val season = v.optInt("season", -1)
-                                val epNum = v.optInt("episode", v.optInt("number", -1))
-                                if (season > 0 && epNum > 0) {
-                                    val baseId = resolvedImdbId.ifBlank { card.effectiveId }
-                                    val epId = v.optString("id").ifBlank { "$baseId:$season:$epNum" }
-                                    val epTitle = v.optString("name")
-                                        .ifBlank { v.optString("title") }
-                                        .ifBlank { "Episodio $epNum" }
-                                    val epSyn = v.optString("overview").ifBlank { v.optString("description") }
-                                    val thumb = v.optString("thumbnail")
-                                    val rel = v.optString("released").take(10)
-                                    episodes.add(
-                                        VodEpisodeInfo(
-                                            episodeId = epId,
-                                            season = season,
-                                            episode = epNum,
-                                            title = epTitle,
-                                            synopsis = epSyn,
-                                            thumbnailUrl = thumb,
-                                            released = rel
-                                        )
-                                    )
-                                }
-                            }
-                        }
-                    }
+                    episodes.addAll(parseMetaVideos(metaObj, resolvedImdbId, MediaType.SERIES))
                 }
             }
 
             val sortedEpisodes = episodes.sortedWith(compareBy<VodEpisodeInfo> { it.season }.thenBy { it.episode })
+            // Keep custom non-tt ID as primary if the card came from a custom prefix add-on (kitsu:, mal:, etc.),
+            // otherwise use resolvedImdbId when available.
+            val finalUniversalId = when {
+                primaryId.isNotBlank() && !primaryId.startsWith("tt") && !primaryId.startsWith("tmdb:") -> primaryId
+                resolvedImdbId.isNotBlank() -> resolvedImdbId
+                else -> primaryId.ifBlank { card.effectiveId }
+            }
 
             VodDetailedMeta(
-                imdbId = resolvedImdbId.ifBlank { card.effectiveId },
-                mediaType = card.mediaType,
-                title = esTitle.ifBlank { cmTitle }.ifBlank { card.title },
-                posterUrl = esPoster.ifBlank { cmPoster }.ifBlank { card.posterUrl },
-                backdropUrl = esBackdrop.ifBlank { cmBackdrop }.ifBlank { card.backdropUrl }.ifBlank { card.posterUrl },
-                year = esYear.ifBlank { cmYear }.ifBlank { card.year },
-                rating = cmRating.ifBlank { esRating }.ifBlank { card.rating },
-                genres = esGenres.ifBlank { cmGenres }.ifBlank { card.genre },
-                synopsis = esSynopsis.ifBlank { cmSynopsis }.ifBlank { card.synopsis },
-                youtubeTrailerId = esYoutubeTrailer.ifBlank { cmYoutubeTrailer },
+                imdbId = finalUniversalId,
+                rawCatalogType = card.rawCatalogType,
+                sourceAddonId = card.sourceAddonId,
+                mediaType = resolvedMediaType,
+                title = esTitle.ifBlank { addonTitle }.ifBlank { card.title },
+                posterUrl = esPoster.ifBlank { addonPoster }.ifBlank { card.posterUrl },
+                backdropUrl = esBackdrop.ifBlank { addonBackdrop }.ifBlank { card.backdropUrl }.ifBlank { card.posterUrl },
+                year = esYear.ifBlank { addonYear }.ifBlank { card.year },
+                rating = addonRating.ifBlank { esRating }.ifBlank { card.rating },
+                genres = esGenres.ifBlank { addonGenres }.ifBlank { card.genre },
+                synopsis = esSynopsis.ifBlank { addonSynopsis }.ifBlank { card.synopsis },
+                youtubeTrailerId = esYoutubeTrailer.ifBlank { addonYoutubeTrailer },
                 episodes = sortedEpisodes
             )
         }
     }
 
-    // --- 4. Open HTTP/JSON Add-on Manifest Validation, Base URL Preservation & Diagnostics ---
+    // --- 4. Universal Add-on Manifest Validation & Detailed Diagnostics ---
 
     suspend fun validateAndBuildAddon(rawManifestUrl: String): Result<VodAddonEntity> = withContext(Dispatchers.IO) {
         runCatching {
@@ -465,13 +592,17 @@ class VodCatalogAddonEngine(
                 return@withContext null to AddonDiagnosticResult(
                     addonId = existing.id,
                     isOk = false,
-                    summary = "Manifiesto inaccesible (${manifestFetch.errorDetail})"
+                    summary = "Manifiesto inaccesible (${manifestFetch.errorDetail})",
+                    testedUrl = existing.manifestUrl,
+                    httpCode = manifestFetch.code,
+                    rawError = manifestFetch.errorDetail
                 )
             }
 
             val refreshed = runCatching {
                 parseManifestJsonToEntity(existing.manifestUrl, manifestBody).copy(
                     id = existing.id,
+                    sortOrder = existing.sortOrder,
                     isEnabled = existing.isEnabled,
                     installedAt = existing.installedAt
                 )
@@ -479,61 +610,106 @@ class VodCatalogAddonEngine(
                 return@withContext null to AddonDiagnosticResult(
                     addonId = existing.id,
                     isOk = false,
-                    summary = "JSON inválido: ${err.message}"
+                    summary = "JSON inválido: ${err.message}",
+                    testedUrl = existing.manifestUrl,
+                    httpCode = manifestFetch.code,
+                    rawError = err.message ?: "JSON inválido"
                 )
             }
 
-            val browseableSpecs = parseCatalogSpecs(refreshed.catalogSpecsJson).filter { it.isBrowseable }
+            val typesDetected = parseJsonStringList(refreshed.typesJson)
+            val idPrefixesDetected = parseJsonStringList(refreshed.idPrefixesJson)
+            val allSpecs = parseCatalogSpecs(refreshed.catalogSpecsJson)
+            val browseableSpecs = allSpecs.filter { it.isBrowseable }
+
             if (browseableSpecs.isNotEmpty()) {
                 val sampleSpecs = browseableSpecs.take(3)
                 var totalTitles = 0
                 var lastErr = ""
-                var okCatalogs = 0
+                var firstTestedUrl = ""
+                var lastHttpCode = manifestFetch.code
 
                 for (spec in sampleSpecs) {
-                    val testUrl = buildAddonCatalogUrl(refreshed.baseUrl, spec.rawType, spec.id)
+                    val defaultExtra = if (spec.defaultExtraKey.isNotBlank() && spec.defaultExtraVal.isNotBlank()) {
+                        "${encodePathPart(spec.defaultExtraKey)}=${encodePathPart(spec.defaultExtraVal)}"
+                    } else ""
+                    val testUrl = buildAddonCatalogUrl(refreshed.baseUrl, spec.rawType, spec.id, defaultExtra)
+                    if (firstTestedUrl.isBlank()) firstTestedUrl = testUrl
                     val res = httpGetWithStatus(testUrl)
+                    lastHttpCode = res.code
                     if (res.body != null) {
-                        val targetType = if (spec.rawType.equals("movie", true)) MediaType.MOVIE else MediaType.SERIES
-                        val parsed = parseStremioMetasJson(res.body, targetType, refreshed.name)
+                        val targetType = resolveDefaultMediaTypeForSpec(spec)
+                        val parsed = parseStremioMetasJson(
+                            raw = res.body,
+                            defaultMediaType = targetType,
+                            rawCatalogType = spec.rawType,
+                            sourceAddonId = refreshed.id,
+                            sourceAddonName = refreshed.name
+                        )
                         if (parsed.isNotEmpty()) {
-                            okCatalogs++
                             totalTitles += parsed.size
                         } else {
-                            lastErr = "0 metas en ${spec.name.ifBlank { spec.id }}"
+                            lastErr = "0 títulos en ${spec.name.ifBlank { spec.id }}"
                         }
                     } else {
-                        lastErr = "${res.errorDetail} en /catalog/${spec.rawType}/${spec.id}.json"
+                        lastErr = "${res.errorDetail} en $testUrl"
                     }
                 }
 
                 val summary = if (totalTitles > 0) {
-                    "✓ OK: ${browseableSpecs.size} catálogo(s) · $totalTitles títulos verificados"
+                    "✓ OK · ${browseableSpecs.size} catálogo(s) activos · $totalTitles títulos recibidos"
                 } else {
-                    "⚠ Catálogo sin respuesta: ${lastErr.ifBlank { "0 títulos devueltos" }}"
+                    "⚠ Catálogo sin títulos: ${lastErr.ifBlank { "0 elementos devueltos" }}"
                 }
                 return@withContext refreshed to AddonDiagnosticResult(
                     addonId = existing.id,
                     isOk = totalTitles > 0,
-                    summary = summary
+                    summary = summary,
+                    typesDetected = typesDetected,
+                    idPrefixesDetected = idPrefixesDetected,
+                    catalogCount = allSpecs.size,
+                    testedUrl = firstTestedUrl,
+                    httpCode = lastHttpCode,
+                    itemsReturned = totalTitles,
+                    rawError = if (totalTitles > 0) "" else lastErr
                 )
             }
 
             if (refreshed.supportsStream) {
-                val streamTestUrl = buildSafeAddonEndpointUrl(refreshed.baseUrl, "stream/movie/tt0133093.json")
+                val sampleId = when {
+                    idPrefixesDetected.any { it.startsWith("kitsu", true) } -> "kitsu:1:1"
+                    else -> "tt0133093"
+                }
+                val sampleType = typesDetected.firstOrNull()?.ifBlank { "movie" } ?: "movie"
+                val streamTestUrl = buildSafeAddonEndpointUrl(
+                    refreshed.baseUrl,
+                    "stream/${encodePathPart(sampleType)}/${encodePathPart(sampleId)}.json"
+                )
                 val res = httpGetWithStatus(streamTestUrl)
                 if (res.body != null) {
                     val count = parseAddonStreamsResponse(refreshed.name, res.body).size
                     return@withContext refreshed to AddonDiagnosticResult(
                         addonId = existing.id,
                         isOk = true,
-                        summary = "✓ Manifiesto activo · Fuentes de prueba devueltas: $count"
+                        summary = "✓ Stream activo · $count fuente(s) devueltas en prueba",
+                        typesDetected = typesDetected,
+                        idPrefixesDetected = idPrefixesDetected,
+                        catalogCount = allSpecs.size,
+                        testedUrl = streamTestUrl,
+                        httpCode = res.code,
+                        itemsReturned = count
                     )
                 } else {
                     return@withContext refreshed to AddonDiagnosticResult(
                         addonId = existing.id,
                         isOk = false,
-                        summary = "⚠ Error probando /stream: ${res.errorDetail}"
+                        summary = "⚠ Error probando /stream: ${res.errorDetail}",
+                        typesDetected = typesDetected,
+                        idPrefixesDetected = idPrefixesDetected,
+                        catalogCount = allSpecs.size,
+                        testedUrl = streamTestUrl,
+                        httpCode = res.code,
+                        rawError = res.errorDetail
                     )
                 }
             }
@@ -541,31 +717,60 @@ class VodCatalogAddonEngine(
             refreshed to AddonDiagnosticResult(
                 addonId = existing.id,
                 isOk = true,
-                summary = "✓ Manifiesto válido y actualizado"
+                summary = "✓ Manifiesto válido y sincronizado",
+                typesDetected = typesDetected,
+                idPrefixesDetected = idPrefixesDetected,
+                catalogCount = allSpecs.size,
+                testedUrl = existing.manifestUrl,
+                httpCode = manifestFetch.code
             )
         }
 
-    // --- 5. Parallel Add-on Stream & Subtitle Resolution with Smart TV Sorting ---
+    // --- 5. Parallel Universal Add-on Stream & Subtitle Resolution ---
 
     suspend fun fetchStreamsForTarget(
         enabledAddons: List<VodAddonEntity>,
         mediaType: MediaType,
-        targetId: String // imdbId ("tt12345") for movie, or "tt12345:1:2" for series episode
+        targetId: String, // e.g. "tt12345", "tt12345:1:2", "kitsu:1234:1", "archive:..."
+        rawCatalogType: String = "",
+        sourceAddonId: Long = 0L
     ): List<VodAddonStream> = withContext(Dispatchers.IO) {
         if (targetId.isBlank()) return@withContext emptyList()
-        val streamAddons = enabledAddons.filter { it.isEnabled && it.supportsStream }
-        if (streamAddons.isEmpty()) return@withContext emptyList()
+        val stdType = stremioTypeString(mediaType)
+        val candidateTypes = listOfNotNull(
+            rawCatalogType.trim().takeIf { it.isNotBlank() },
+            stdType
+        ).distinct()
 
-        val tStr = stremioTypeString(mediaType)
+        val compatibleAddons = buildOrderedCompatibleAddons(
+            enabledAddons = enabledAddons,
+            resourceName = "stream",
+            candidateTypes = candidateTypes,
+            targetId = targetId,
+            sourceAddonId = sourceAddonId
+        )
+        if (compatibleAddons.isEmpty()) return@withContext emptyList()
+
         val encodedTarget = encodePathPart(targetId)
 
         val rawStreams = coroutineScope {
-            streamAddons.map { addon ->
+            compatibleAddons.map { addon ->
                 async {
                     withTimeoutOrNull(11_000L) {
-                        val url = buildSafeAddonEndpointUrl(addon.baseUrl, "stream/$tStr/$encodedTarget.json")
-                        val raw = httpGet(url) ?: return@withTimeoutOrNull emptyList()
-                        parseAddonStreamsResponse(addon.name, raw)
+                        var found: List<VodAddonStream> = emptyList()
+                        for (tStr in candidateTypes) {
+                            val url = buildSafeAddonEndpointUrl(
+                                addon.baseUrl,
+                                "stream/${encodePathPart(tStr)}/$encodedTarget.json"
+                            )
+                            val raw = httpGet(url) ?: continue
+                            val parsed = parseAddonStreamsResponse(addon.name, raw)
+                            if (parsed.isNotEmpty()) {
+                                found = parsed
+                                break
+                            }
+                        }
+                        found
                     } ?: emptyList()
                 }
             }.awaitAll().flatten()
@@ -578,13 +783,26 @@ class VodCatalogAddonEngine(
         enabledAddons: List<VodAddonEntity>,
         mediaType: MediaType,
         targetId: String,
-        videoHash: String = ""
+        videoHash: String = "",
+        rawCatalogType: String = "",
+        sourceAddonId: Long = 0L
     ): List<ExternalSubtitleTrack> = withContext(Dispatchers.IO) {
         if (targetId.isBlank()) return@withContext emptyList()
-        val subAddons = enabledAddons.filter { it.isEnabled && it.supportsSubtitles }
+        val stdType = stremioTypeString(mediaType)
+        val candidateTypes = listOfNotNull(
+            rawCatalogType.trim().takeIf { it.isNotBlank() },
+            stdType
+        ).distinct()
+
+        val subAddons = buildOrderedCompatibleAddons(
+            enabledAddons = enabledAddons,
+            resourceName = "subtitles",
+            candidateTypes = candidateTypes,
+            targetId = targetId,
+            sourceAddonId = sourceAddonId
+        )
         if (subAddons.isEmpty()) return@withContext emptyList()
 
-        val tStr = stremioTypeString(mediaType)
         val extraSuffix = if (videoHash.isNotBlank()) "/videoHash=${encodePathPart(videoHash)}" else ""
         val encodedTarget = encodePathPart(targetId)
 
@@ -592,11 +810,21 @@ class VodCatalogAddonEngine(
             subAddons.map { addon ->
                 async {
                     withTimeoutOrNull(8_000L) {
-                        val primaryUrl = buildSafeAddonEndpointUrl(addon.baseUrl, "subtitles/$tStr/$encodedTarget$extraSuffix.json")
-                        val fallbackUrl = buildSafeAddonEndpointUrl(addon.baseUrl, "subtitles/$tStr/$encodedTarget.json")
-                        val raw = httpGet(primaryUrl) ?: httpGet(fallbackUrl)
-                            ?: return@withTimeoutOrNull emptyList()
-                        parseAddonSubtitlesResponse(addon.name, raw)
+                        var out: List<ExternalSubtitleTrack> = emptyList()
+                        for (tStr in candidateTypes) {
+                            val encType = encodePathPart(tStr)
+                            val primaryUrl = buildSafeAddonEndpointUrl(addon.baseUrl, "subtitles/$encType/$encodedTarget$extraSuffix.json")
+                            val fallbackUrl = buildSafeAddonEndpointUrl(addon.baseUrl, "subtitles/$encType/$encodedTarget.json")
+                            val raw = httpGet(primaryUrl) ?: (if (extraSuffix.isNotBlank()) httpGet(fallbackUrl) else null)
+                            if (raw != null) {
+                                val parsed = parseAddonSubtitlesResponse(addon.name, raw)
+                                if (parsed.isNotEmpty()) {
+                                    out = parsed
+                                    break
+                                }
+                            }
+                        }
+                        out
                     } ?: emptyList()
                 }
             }.awaitAll().flatten()
@@ -617,57 +845,14 @@ class VodCatalogAddonEngine(
 
     private fun fetchStremioMetasList(
         url: String,
-        mediaType: MediaType,
+        defaultMediaType: MediaType,
+        rawCatalogType: String = "",
+        sourceAddonId: Long = 0L,
         sourceAddonName: String = ""
     ): List<VodCatalogCardItem> {
         val raw = httpGet(url) ?: return emptyList()
-        return parseStremioMetasJson(raw, mediaType, sourceAddonName)
+        return parseStremioMetasJson(raw, defaultMediaType, rawCatalogType, sourceAddonId, sourceAddonName)
     }
-
-    private fun parseStremioMetasJson(
-        raw: String,
-        mediaType: MediaType,
-        sourceAddonName: String = ""
-    ): List<VodCatalogCardItem> = runCatching {
-        val root = JSONObject(raw)
-        val arr = root.optJSONArray("metas") ?: return emptyList()
-        val out = ArrayList<VodCatalogCardItem>(arr.length())
-        for (i in 0 until arr.length()) {
-            val m = arr.optJSONObject(i) ?: continue
-            val rawId = m.optString("id").trim()
-            val imdbField = m.optString("imdb_id").trim()
-            val effectiveId = imdbField.ifBlank { rawId }
-            val name = m.optString("name").ifBlank { m.optString("title") }.trim()
-            if (effectiveId.isBlank() || name.isBlank()) continue
-
-            val poster = m.optString("poster").trim()
-                .ifBlank { m.optString("background").trim() }
-                .ifBlank { m.optString("thumbnail").trim() }
-            val backdrop = m.optString("background").trim().ifBlank { poster }
-            val imdbClean = when {
-                imdbField.startsWith("tt") -> imdbField
-                rawId.startsWith("tt") -> rawId
-                else -> ""
-            }
-
-            out.add(
-                VodCatalogCardItem(
-                    id = effectiveId,
-                    imdbId = imdbClean,
-                    mediaType = mediaType,
-                    title = name,
-                    posterUrl = poster,
-                    backdropUrl = backdrop,
-                    year = m.optString("releaseInfo").ifBlank { m.optString("year") }.take(9).trim(),
-                    rating = m.optString("imdbRating").trim(),
-                    genre = parseGenresString(m),
-                    synopsis = m.optString("description").ifBlank { m.optString("overview") }.trim(),
-                    sourceAddonName = sourceAddonName
-                )
-            )
-        }
-        out
-    }.getOrDefault(emptyList())
 
     private fun fetchTmdbList(url: String, mediaType: MediaType, tmdbKey: String): List<VodCatalogCardItem> {
         val raw = httpGet(url, tmdbKey) ?: return emptyList()
@@ -678,16 +863,17 @@ class VodCatalogAddonEngine(
             for (i in 0 until arr.length()) {
                 val m = arr.optJSONObject(i) ?: continue
                 val tmdbId = m.optInt("id", 0)
-                val title = m.optString("title").ifBlank { m.optString("name") }.trim()
-                val posterPath = m.optString("poster_path")
+                val title = m.optCleanString("title").ifBlank { m.optCleanString("name") }
+                val posterPath = m.optCleanString("poster_path")
                 if (tmdbId <= 0 || title.isBlank() || !posterPath.startsWith("/")) continue
-                val backdropPath = m.optString("backdrop_path")
-                val rel = m.optString("release_date").ifBlank { m.optString("first_air_date") }
+                val backdropPath = m.optCleanString("backdrop_path")
+                val rel = m.optCleanString("release_date").ifBlank { m.optCleanString("first_air_date") }
                 val vote = m.optDouble("vote_average", 0.0)
                 out.add(
                     VodCatalogCardItem(
                         id = "tmdb:$kind:$tmdbId",
                         imdbId = "",
+                        rawCatalogType = stremioTypeString(mediaType),
                         mediaType = mediaType,
                         title = title,
                         posterUrl = "$TMDB_IMG_W500$posterPath",
@@ -695,7 +881,7 @@ class VodCatalogAddonEngine(
                         year = if (rel.length >= 4) rel.take(4) else "",
                         rating = if (vote > 0.1) String.format(Locale.US, "%.1f", vote) else "",
                         genre = "",
-                        synopsis = m.optString("overview").trim()
+                        synopsis = m.optCleanString("overview")
                     )
                 )
             }
@@ -709,13 +895,13 @@ class VodCatalogAddonEngine(
             val out = ArrayList<ExternalSubtitleTrack>(arr.length())
             for (i in 0 until arr.length()) {
                 val sub = arr.optJSONObject(i) ?: continue
-                val url = sub.optString("url").trim()
+                val url = sub.optCleanString("url")
                 if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
                     continue
                 }
-                val langRaw = sub.optString("lang").trim().ifBlank { "und" }
+                val langRaw = sub.optCleanString("lang").ifBlank { "und" }
                 val langReadable = formatLanguageLabel(langRaw)
-                val id = sub.optString("id").ifBlank { "${addonName}_$i" }
+                val id = sub.optCleanString("id").ifBlank { "${addonName}_$i" }
                 out.add(
                     ExternalSubtitleTrack(
                         id = id,
@@ -751,7 +937,7 @@ class VodCatalogAddonEngine(
 
             val builder = Request.Builder()
                 .url(safeUrl)
-                .header("User-Agent", "ZuekoTV/1.0.5")
+                .header("User-Agent", "ZuekoTV/1.0.6")
                 .header("Accept", "application/json")
 
             if (tmdbKeyOrToken.startsWith("eyJ")) {
@@ -775,6 +961,19 @@ class VodCatalogAddonEngine(
         }
     }
 
+    private fun buildHomeAddonsCacheSignature(catalogAddons: List<VodAddonEntity>): String {
+        val raw = buildString {
+            catalogAddons.forEach {
+                append(it.id).append(':')
+                    .append(it.sortOrder).append(':')
+                    .append(it.manifestUrl).append(':')
+                    .append(it.catalogSpecsJson.hashCode()).append(',')
+            }
+        }
+        val bytes = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return bytes.take(8).joinToString("") { "%02x".format(it) }
+    }
+
     private fun buildCacheSignature(
         mediaType: MediaType,
         year: Int,
@@ -785,7 +984,10 @@ class VodCatalogAddonEngine(
         val raw = buildString {
             append(mediaType.name).append('|').append(year).append('|').append(hideBaseCatalog).append('|')
             append(if (tmdbKey.isNotBlank()) tmdbKey.trim().take(8) else "cinemeta").append('|')
-            catalogAddons.forEach { append(it.id).append(':').append(it.manifestUrl).append(':').append(it.catalogSpecsJson.hashCode()).append(',') }
+            catalogAddons.forEach {
+                append(it.id).append(':').append(it.sortOrder).append(':').append(it.manifestUrl)
+                    .append(':').append(it.catalogSpecsJson.hashCode()).append(',')
+            }
         }
         val bytes = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
         return bytes.take(8).joinToString("") { "%02x".format(it) }
@@ -802,6 +1004,7 @@ class VodCatalogAddonEngine(
                     JSONObject()
                         .put("id", item.id)
                         .put("imdbId", item.imdbId)
+                        .put("rawCatalogType", item.rawCatalogType)
                         .put("mediaType", item.mediaType.name)
                         .put("title", item.title)
                         .put("posterUrl", item.posterUrl)
@@ -810,6 +1013,7 @@ class VodCatalogAddonEngine(
                         .put("rating", item.rating)
                         .put("genre", item.genre)
                         .put("synopsis", item.synopsis)
+                        .put("sourceAddonId", item.sourceAddonId)
                         .put("sourceAddonName", item.sourceAddonName)
                 )
             }
@@ -844,30 +1048,32 @@ class VodCatalogAddonEngine(
                     val m = iArr.optJSONObject(j) ?: continue
                     items.add(
                         VodCatalogCardItem(
-                            id = m.optString("id"),
-                            imdbId = m.optString("imdbId"),
-                            mediaType = runCatching { MediaType.valueOf(m.optString("mediaType")) }
+                            id = m.optCleanString("id"),
+                            imdbId = m.optCleanString("imdbId"),
+                            rawCatalogType = m.optCleanString("rawCatalogType"),
+                            mediaType = runCatching { MediaType.valueOf(m.optCleanString("mediaType")) }
                                 .getOrDefault(MediaType.MOVIE),
-                            title = m.optString("title"),
-                            posterUrl = m.optString("posterUrl"),
-                            backdropUrl = m.optString("backdropUrl"),
-                            year = m.optString("year"),
-                            rating = m.optString("rating"),
-                            genre = m.optString("genre"),
-                            synopsis = m.optString("synopsis"),
-                            sourceAddonName = m.optString("sourceAddonName")
+                            title = m.optCleanString("title"),
+                            posterUrl = m.optCleanString("posterUrl"),
+                            backdropUrl = m.optCleanString("backdropUrl"),
+                            year = m.optCleanString("year"),
+                            rating = m.optCleanString("rating"),
+                            genre = m.optCleanString("genre"),
+                            synopsis = m.optCleanString("synopsis"),
+                            sourceAddonId = m.optLong("sourceAddonId", 0L),
+                            sourceAddonName = m.optCleanString("sourceAddonName")
                         )
                     )
                 }
                 if (items.isNotEmpty()) {
                     out.add(
                         VodCatalogRow(
-                            rowId = rObj.optString("rowId"),
-                            title = rObj.optString("title"),
+                            rowId = rObj.optCleanString("rowId"),
+                            title = rObj.optCleanString("title"),
                             items = items,
                             isAddonRow = rObj.optBoolean("isAddonRow", false),
                             addonId = rObj.optLong("addonId", 0L),
-                            addonName = rObj.optString("addonName")
+                            addonName = rObj.optCleanString("addonName")
                         )
                     )
                 }
@@ -882,13 +1088,10 @@ class VodCatalogAddonEngine(
         const val TMDB_IMG_W780 = "https://image.tmdb.org/t/p/w780"
         const val CATALOG_CACHE_TTL_MS: Long = 6L * 3600_000L // 6 hours
 
-        data class CatalogSpec(
-            val rawType: String,
-            val id: String,
-            val name: String,
-            val isBrowseable: Boolean = true,
-            val supportsSearch: Boolean = false
-        )
+        private fun JSONObject.optCleanString(key: String): String {
+            if (isNull(key)) return ""
+            return optString(key, "").trim().takeUnless { it.equals("null", ignoreCase = true) }.orEmpty()
+        }
 
         fun currentDeviceYear(): Int = Calendar.getInstance().get(Calendar.YEAR)
 
@@ -910,12 +1113,13 @@ class VodCatalogAddonEngine(
             }
             val cleanPath = u.substringBefore("?").trimEnd('/')
             val querySuffix = if (u.contains('?')) "?" + u.substringAfter('?') else ""
-            return if (cleanPath.endsWith("/manifest.json", ignoreCase = true)) {
-                val prefix = cleanPath.substring(0, cleanPath.length - "/manifest.json".length)
+            val full = if (cleanPath.endsWith("/manifest.json", ignoreCase = true)) {
+                val prefix = cleanPath.substring(0, cleanPath.length - "/manifest.json".length).trimEnd('/')
                 "$prefix/manifest.json$querySuffix"
             } else {
                 "$cleanPath/manifest.json$querySuffix"
             }
+            return sanitizeHttpUrl(full)
         }
 
         /**
@@ -928,6 +1132,11 @@ class VodCatalogAddonEngine(
             } else {
                 withoutQuery
             }
+        }
+
+        fun buildConfigureUrl(baseUrlOrManifestUrl: String): String {
+            val base = extractAddonBaseUrl(baseUrlOrManifestUrl)
+            return if (base.isBlank()) "" else sanitizeHttpUrl("$base/configure")
         }
 
         fun buildSafeAddonEndpointUrl(baseUrl: String, relativeEndpoint: String): String {
@@ -952,49 +1161,138 @@ class VodCatalogAddonEngine(
             return buildSafeAddonEndpointUrl(baseUrl, rel)
         }
 
+        /**
+         * Encodes path segments with `%20` for spaces (never `+`), preserving colons and `&`/`=` when needed.
+         */
         fun encodePathPart(raw: String): String {
             return runCatching {
                 URLEncoder.encode(raw, "UTF-8")
                     .replace("+", "%20")
                     .replace("%3A", ":")
-            }.getOrDefault(raw)
+            }.getOrElse { raw.replace(" ", "%20") }
         }
 
-        private fun sanitizeHttpUrl(url: String): String {
-            return url.trim()
+        fun sanitizeHttpUrl(url: String): String {
+            val trimmed = url.trim()
+            val schemeSep = trimmed.indexOf("://")
+            val normalizedSlashes = if (schemeSep > 0) {
+                val scheme = trimmed.substring(0, schemeSep + 3)
+                val rest = trimmed.substring(schemeSep + 3)
+                val pathPart = rest.substringBefore('?').replace(Regex("/{2,}"), "/")
+                val queryPart = if (rest.contains('?')) "?" + rest.substringAfter('?') else ""
+                scheme + pathPart + queryPart
+            } else {
+                trimmed
+            }
+            return normalizedSlashes
                 .replace(" ", "%20")
                 .replace("|", "%7C")
                 .replace("\"", "%22")
         }
 
+        // --- Universal Manifest & Catalog Parser ---
+
         fun parseManifestJsonToEntity(normalizedManifestUrl: String, rawManifestBody: String): VodAddonEntity {
             val json = JSONObject(rawManifestBody)
-            val addonId = json.optString("id").trim()
-            val name = json.optString("name").trim()
+            val addonId = json.optCleanString("id")
+            val name = json.optCleanString("name")
             if (addonId.isBlank() || name.isBlank()) {
                 throw IllegalArgumentException("El archivo manifest.json no contiene 'id' o 'name' válidos")
             }
 
-            val description = json.optString("description").trim()
-            val logo = json.optString("logo").trim().ifBlank { json.optString("icon").trim() }
+            val description = json.optCleanString("description")
+            val logo = json.optCleanString("logo").ifBlank { json.optCleanString("icon") }
+
+            val hints = json.optJSONObject("behaviorHints")
+            val configurable = hints?.optBoolean("configurable", false) == true
+            val configRequired = hints?.optBoolean("configurationRequired", false) == true
+
+            val discoveredTypes = LinkedHashSet<String>()
+            val discoveredPrefixes = LinkedHashSet<String>()
+
+            json.optJSONArray("types")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val t = arr.optString(i).trim()
+                    if (t.isNotBlank()) discoveredTypes.add(t)
+                }
+            }
+            json.optJSONArray("idPrefixes")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val p = arr.optString(i).trim()
+                    if (p.isNotBlank()) discoveredPrefixes.add(p)
+                }
+            }
+            json.optCleanString("idPrefix").takeIf { it.isNotBlank() }?.let { discoveredPrefixes.add(it) }
 
             var hasStream = false
             var hasSubtitles = false
             var hasCatalog = false
+            var hasMeta = false
+            val resourcesDetailsArr = JSONArray()
 
             val resArr = json.optJSONArray("resources")
             if (resArr != null) {
                 for (i in 0 until resArr.length()) {
                     val elem = resArr.opt(i)
-                    val resName = when (elem) {
-                        is String -> elem
-                        is JSONObject -> elem.optString("name")
-                        else -> ""
-                    }.trim().lowercase(Locale.ROOT)
-                    when (resName) {
-                        "stream" -> hasStream = true
-                        "subtitles" -> hasSubtitles = true
-                        "catalog" -> hasCatalog = true
+                    when (elem) {
+                        is String -> {
+                            val rName = elem.trim().lowercase(Locale.ROOT)
+                            when (rName) {
+                                "stream" -> hasStream = true
+                                "subtitles" -> hasSubtitles = true
+                                "catalog" -> hasCatalog = true
+                                "meta" -> hasMeta = true
+                            }
+                            if (rName.isNotBlank()) {
+                                resourcesDetailsArr.put(JSONObject().put("name", rName))
+                            }
+                        }
+
+                        is JSONObject -> {
+                            val rName = elem.optCleanString("name").lowercase(Locale.ROOT)
+                            when (rName) {
+                                "stream" -> hasStream = true
+                                "subtitles" -> hasSubtitles = true
+                                "catalog" -> hasCatalog = true
+                                "meta" -> hasMeta = true
+                            }
+                            val rTypes = JSONArray()
+                            elem.optJSONArray("types")?.let { tArr ->
+                                for (k in 0 until tArr.length()) {
+                                    val t = tArr.optString(k).trim()
+                                    if (t.isNotBlank()) {
+                                        discoveredTypes.add(t)
+                                        rTypes.put(t)
+                                    }
+                                }
+                            }
+                            elem.optCleanString("type").takeIf { it.isNotBlank() }?.let {
+                                discoveredTypes.add(it)
+                                rTypes.put(it)
+                            }
+                            val rPrefixes = JSONArray()
+                            elem.optJSONArray("idPrefixes")?.let { pArr ->
+                                for (k in 0 until pArr.length()) {
+                                    val p = pArr.optString(k).trim()
+                                    if (p.isNotBlank()) {
+                                        discoveredPrefixes.add(p)
+                                        rPrefixes.put(p)
+                                    }
+                                }
+                            }
+                            elem.optCleanString("idPrefix").takeIf { it.isNotBlank() }?.let {
+                                discoveredPrefixes.add(it)
+                                rPrefixes.put(it)
+                            }
+                            if (rName.isNotBlank()) {
+                                resourcesDetailsArr.put(
+                                    JSONObject()
+                                        .put("name", rName)
+                                        .put("types", rTypes)
+                                        .put("idPrefixes", rPrefixes)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1004,26 +1302,28 @@ class VodCatalogAddonEngine(
             if (catArr != null && catArr.length() > 0) {
                 for (i in 0 until catArr.length()) {
                     val c = catArr.optJSONObject(i) ?: continue
-                    val rawType = c.optString("type").trim()
-                    val cId = c.optString("id").trim()
-                    val cName = c.optString("name").trim().ifBlank { cId }
+                    val rawType = c.optCleanString("type")
+                    val cId = c.optCleanString("id")
+                    val cName = c.optCleanString("name").ifBlank { cId }
                     if (rawType.isBlank() || cId.isBlank()) continue
+                    discoveredTypes.add(rawType)
 
-                    val lowerType = rawType.lowercase(Locale.ROOT)
-                    val supportedType = lowerType in setOf("movie", "series", "anime", "tv", "channel")
-                    if (!supportedType) continue
-
-                    val (hasRequiredExtra, supportsSearch) = inspectCatalogExtras(c)
-                    val browseable = !hasRequiredExtra
-
-                    if (browseable || supportsSearch) {
+                    val specInfo = inspectUniversalCatalogExtras(c)
+                    if (specInfo.isBrowseable || specInfo.supportsSearch) {
+                        val optsJson = JSONArray()
+                        specInfo.filterOptions.forEach { optsJson.put(it) }
                         catalogSpecs.put(
                             JSONObject()
                                 .put("type", rawType)
                                 .put("id", cId)
                                 .put("name", cName)
-                                .put("browseable", browseable)
-                                .put("search", supportsSearch)
+                                .put("browseable", specInfo.isBrowseable)
+                                .put("defaultExtraKey", specInfo.defaultExtraKey)
+                                .put("defaultExtraVal", specInfo.defaultExtraVal)
+                                .put("search", specInfo.supportsSearch)
+                                .put("skip", specInfo.supportsSkip)
+                                .put("filterExtraKey", specInfo.filterExtraKey)
+                                .put("filterOptions", optsJson)
                         )
                     }
                 }
@@ -1032,6 +1332,8 @@ class VodCatalogAddonEngine(
                 }
             }
 
+            val typesJsonArr = JSONArray().apply { discoveredTypes.forEach { put(it) } }
+            val prefixesJsonArr = JSONArray().apply { discoveredPrefixes.forEach { put(it) } }
             val baseUrl = extractAddonBaseUrl(normalizedManifestUrl)
 
             return VodAddonEntity(
@@ -1044,101 +1346,442 @@ class VodCatalogAddonEngine(
                 supportsStream = hasStream,
                 supportsSubtitles = hasSubtitles,
                 supportsCatalog = hasCatalog,
+                supportsMeta = hasMeta,
+                supportsConfigure = configurable || configRequired,
+                configurationRequired = configRequired,
+                typesJson = typesJsonArr.toString(),
+                idPrefixesJson = prefixesJsonArr.toString(),
+                resourcesDetailJson = resourcesDetailsArr.toString(),
                 catalogSpecsJson = catalogSpecs.toString(),
                 isEnabled = true
             )
         }
 
-        private fun inspectCatalogExtras(catObj: JSONObject): Pair<Boolean, Boolean> {
-            var hasRequired = false
-            var hasSearch = false
+        private data class ParsedCatalogExtraInfo(
+            val isBrowseable: Boolean,
+            val defaultExtraKey: String,
+            val defaultExtraVal: String,
+            val supportsSearch: Boolean,
+            val supportsSkip: Boolean,
+            val filterExtraKey: String,
+            val filterOptions: List<String>
+        )
 
-            val extraArr = catObj.optJSONArray("extra")
-            if (extraArr != null) {
+        private data class RawExtraDef(
+            val name: String,
+            val isRequired: Boolean,
+            val options: List<String>
+        )
+
+        private fun inspectUniversalCatalogExtras(catObj: JSONObject): ParsedCatalogExtraInfo {
+            val topLevelGenres = ArrayList<String>()
+            catObj.optJSONArray("genres")?.let { gArr ->
+                for (i in 0 until gArr.length()) {
+                    val g = gArr.optString(i).trim()
+                    if (g.isNotBlank()) topLevelGenres.add(g)
+                }
+            }
+
+            val legacyRequiredSet = HashSet<String>()
+            catObj.optJSONArray("extraRequired")?.let { rArr ->
+                for (i in 0 until rArr.length()) {
+                    val r = rArr.optString(i).trim().lowercase(Locale.ROOT)
+                    if (r.isNotBlank()) legacyRequiredSet.add(r)
+                }
+            }
+
+            val extraMap = LinkedHashMap<String, RawExtraDef>()
+
+            catObj.optJSONArray("extra")?.let { extraArr ->
                 for (i in 0 until extraArr.length()) {
-                    val item = extraArr.opt(i)
-                    when (item) {
+                    when (val item = extraArr.opt(i)) {
                         is JSONObject -> {
-                            val eName = item.optString("name").trim().lowercase(Locale.ROOT)
-                            val req = item.optBoolean("isRequired", false)
-                            if (req) hasRequired = true
-                            if (eName == "search") hasSearch = true
+                            val rawName = item.optCleanString("name")
+                            if (rawName.isBlank()) continue
+                            val keyLower = rawName.lowercase(Locale.ROOT)
+                            val req = item.optBoolean("isRequired", false) || legacyRequiredSet.contains(keyLower)
+                            val opts = ArrayList<String>()
+                            item.optJSONArray("options")?.let { oArr ->
+                                for (k in 0 until oArr.length()) {
+                                    val optStr = oArr.optString(k).trim()
+                                    if (optStr.isNotBlank() && !optStr.equals("null", true)) {
+                                        opts.add(optStr)
+                                    }
+                                }
+                            }
+                            if (opts.isEmpty() && keyLower == "genre" && topLevelGenres.isNotEmpty()) {
+                                opts.addAll(topLevelGenres)
+                            }
+                            extraMap[keyLower] = RawExtraDef(rawName, req, opts)
                         }
+
                         is String -> {
-                            if (item.trim().equals("search", ignoreCase = true)) hasSearch = true
+                            val rawName = item.trim()
+                            if (rawName.isNotBlank()) {
+                                val keyLower = rawName.lowercase(Locale.ROOT)
+                                val opts = if (keyLower == "genre") topLevelGenres else emptyList()
+                                extraMap[keyLower] = RawExtraDef(rawName, legacyRequiredSet.contains(keyLower), opts)
+                            }
                         }
                     }
                 }
             }
 
-            val legacySupported = catObj.optJSONArray("extraSupported")
-            if (legacySupported != null) {
-                for (i in 0 until legacySupported.length()) {
-                    if (legacySupported.optString(i).trim().equals("search", ignoreCase = true)) {
-                        hasSearch = true
+            catObj.optJSONArray("extraSupported")?.let { supArr ->
+                for (i in 0 until supArr.length()) {
+                    val rawName = supArr.optString(i).trim()
+                    if (rawName.isBlank()) continue
+                    val keyLower = rawName.lowercase(Locale.ROOT)
+                    if (!extraMap.containsKey(keyLower)) {
+                        val opts = if (keyLower == "genre") topLevelGenres else emptyList()
+                        extraMap[keyLower] = RawExtraDef(rawName, legacyRequiredSet.contains(keyLower), opts)
                     }
                 }
             }
 
-            val legacyRequired = catObj.optJSONArray("extraRequired")
-            if (legacyRequired != null && legacyRequired.length() > 0) {
-                for (i in 0 until legacyRequired.length()) {
-                    if (legacyRequired.optString(i).trim().isNotEmpty()) {
-                        hasRequired = true
-                    }
+            for (reqLower in legacyRequiredSet) {
+                if (!extraMap.containsKey(reqLower)) {
+                    val opts = if (reqLower == "genre") topLevelGenres else emptyList()
+                    extraMap[reqLower] = RawExtraDef(reqLower, true, opts)
                 }
             }
 
-            return hasRequired to hasSearch
+            if (!extraMap.containsKey("genre") && topLevelGenres.isNotEmpty()) {
+                extraMap["genre"] = RawExtraDef("genre", false, topLevelGenres)
+            }
+
+            val supportsSearch = extraMap.containsKey("search")
+            val supportsSkip = !extraMap.containsKey("skip") || extraMap["skip"] != null
+
+            val requiredExtras = extraMap.values.filter { it.isRequired }
+            val searchIsRequired = requiredExtras.any { it.name.equals("search", ignoreCase = true) }
+            val unresolvableRequired = requiredExtras.any {
+                !it.name.equals("search", ignoreCase = true) && it.options.isEmpty()
+            }
+
+            val isBrowseable = !searchIsRequired && !unresolvableRequired
+            val firstRequiredWithOptions = requiredExtras.firstOrNull {
+                !it.name.equals("search", ignoreCase = true) && it.options.isNotEmpty()
+            }
+
+            val filterCandidate = firstRequiredWithOptions ?: extraMap.values.firstOrNull {
+                !it.name.equals("search", ignoreCase = true) &&
+                    !it.name.equals("skip", ignoreCase = true) &&
+                    it.options.isNotEmpty()
+            }
+
+            return ParsedCatalogExtraInfo(
+                isBrowseable = isBrowseable,
+                defaultExtraKey = firstRequiredWithOptions?.name.orEmpty(),
+                defaultExtraVal = firstRequiredWithOptions?.options?.firstOrNull().orEmpty(),
+                supportsSearch = supportsSearch,
+                supportsSkip = supportsSkip,
+                filterExtraKey = filterCandidate?.name.orEmpty(),
+                filterOptions = filterCandidate?.options ?: emptyList()
+            )
         }
 
-        fun parseCatalogSpecs(rawJson: String): List<CatalogSpec> = runCatching {
+        fun parseCatalogSpecs(rawJson: String): List<AddonCatalogSpec> = runCatching {
             val arr = JSONArray(rawJson)
-            val list = ArrayList<CatalogSpec>(arr.length())
+            val list = ArrayList<AddonCatalogSpec>(arr.length())
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
-                val t = o.optString("type").trim()
-                val id = o.optString("id").trim()
+                val t = o.optCleanString("type")
+                val id = o.optCleanString("id")
                 if (t.isBlank() || id.isBlank()) continue
+                val opts = ArrayList<String>()
+                o.optJSONArray("filterOptions")?.let { oArr ->
+                    for (k in 0 until oArr.length()) {
+                        val s = oArr.optString(k).trim()
+                        if (s.isNotBlank()) opts.add(s)
+                    }
+                }
                 list.add(
-                    CatalogSpec(
+                    AddonCatalogSpec(
                         rawType = t,
                         id = id,
-                        name = o.optString("name").trim(),
+                        name = o.optCleanString("name").ifBlank { id },
                         isBrowseable = o.optBoolean("browseable", true),
-                        supportsSearch = o.optBoolean("search", false)
+                        defaultExtraKey = o.optCleanString("defaultExtraKey"),
+                        defaultExtraVal = o.optCleanString("defaultExtraVal"),
+                        supportsSearch = o.optBoolean("search", false),
+                        supportsSkip = o.optBoolean("skip", true),
+                        filterExtraKey = o.optCleanString("filterExtraKey"),
+                        filterOptions = opts
                     )
                 )
             }
             list
         }.getOrDefault(emptyList())
 
+        fun parseJsonStringList(rawJson: String): List<String> = runCatching {
+            val arr = JSONArray(rawJson)
+            val out = ArrayList<String>(arr.length())
+            for (i in 0 until arr.length()) {
+                val v = arr.optString(i).trim()
+                if (v.isNotBlank()) out.add(v)
+            }
+            out
+        }.getOrDefault(emptyList())
+
         fun countBrowseableCatalogs(addon: VodAddonEntity): Int {
             return parseCatalogSpecs(addon.catalogSpecsJson).count { it.isBrowseable }
         }
 
-        fun specMatchesMediaType(spec: CatalogSpec, mediaType: MediaType): Boolean {
+        fun resolveDefaultMediaTypeForSpec(spec: AddonCatalogSpec): MediaType {
+            val t = spec.rawType.lowercase(Locale.ROOT)
+            val hint = "${spec.id} ${spec.name}".lowercase(Locale.ROOT)
+            return when (t) {
+                "series", "tv" -> MediaType.SERIES
+                "anime" -> {
+                    val looksMovie = hint.contains("movie") || hint.contains("pelicula") ||
+                        hint.contains("película") || hint.contains("film")
+                    if (looksMovie) MediaType.MOVIE else MediaType.SERIES
+                }
+                else -> {
+                    val looksSeries = hint.contains("series") || hint.contains("season") || hint.contains("temporada")
+                    if (looksSeries) MediaType.SERIES else MediaType.MOVIE
+                }
+            }
+        }
+
+        /**
+         * Universal routing:
+         * - `series` / `tv` -> SERIES
+         * - `anime` -> Movies if film-hinted, Series if series-hinted, or BOTH if generic anime
+         * - `movie` and all custom types (`Marvel`, `classic`, `channel`, `other`, etc.) -> MOVIE (or SERIES if series-hinted)
+         */
+        fun specMatchesMediaType(spec: AddonCatalogSpec, mediaType: MediaType): Boolean {
             val t = spec.rawType.lowercase(Locale.ROOT)
             val hint = "${spec.id} ${spec.name}".lowercase(Locale.ROOT)
             return when (t) {
                 "movie" -> mediaType == MediaType.MOVIE
-                "series" -> mediaType == MediaType.SERIES
-                "anime", "tv", "channel" -> {
-                    val looksMovie = hint.contains("movie") || hint.contains("pelicula") || hint.contains("película") || hint.contains("film")
-                    if (looksMovie) mediaType == MediaType.MOVIE else mediaType == MediaType.SERIES
+                "series", "tv" -> mediaType == MediaType.SERIES
+                "anime" -> {
+                    val looksMovie = hint.contains("movie") || hint.contains("pelicula") ||
+                        hint.contains("película") || hint.contains("film")
+                    val looksSeries = hint.contains("series") || hint.contains("tv") || hint.contains("episod")
+                    when {
+                        looksMovie && !looksSeries -> mediaType == MediaType.MOVIE
+                        looksSeries && !looksMovie -> mediaType == MediaType.SERIES
+                        else -> mediaType == MediaType.SERIES || mediaType == MediaType.MOVIE
+                    }
                 }
+                else -> {
+                    val looksSeries = hint.contains("series") || hint.contains("temporada")
+                    if (looksSeries) mediaType == MediaType.SERIES else mediaType == MediaType.MOVIE
+                }
+            }
+        }
+
+        // --- Universal Resource & idPrefixes Compatibility Matcher ---
+
+        fun buildOrderedCompatibleAddons(
+            enabledAddons: List<VodAddonEntity>,
+            resourceName: String,
+            candidateTypes: List<String>,
+            targetId: String,
+            sourceAddonId: Long = 0L
+        ): List<VodAddonEntity> {
+            val active = enabledAddons
+                .filter { it.isEnabled }
+                .sortedWith(
+                    compareByDescending<VodAddonEntity> { it.id == sourceAddonId && sourceAddonId > 0L }
+                        .thenBy { it.sortOrder }
+                        .thenBy { it.installedAt }
+                )
+
+            return active.filter { addon ->
+                addonSupportsResourceForTarget(
+                    addon = addon,
+                    resourceName = resourceName,
+                    candidateTypes = candidateTypes,
+                    targetId = targetId,
+                    isSourceAddon = sourceAddonId > 0L && addon.id == sourceAddonId
+                )
+            }
+        }
+
+        fun addonSupportsResourceForTarget(
+            addon: VodAddonEntity,
+            resourceName: String,
+            candidateTypes: List<String>,
+            targetId: String,
+            isSourceAddon: Boolean = false
+        ): Boolean {
+            val resLower = resourceName.lowercase(Locale.ROOT)
+            val hasCap = when (resLower) {
+                "stream" -> addon.supportsStream
+                "subtitles" -> addon.supportsSubtitles
+                "meta" -> addon.supportsMeta || isSourceAddon
+                "catalog" -> addon.supportsCatalog
                 else -> false
             }
+            if (!hasCap) return false
+            if (isSourceAddon) return true
+
+            val resourceObj = runCatching {
+                val arr = JSONArray(addon.resourcesDetailJson)
+                var matched: JSONObject? = null
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    if (o.optCleanString("name").equals(resLower, ignoreCase = true)) {
+                        matched = o
+                        break
+                    }
+                }
+                matched
+            }.getOrNull()
+
+            val specificPrefixes = resourceObj?.optJSONArray("idPrefixes")?.let { pArr ->
+                (0 until pArr.length()).mapNotNull { pArr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
+            }.orEmpty()
+            val effectivePrefixes = specificPrefixes.ifEmpty { parseJsonStringList(addon.idPrefixesJson) }
+
+            if (effectivePrefixes.isNotEmpty() && targetId.isNotBlank()) {
+                val prefixMatch = effectivePrefixes.any { prefix ->
+                    targetId.startsWith(prefix, ignoreCase = true)
+                }
+                if (!prefixMatch) return false
+            }
+
+            val specificTypes = resourceObj?.optJSONArray("types")?.let { tArr ->
+                (0 until tArr.length()).mapNotNull { tArr.optString(it).trim().takeIf { s -> s.isNotBlank() } }
+            }.orEmpty()
+            val effectiveTypes = specificTypes.ifEmpty { parseJsonStringList(addon.typesJson) }
+
+            if (effectiveTypes.isNotEmpty() && candidateTypes.isNotEmpty()) {
+                val typeMatch = candidateTypes.any { cand ->
+                    effectiveTypes.any { decl -> decl.equals(cand, ignoreCase = true) }
+                }
+                if (!typeMatch) return false
+            }
+
+            return true
+        }
+
+        fun parseStremioMetasJson(
+            raw: String,
+            defaultMediaType: MediaType,
+            rawCatalogType: String = "",
+            sourceAddonId: Long = 0L,
+            sourceAddonName: String = ""
+        ): List<VodCatalogCardItem> = runCatching {
+            val root = JSONObject(raw)
+            val arr = root.optJSONArray("metas") ?: return emptyList()
+            val out = ArrayList<VodCatalogCardItem>(arr.length())
+            for (i in 0 until arr.length()) {
+                val m = arr.optJSONObject(i) ?: continue
+                val rawId = m.optCleanString("id")
+                val imdbField = m.optCleanString("imdb_id")
+                val primaryId = rawId.ifBlank { imdbField }
+                val name = m.optCleanString("name").ifBlank { m.optCleanString("title") }
+                if (primaryId.isBlank() || name.isBlank()) continue
+
+                val itemRawType = m.optCleanString("type").ifBlank { rawCatalogType }
+                val itemMediaType = when (itemRawType.lowercase(Locale.ROOT)) {
+                    "series", "tv" -> MediaType.SERIES
+                    "movie" -> MediaType.MOVIE
+                    else -> defaultMediaType
+                }
+
+                val poster = m.optCleanString("poster")
+                    .ifBlank { m.optCleanString("background") }
+                    .ifBlank { m.optCleanString("thumbnail") }
+                val backdrop = m.optCleanString("background").ifBlank { poster }
+                val imdbClean = when {
+                    imdbField.startsWith("tt") -> imdbField
+                    rawId.startsWith("tt") -> rawId
+                    else -> ""
+                }
+
+                out.add(
+                    VodCatalogCardItem(
+                        id = primaryId,
+                        imdbId = imdbClean,
+                        rawCatalogType = itemRawType,
+                        mediaType = itemMediaType,
+                        title = name,
+                        posterUrl = poster,
+                        backdropUrl = backdrop,
+                        year = extractYearString(m),
+                        rating = extractRatingString(m),
+                        genre = parseGenresString(m),
+                        synopsis = m.optCleanString("description").ifBlank { m.optCleanString("overview") },
+                        sourceAddonId = sourceAddonId,
+                        sourceAddonName = sourceAddonName
+                    )
+                )
+            }
+            out
+        }.getOrDefault(emptyList())
+
+        private fun parseMetaVideos(
+            metaObj: JSONObject,
+            baseId: String,
+            fallbackMediaType: MediaType
+        ): List<VodEpisodeInfo> {
+            val vids = metaObj.optJSONArray("videos") ?: return emptyList()
+            val out = ArrayList<VodEpisodeInfo>()
+            for (i in 0 until vids.length()) {
+                val v = vids.optJSONObject(i) ?: continue
+                val hasExplicitEp = v.has("episode") || v.has("number") || v.has("season")
+                if (fallbackMediaType != MediaType.SERIES && !hasExplicitEp) continue
+
+                val parsedSeason = v.optInt("season", 1).let { if (it <= 0) 1 else it }
+                val parsedEp = v.optInt("episode", v.optInt("number", i + 1)).let { if (it <= 0) i + 1 else it }
+                val epId = v.optCleanString("id").ifBlank { "$baseId:$parsedSeason:$parsedEp" }
+                val epTitle = v.optCleanString("name")
+                    .ifBlank { v.optCleanString("title") }
+                    .ifBlank { "Episodio $parsedEp" }
+                val epSyn = v.optCleanString("overview").ifBlank { v.optCleanString("description") }
+                val thumb = v.optCleanString("thumbnail")
+                val rel = v.optCleanString("released").take(10)
+
+                out.add(
+                    VodEpisodeInfo(
+                        episodeId = epId,
+                        season = parsedSeason,
+                        episode = parsedEp,
+                        title = epTitle,
+                        synopsis = epSyn,
+                        thumbnailUrl = thumb,
+                        released = rel
+                    )
+                )
+            }
+            return out
+        }
+
+        private fun extractYearString(obj: JSONObject): String {
+            val relInfo = obj.optCleanString("releaseInfo")
+            if (relInfo.isNotBlank()) return relInfo.take(9).trim()
+            val yrStr = obj.optCleanString("year")
+            if (yrStr.isNotBlank()) return yrStr.take(9).trim()
+            val yrInt = obj.optInt("year", 0)
+            return if (yrInt > 1880) yrInt.toString() else ""
+        }
+
+        private fun extractRatingString(obj: JSONObject): String {
+            val str = obj.optCleanString("imdbRating")
+            if (str.isNotBlank()) return str
+            val dbl = obj.optDouble("imdbRating", -1.0)
+            return if (dbl > 0.0) String.format(Locale.US, "%.1f", dbl) else ""
         }
 
         fun deduplicateCatalogCards(items: List<VodCatalogCardItem>): List<VodCatalogCardItem> {
             val seenImdb = HashSet<String>()
+            val seenId = HashSet<String>()
             val seenFallback = HashSet<String>()
             val out = ArrayList<VodCatalogCardItem>(items.size)
             for (item in items) {
                 val imdb = item.imdbId.trim()
                 if (imdb.startsWith("tt")) {
                     if (!seenImdb.add(imdb)) continue
+                } else if (item.id.isNotBlank()) {
+                    if (!seenId.add(item.id)) continue
+                    val fallbackKey = "${item.mediaType.name}|${item.title.trim().lowercase(Locale.ROOT)}|${item.year.take(4)}"
+                    seenFallback.add(fallbackKey)
                 } else {
                     val fallbackKey = "${item.mediaType.name}|${item.title.trim().lowercase(Locale.ROOT)}|${item.year.take(4)}"
                     if (!seenFallback.add(fallbackKey)) continue
@@ -1148,7 +1791,7 @@ class VodCatalogAddonEngine(
             return out
         }
 
-        // --- Smart Stream Parsing & Sorting ---
+        // --- Smart Stream Parsing & Sorting (HTTP, Magnet/InfoHash, YouTube ytId, externalUrl) ---
 
         fun parseAddonStreamsResponse(addonName: String, rawJson: String): List<VodAddonStream> {
             return runCatching {
@@ -1156,27 +1799,28 @@ class VodCatalogAddonEngine(
                 val out = ArrayList<VodAddonStream>(arr.length())
                 for (i in 0 until arr.length()) {
                     val s = arr.optJSONObject(i) ?: continue
-                    val rawName = s.optString("name")
-                    val rawTitle = s.optString("title").ifBlank { s.optString("description") }
-                    val rawDesc = s.optString("description")
+                    val rawName = s.optCleanString("name")
+                    val rawTitle = s.optCleanString("title").ifBlank { s.optCleanString("description") }
+                    val rawDesc = s.optCleanString("description")
                     val combinedText = "$rawName $rawTitle $rawDesc".replace("\n", " • ").trim()
 
-                    val directUrl = s.optString("url").trim()
-                    val infoHash = s.optString("infoHash").trim()
-                    val externalUrl = s.optString("externalUrl").trim()
+                    val directUrl = s.optCleanString("url")
+                    val infoHash = s.optCleanString("infoHash")
+                    val ytId = s.optCleanString("ytId")
+                    val externalUrl = s.optCleanString("externalUrl")
                     val fileIdx = if (s.has("fileIdx") && !s.isNull("fileIdx")) {
                         s.optInt("fileIdx", -1).takeIf { it >= 0 }
                     } else null
 
                     val hints = s.optJSONObject("behaviorHints")
-                    val videoHash = hints?.optString("videoHash").orEmpty()
+                    val videoHash = hints?.optCleanString("videoHash").orEmpty()
                     val hintSizeBytes = hints?.optLong("videoSize", 0L)?.takeIf { it > 0L }
                     val headers = HashMap<String, String>()
                     hints?.optJSONObject("proxyHeaders")?.optJSONObject("request")?.let { reqHeaders ->
                         val keys = reqHeaders.keys()
                         while (keys.hasNext()) {
                             val k = keys.next()
-                            val v = reqHeaders.optString(k)
+                            val v = reqHeaders.optCleanString(k)
                             if (k.isNotBlank() && v.isNotBlank()) {
                                 headers[k] = v
                             }
@@ -1187,7 +1831,7 @@ class VodCatalogAddonEngine(
                     s.optJSONArray("sources")?.let { srcArr ->
                         for (j in 0 until srcArr.length()) {
                             val entry = srcArr.optString(j).trim()
-                            if (entry.isNotBlank()) trackerSources.add(entry)
+                            if (entry.isNotBlank() && !entry.equals("null", true)) trackerSources.add(entry)
                         }
                     }
 
@@ -1267,6 +1911,22 @@ class VodCatalogAddonEngine(
                             )
                         }
 
+                        ytId.isNotBlank() -> {
+                            out.add(
+                                VodAddonStream(
+                                    addonName = addonName,
+                                    title = cleanDisplayTitle,
+                                    qualityBadge = "YouTube",
+                                    languageBadge = lang,
+                                    externalOrMagnetUri = "https://www.youtube.com/watch?v=$ytId",
+                                    isTorrent = false,
+                                    isYouTube = true,
+                                    ytId = ytId,
+                                    requiresExternalApp = false
+                                )
+                            )
+                        }
+
                         externalUrl.isNotBlank() -> {
                             out.add(
                                 VodAddonStream(
@@ -1298,7 +1958,7 @@ class VodCatalogAddonEngine(
                 val eligibleRecommended = !s.requiresExternalApp &&
                     (s.sizeGb == null || s.sizeGb <= 10.5) &&
                     (!s.isTorrent || (s.seeders == null || s.seeders >= 5)) &&
-                    (s.qualityBadge == "1080p" || s.qualityBadge == "4K" || s.qualityBadge == "720p")
+                    (s.qualityBadge == "1080p" || s.qualityBadge == "4K" || s.qualityBadge == "720p" || s.isYouTube)
 
                 if (eligibleRecommended && recommendedAssigned < 2) {
                     recommendedAssigned++
@@ -1311,7 +1971,6 @@ class VodCatalogAddonEngine(
 
         fun computeSmartTvScore(s: VodAddonStream): Int {
             var score = 0
-            // 1. Language priority (Español / Latino first)
             score += when (s.languageBadge) {
                 "Latino" -> 520
                 "Español", "Castellano" -> 460
@@ -1320,14 +1979,13 @@ class VodCatalogAddonEngine(
                 else -> 100
             }
 
-            // 2. Delivery & Google TV performance suitability
             if (s.requiresExternalApp) {
                 score -= 500
+            } else if (s.isYouTube) {
+                score += 240
             } else if (!s.isTorrent) {
-                // Direct HTTP/HTTPS/HLS stream
                 score += 330
             } else {
-                // Sequential P2P Torrent: reward healthy seeds and 1-6 GB sweet spot, penalize >15 GB remuxes
                 val seeds = s.seeders
                 score += when {
                     seeds == null -> 75
@@ -1345,16 +2003,16 @@ class VodCatalogAddonEngine(
                     gb in 0.5..6.5 -> 150
                     gb in 6.51..11.5 -> 55
                     gb in 11.51..15.0 -> -35
-                    gb > 15.0 -> -290 // Push giant >15 GB files below nimble TV-friendly files
+                    gb > 15.0 -> -290
                     else -> 20
                 }
             }
 
-            // 3. Video resolution
             score += when (s.qualityBadge) {
                 "1080p" -> 115
                 "4K" -> if (gb != null && gb > 15.0) 30 else 110
                 "720p" -> 80
+                "YouTube" -> 60
                 "HD" -> 50
                 else -> 15
             }
@@ -1436,7 +2094,7 @@ class VodCatalogAddonEngine(
             if (gArr != null) {
                 for (i in 0 until gArr.length()) {
                     val g = gArr.optString(i).trim()
-                    if (g.isNotBlank()) list.add(g)
+                    if (g.isNotBlank() && !g.equals("null", true)) list.add(g)
                 }
             }
             return list.take(3).joinToString(" • ")
@@ -1445,13 +2103,13 @@ class VodCatalogAddonEngine(
         private fun extractCinemetaYoutubeId(meta: JSONObject): String {
             meta.optJSONArray("trailers")?.let { arr ->
                 for (i in 0 until arr.length()) {
-                    val yt = arr.optJSONObject(i)?.optString("source").orEmpty().trim()
+                    val yt = arr.optJSONObject(i)?.optCleanString("source").orEmpty()
                     if (yt.isNotBlank()) return yt
                 }
             }
             meta.optJSONArray("trailerStreams")?.let { arr ->
                 for (i in 0 until arr.length()) {
-                    val yt = arr.optJSONObject(i)?.optString("ytId").orEmpty().trim()
+                    val yt = arr.optJSONObject(i)?.optCleanString("ytId").orEmpty()
                     if (yt.isNotBlank()) return yt
                 }
             }
@@ -1463,10 +2121,10 @@ class VodCatalogAddonEngine(
             var fallbackKey = ""
             for (i in 0 until results.length()) {
                 val v = results.optJSONObject(i) ?: continue
-                if (!v.optString("site").equals("YouTube", ignoreCase = true)) continue
-                val key = v.optString("key").trim()
+                if (!v.optCleanString("site").equals("YouTube", ignoreCase = true)) continue
+                val key = v.optCleanString("key")
                 if (key.isBlank()) continue
-                if (v.optString("type").equals("Trailer", ignoreCase = true)) {
+                if (v.optCleanString("type").equals("Trailer", ignoreCase = true)) {
                     return key
                 }
                 if (fallbackKey.isBlank()) fallbackKey = key
@@ -1489,7 +2147,7 @@ class VodCatalogAddonEngine(
                 val keys = obj.keys()
                 while (keys.hasNext()) {
                     val k = keys.next()
-                    val v = obj.optString(k)
+                    val v = obj.optCleanString(k)
                     if (k.isNotBlank() && v.isNotBlank()) map[k] = v
                 }
                 map

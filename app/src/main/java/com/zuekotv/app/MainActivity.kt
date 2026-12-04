@@ -1,14 +1,20 @@
 package com.zuekotv.app
 
+import android.Manifest
 import android.app.PictureInPictureParams
+import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
+import android.speech.RecognizerIntent
 import android.util.Rational
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -56,6 +62,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.zuekotv.app.data.model.DeviceUiMode
 import com.zuekotv.app.data.model.MediaType
@@ -65,9 +72,13 @@ import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.ZuekoIcons
 import com.zuekotv.app.ui.components.optionalKeyPanelBlur
 import com.zuekotv.app.ui.player.ProPlayerScreen
+import com.zuekotv.app.ui.screens.AddonConfigureDialog
+import com.zuekotv.app.ui.screens.AddonHubScreenModal
+import com.zuekotv.app.ui.screens.AiExplanationDialog
 import com.zuekotv.app.ui.screens.GitHubUpdateDialog
 import com.zuekotv.app.ui.screens.HomeScreen
 import com.zuekotv.app.ui.screens.LiveTvScreen
+import com.zuekotv.app.ui.screens.LowStorageTorrentWarningDialog
 import com.zuekotv.app.ui.screens.MediaDetailDialog
 import com.zuekotv.app.ui.screens.MoviesScreen
 import com.zuekotv.app.ui.screens.ParentalPinDialog
@@ -76,6 +87,8 @@ import com.zuekotv.app.ui.screens.SeriesScreen
 import com.zuekotv.app.ui.screens.SettingsScreen
 import com.zuekotv.app.ui.screens.SourcesScreen
 import com.zuekotv.app.ui.screens.VodDetailScreenModal
+import com.zuekotv.app.ui.screens.VoiceDictationOverlayDialog
+import com.zuekotv.app.ui.screens.WhatIsItAboutAiDialog
 import com.zuekotv.app.ui.screens.WhatToWatchAiDialog
 import com.zuekotv.app.ui.splash.CometSplashScreen
 import com.zuekotv.app.ui.splash.DeviceModeSetupScreen
@@ -87,6 +100,7 @@ import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoTheme
 import com.zuekotv.app.ui.viewmodel.AppDestination
 import com.zuekotv.app.ui.viewmodel.MainViewModel
+import com.zuekotv.app.ui.viewmodel.VoiceTargetScreen
 import com.zuekotv.app.util.DynamicAccentExtractor
 import kotlinx.coroutines.delay
 
@@ -165,6 +179,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun ZuekoRootApp(viewModel: MainViewModel) {
+    val context = LocalContext.current
     val showSplash by viewModel.showSplash.collectAsStateWithLifecycle()
     val destination by viewModel.currentDestination.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
@@ -176,11 +191,43 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val vodWatchlist by viewModel.vodWatchlist.collectAsStateWithLifecycle()
     val watchProgressMap by viewModel.watchProgressMap.collectAsStateWithLifecycle()
 
+    val activeHubAddon by viewModel.activeHubAddon.collectAsStateWithLifecycle()
+    val hubCatalogSpecs by viewModel.hubCatalogSpecs.collectAsStateWithLifecycle()
+    val selectedHubSpec by viewModel.selectedHubSpec.collectAsStateWithLifecycle()
+    val selectedHubFilterOption by viewModel.selectedHubFilterOption.collectAsStateWithLifecycle()
+    val hubItems by viewModel.hubItems.collectAsStateWithLifecycle()
+    val isLoadingHub by viewModel.isLoadingHub.collectAsStateWithLifecycle()
+    val isLoadingMoreHub by viewModel.isLoadingMoreHub.collectAsStateWithLifecycle()
+    val canLoadMoreHub by viewModel.canLoadMoreHub.collectAsStateWithLifecycle()
+
+    val configuringAddon by viewModel.configuringAddon.collectAsStateWithLifecycle()
+    val configureAddonUrl by viewModel.configureAddonUrl.collectAsStateWithLifecycle()
+    val configureBridgeUrl by viewModel.configureBridgeUrl.collectAsStateWithLifecycle()
+    val configureQrBitmap by viewModel.configureQrBitmap.collectAsStateWithLifecycle()
+
     val activeVodDetail by viewModel.activeVodDetail.collectAsStateWithLifecycle()
     val isLoadingVodMeta by viewModel.isLoadingVodMeta.collectAsStateWithLifecycle()
     val selectedVodEpisode by viewModel.selectedVodEpisode.collectAsStateWithLifecycle()
     val activeVodStreams by viewModel.activeVodStreams.collectAsStateWithLifecycle()
     val isLoadingVodStreams by viewModel.isLoadingVodStreams.collectAsStateWithLifecycle()
+    val isAskingStreamAssistant by viewModel.isAskingStreamAssistant.collectAsStateWithLifecycle()
+    val aiStreamExplanation by viewModel.aiStreamExplanation.collectAsStateWithLifecycle()
+
+    val showWhatIsItAboutDialog by viewModel.showWhatIsItAboutDialog.collectAsStateWithLifecycle()
+    val whatIsItAboutInfo by viewModel.whatIsItAboutInfo.collectAsStateWithLifecycle()
+    val isLoadingWhatIsItAbout by viewModel.isLoadingWhatIsItAbout.collectAsStateWithLifecycle()
+    val whatIsItAboutError by viewModel.whatIsItAboutError.collectAsStateWithLifecycle()
+
+    val lowStorageTorrentPrompt by viewModel.lowStorageTorrentPrompt.collectAsStateWithLifecycle()
+
+    val isRecordingVoice by viewModel.isRecordingVoice.collectAsStateWithLifecycle()
+    val isTranscribingVoice by viewModel.isTranscribingVoice.collectAsStateWithLifecycle()
+    val voiceAmplitude by viewModel.voiceAmplitude.collectAsStateWithLifecycle()
+    val voiceElapsedSec by viewModel.voiceElapsedSec.collectAsStateWithLifecycle()
+
+    val aiErrorTitle by viewModel.aiErrorExplanationTitle.collectAsStateWithLifecycle()
+    val aiErrorExplanation by viewModel.aiErrorExplanationText.collectAsStateWithLifecycle()
+    val isLoadingAiErrorExplanation by viewModel.isLoadingAiErrorExplanation.collectAsStateWithLifecycle()
 
     val detailItem by viewModel.selectedDetailItem.collectAsStateWithLifecycle()
 
@@ -191,8 +238,8 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
 
     val showAiDialog by viewModel.showAiDialog.collectAsStateWithLifecycle()
     val rouletteFilter by viewModel.rouletteFilter.collectAsStateWithLifecycle()
+    val selectedMoodChip by viewModel.selectedMoodChip.collectAsStateWithLifecycle()
     val currentRoulettePick by viewModel.currentRoulettePick.collectAsStateWithLifecycle()
-    val aiRecs by viewModel.aiRecommendations.collectAsStateWithLifecycle()
     val isLoadingAi by viewModel.isLoadingAi.collectAsStateWithLifecycle()
     val aiError by viewModel.aiError.collectAsStateWithLifecycle()
 
@@ -206,6 +253,67 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             toastMessage = msg
             delay(3_200L)
             if (toastMessage == msg) toastMessage = null
+        }
+    }
+
+    // Voice Search Orchestration: Groq Whisper (16kHz mono AAC) with automatic Android RecognizerIntent fallback
+    var pendingVoiceTarget by remember { mutableStateOf(VoiceTargetScreen.HOME) }
+
+    val speechRecognizerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        val spoken = result.data
+            ?.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS)
+            ?.firstOrNull()
+            ?.trim()
+            .orEmpty()
+        if (spoken.isNotBlank()) {
+            viewModel.applyDictatedQuery(spoken, pendingVoiceTarget)
+        }
+    }
+
+    val launchSystemSpeechFallback: (VoiceTargetScreen) -> Unit = { target ->
+        pendingVoiceTarget = target
+        val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+            putExtra(RecognizerIntent.EXTRA_LANGUAGE, "es-ES")
+            putExtra(RecognizerIntent.EXTRA_PROMPT, "Habla para buscar en ZUEKO TV")
+        }
+        runCatching {
+            speechRecognizerLauncher.launch(intent)
+        }.onFailure {
+            viewModel.emitToast("Dictado del sistema no disponible; activa Groq Whisper en Ajustes")
+        }
+    }
+
+    val micPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        if (granted) {
+            if (!viewModel.startWhisperVoiceRecording(pendingVoiceTarget)) {
+                launchSystemSpeechFallback(pendingVoiceTarget)
+            }
+        } else {
+            viewModel.emitToast("Permiso de micrófono denegado")
+        }
+    }
+
+    val triggerVoiceSearch: (VoiceTargetScreen) -> Unit = { target ->
+        pendingVoiceTarget = target
+        if (settings.isWhisperReady) {
+            val hasPerm = ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.RECORD_AUDIO
+            ) == PackageManager.PERMISSION_GRANTED
+            if (hasPerm) {
+                if (!viewModel.startWhisperVoiceRecording(target)) {
+                    launchSystemSpeechFallback(target)
+                }
+            } else {
+                micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+            }
+        } else {
+            launchSystemSpeechFallback(target)
         }
     }
 
@@ -235,26 +343,64 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     // 3. Fullscreen Pro Player when active (unmounts background & grids completely for 100% GPU/RAM focus)
     val currentPlay = activePlayback
     if (currentPlay != null) {
-        ProPlayerScreen(
-            request = currentPlay,
-            torrentState = torrentSessionState,
-            bufferProfile = settings.bufferProfile,
-            voiceBoostEnabled = settings.voiceBoostEnabled,
-            onToggleVoiceBoost = { viewModel.setVoiceBoostEnabled(it) },
-            subtitleSize = settings.subtitleSize,
-            subtitleColor = settings.subtitleColor,
-            subtitleBg = settings.subtitleBg,
-            onUpdateSubtitleStyle = { sz, col, bg -> viewModel.updateSubtitleStyle(sz, col, bg) },
-            isInPipMode = isInPipMode,
-            onClose = { viewModel.closePlayer() },
-            onSwitchRequest = { viewModel.switchPlaybackRequest(it) },
-            onPlayNextVodEpisode = { meta, ep -> viewModel.playNextVodEpisodeFromPlayer(meta, ep) },
-            onRecallLastChannel = { viewModel.recallPreviousLiveChannel() },
-            onMarkDeadChannel = { key -> viewModel.markChannelDeadSignal(key, true) },
-            onSaveProgress = { req, pos, dur, done ->
-                viewModel.recordPlaybackProgress(req, pos, dur, done)
+        Box(modifier = Modifier.fillMaxSize()) {
+            ProPlayerScreen(
+                request = currentPlay,
+                torrentState = torrentSessionState,
+                bufferProfile = settings.bufferProfile,
+                preferredAudioLang = settings.preferredAudioLang,
+                preferredSubtitleLang = settings.preferredSubtitleLang,
+                isGroqReady = settings.isGroqReady,
+                voiceBoostEnabled = settings.voiceBoostEnabled,
+                onToggleVoiceBoost = { viewModel.setVoiceBoostEnabled(it) },
+                subtitleSize = settings.subtitleSize,
+                subtitleColor = settings.subtitleColor,
+                subtitleBg = settings.subtitleBg,
+                onUpdateSubtitleStyle = { sz, col, bg -> viewModel.updateSubtitleStyle(sz, col, bg) },
+                isInPipMode = isInPipMode,
+                onClose = { viewModel.closePlayer() },
+                onSwitchRequest = { viewModel.switchPlaybackRequest(it) },
+                onTryNextStreamFromQueue = { viewModel.tryNextStreamInActivePlayer() },
+                onTranslateSubtitleToSpanish = { trk, prog ->
+                    viewModel.translateSubtitleTrackToSpanish(trk, prog)
+                },
+                onExplainErrorWithAi = { title, err -> viewModel.explainErrorWithAi(title, err) },
+                onPlayNextVodEpisode = { meta, ep -> viewModel.playNextVodEpisodeFromPlayer(meta, ep) },
+                onRecallLastChannel = { viewModel.recallPreviousLiveChannel() },
+                onMarkDeadChannel = { key -> viewModel.markChannelDeadSignal(key, true) },
+                onSaveProgress = { req, pos, dur, done ->
+                    viewModel.recordPlaybackProgress(req, pos, dur, done)
+                }
+            )
+
+            aiErrorTitle?.let { errTitle ->
+                AiExplanationDialog(
+                    title = errTitle,
+                    explanation = aiErrorExplanation,
+                    isLoading = isLoadingAiErrorExplanation,
+                    onDismiss = { viewModel.dismissAiErrorExplanation() }
+                )
             }
-        )
+
+            AnimatedVisibility(
+                visible = toastMessage != null,
+                enter = fadeIn(),
+                exit = fadeOut(),
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(bottom = 26.dp)
+            ) {
+                GlassPanel(shape = RoundedCornerShape(50), extraOpacityBoost = 0.54f) {
+                    Text(
+                        text = toastMessage.orEmpty(),
+                        color = dynamicAccent,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+                    )
+                }
+            }
+        }
         return
     }
 
@@ -266,7 +412,9 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     }
 
     val showVodDetailModal = isLoadingVodMeta || activeVodDetail != null
-    val hasActiveModal = detailItem != null || qrUrl.isNotBlank() || showPinDialog || showAiDialog || availableUpdate != null
+    val hasActiveModal = detailItem != null || qrUrl.isNotBlank() || showPinDialog || showAiDialog ||
+        availableUpdate != null || configuringAddon != null || isRecordingVoice || isTranscribingVoice ||
+        aiErrorTitle != null || lowStorageTorrentPrompt != null
 
     Box(modifier = Modifier.fillMaxSize()) {
         // 4. Cached 60 FPS Cosmic / Bundled / Custom Background + adaptive Navigation Layout
@@ -287,7 +435,8 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         DestinationHost(
                             destination = destination,
-                            viewModel = viewModel
+                            viewModel = viewModel,
+                            onStartVoiceDictation = triggerVoiceSearch
                         )
                     }
                 }
@@ -301,7 +450,8 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         DestinationHost(
                             destination = destination,
-                            viewModel = viewModel
+                            viewModel = viewModel,
+                            onStartVoiceDictation = triggerVoiceSearch
                         )
                     }
                     LiquidBottomNavigation(
@@ -313,7 +463,27 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             }
         }
 
-        // 5. Fullscreen VOD Detail Modal (Liquid Glass + D-Pad + Seasons/Episodes + Parallel Add-on Streams)
+        // 5. Dedicated Stremio-Style Add-on Hub Modal (Category/Genre filters + Infinite skip pagination)
+        activeHubAddon?.let { hubAddon ->
+            AddonHubScreenModal(
+                addon = hubAddon,
+                catalogSpecs = hubCatalogSpecs,
+                selectedSpec = selectedHubSpec,
+                selectedFilterOption = selectedHubFilterOption,
+                items = hubItems,
+                isLoading = isLoadingHub,
+                isLoadingMore = isLoadingMoreHub,
+                canLoadMore = canLoadMoreHub,
+                onSelectSpec = { viewModel.selectHubSpec(it) },
+                onSelectFilterOption = { viewModel.selectHubFilterOption(it) },
+                onLoadMore = { viewModel.loadMoreHubItems() },
+                onOpenItem = { viewModel.openVodCatalogItem(it) },
+                onConfigureAddon = { viewModel.openAddonConfigure(it) },
+                onDismiss = { viewModel.closeAddonHub() }
+            )
+        }
+
+        // 6. Fullscreen VOD Detail Modal (Liquid Glass + D-Pad + Seasons/Episodes + Parallel Add-on Streams + AI)
         if (showVodDetailModal) {
             val enabledStreamAddonCount = remember(vodAddons) {
                 vodAddons.count { it.isEnabled && it.supportsStream }
@@ -330,12 +500,18 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                 isLoadingStreams = isLoadingVodStreams,
                 installedAddonCount = enabledStreamAddonCount,
                 isInWatchlist = inWatchlist,
+                isGroqReady = settings.isGroqReady,
+                isStreamAssistantReady = settings.isStreamAssistantReady,
+                isAskingStreamAssistant = isAskingStreamAssistant,
+                aiStreamExplanation = aiStreamExplanation,
                 dynamicAccentEnabled = settings.dynamicAccentEnabled,
                 watchProgressMap = watchProgressMap,
                 onSelectEpisode = { viewModel.selectVodEpisode(it) },
                 onPlayStream = { stream, fromStart -> viewModel.playVodStream(stream, forceFromStart = fromStart) },
                 onResumeQuick = { fromStart -> viewModel.resumeCurrentVodDetail(forceFromStart = fromStart) },
                 onToggleWatchlist = { viewModel.toggleActiveVodWatchlist() },
+                onOpenWhatIsItAboutAi = { viewModel.openWhatIsItAboutForActive() },
+                onAskAiBestStream = { viewModel.askAiBestStreamForCurrent() },
                 onToggleEpisodeWatched = { ep, watched -> viewModel.toggleVodEpisodeWatched(ep, watched) },
                 onRefreshStreams = { viewModel.refreshActiveVodStreams() },
                 onGoToAddonSettings = { viewModel.navigateToVodAddonSettings() },
@@ -344,7 +520,39 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
-        // 6. M3U Detail & Utility Dialogs
+        // 7. Add-on `/configure` Dialog (Embedded intercepting WebView on Mobile / QR Bridge on Google TV)
+        configuringAddon?.let { cfgAddon ->
+            AddonConfigureDialog(
+                addon = cfgAddon,
+                configureUrl = configureAddonUrl,
+                tvBridgeUrl = configureBridgeUrl,
+                tvQrBitmap = configureQrBitmap,
+                onInterceptedManifest = { id, newUrl -> viewModel.applyConfiguredAddonManifest(id, newUrl) },
+                onDismiss = { viewModel.closeAddonConfigure() }
+            )
+        }
+
+        // 8. "¿De qué trata? (IA)" Dialog + Low Storage Torrent Guard Dialog
+        if (showWhatIsItAboutDialog) {
+            WhatIsItAboutAiDialog(
+                info = whatIsItAboutInfo,
+                isLoading = isLoadingWhatIsItAbout,
+                errorText = whatIsItAboutError,
+                onSelectSimilarTitle = { viewModel.openSimilarSuggestionFromAi(it) },
+                onDismiss = { viewModel.closeWhatIsItAboutDialog() }
+            )
+        }
+
+        lowStorageTorrentPrompt?.let { prompt ->
+            LowStorageTorrentWarningDialog(
+                prompt = prompt,
+                onSwitchToDirectHttp = { viewModel.switchLowStorageToDirectAlternative() },
+                onProceedAnyway = { viewModel.confirmLowStorageProceedTorrent() },
+                onDismiss = { viewModel.dismissLowStoragePrompt() }
+            )
+        }
+
+        // 9. M3U Detail, Voice Dictation, QR Magic, Parental PIN, Mood Roulette, AI Explainer & Auto-Updater
         detailItem?.let { item ->
             val savedPos = watchProgressMap[item.streamKey]
                 ?.takeIf { !it.isCompleted }
@@ -352,13 +560,32 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
 
             MediaDetailDialog(
                 item = item,
-                hasGroqKey = settings.groqApiKey.isNotBlank(),
+                hasGroqKey = settings.isGroqReady,
                 savedProgressMs = savedPos,
                 onPlayDirect = { viewModel.playMediaItem(item, forceFromStart = false) },
                 onPlayFromStart = { viewModel.playMediaItem(item, forceFromStart = true) },
                 onToggleFavorite = { viewModel.toggleFavorite(item) },
                 onGenerateAiSynopsis = { viewModel.generateMissingSynopsisForSelected() },
                 onDismiss = { viewModel.closeItemDetail() }
+            )
+        }
+
+        if (isRecordingVoice || isTranscribingVoice) {
+            VoiceDictationOverlayDialog(
+                isTranscribing = isTranscribingVoice,
+                amplitude = voiceAmplitude,
+                elapsedSeconds = voiceElapsedSec,
+                onStopAndSearch = { viewModel.stopWhisperAndTranscribe() },
+                onCancel = { viewModel.cancelWhisperRecording() }
+            )
+        }
+
+        aiErrorTitle?.let { errTitle ->
+            AiExplanationDialog(
+                title = errTitle,
+                explanation = aiErrorExplanation,
+                isLoading = isLoadingAiErrorExplanation,
+                onDismiss = { viewModel.dismissAiErrorExplanation() }
             )
         }
 
@@ -382,15 +609,15 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             WhatToWatchAiDialog(
                 currentRoulettePick = currentRoulettePick,
                 rouletteFilter = rouletteFilter,
+                selectedMoodChip = selectedMoodChip,
                 onSelectRouletteFilter = { viewModel.selectRouletteFilter(it) },
+                onSelectMoodChip = { viewModel.selectMoodChipAndRecommend(it) },
                 onSpinRouletteAgain = { viewModel.spinRouletteAgain() },
+                onAnotherAiSuggestion = { viewModel.requestAnotherGroqMoodSuggestion() },
                 onWatchRoulettePick = { viewModel.watchRoulettePick(it) },
-                hasGroqKey = settings.groqApiKey.isNotBlank(),
-                recommendations = aiRecs,
-                isLoading = isLoadingAi,
+                isGroqReady = settings.isGroqReady,
+                isLoadingAi = isLoadingAi,
                 errorText = aiError,
-                onSelectMood = { viewModel.requestAiRecommendations(it) },
-                onPlayRecommendation = { viewModel.playAiRecommendation(it) },
                 onDismiss = { viewModel.closeWhatToWatchDialog() }
             )
         }
@@ -404,7 +631,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
-        // 7. Floating Liquid Glass Toast Notification
+        // 10. Floating Liquid Glass Toast Notification
         AnimatedVisibility(
             visible = toastMessage != null,
             enter = fadeIn(),
@@ -429,7 +656,8 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
 @Composable
 private fun DestinationHost(
     destination: AppDestination,
-    viewModel: MainViewModel
+    viewModel: MainViewModel,
+    onStartVoiceDictation: (VoiceTargetScreen) -> Unit
 ) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val weatherInfo by viewModel.weatherInfo.collectAsStateWithLifecycle()
@@ -444,6 +672,12 @@ private fun DestinationHost(
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
     val homeVodSearchResults by viewModel.homeVodSearchResults.collectAsStateWithLifecycle()
+    val aiSemanticResults by viewModel.aiSemanticSearchResults.collectAsStateWithLifecycle()
+    val isAiSearching by viewModel.isAiSearching.collectAsStateWithLifecycle()
+
+    val enabledCatalogAddons by viewModel.enabledCatalogAddons.collectAsStateWithLifecycle()
+    val homeAddonRows by viewModel.homeAddonRows.collectAsStateWithLifecycle()
+
     val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
     val vodWatchlist by viewModel.vodWatchlist.collectAsStateWithLifecycle()
     val movieWatchlist by viewModel.movieWatchlist.collectAsStateWithLifecycle()
@@ -484,14 +718,24 @@ private fun DestinationHost(
     val focusAddonsTick by viewModel.focusAddonsInSettingsTick.collectAsStateWithLifecycle()
     val torrentCacheBytes by viewModel.torrentCacheBytes.collectAsStateWithLifecycle()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
+    val isTestingGroq by viewModel.isTestingGroq.collectAsStateWithLifecycle()
+    val groqConnectionStatus by viewModel.groqConnectionStatus.collectAsStateWithLifecycle()
 
     when (destination) {
         AppDestination.HOME -> HomeScreen(
             cineOnlyMode = settings.cineOnlyMode,
+            smartSearchReady = settings.isSmartSearchReady,
             searchQuery = searchQuery,
             onSearchQueryChange = { viewModel.setSearchQuery(it) },
             searchResults = searchResults,
             vodCatalogSearchResults = homeVodSearchResults,
+            aiSemanticResults = aiSemanticResults,
+            isAiSearching = isAiSearching,
+            onAskAiSemanticSearch = { viewModel.runSemanticAiSearch() },
+            onStartVoiceDictation = { onStartVoiceDictation(VoiceTargetScreen.HOME) },
+            catalogAddons = enabledCatalogAddons,
+            homeAddonRows = homeAddonRows,
+            onOpenAddonHub = { viewModel.openAddonHub(it) },
             continueWatching = continueWatching,
             vodWatchlist = vodWatchlist,
             favorites = favorites,
@@ -533,6 +777,9 @@ private fun DestinationHost(
         AppDestination.MOVIES -> MoviesScreen(
             sectionFilter = movieSectionFilter,
             onSelectSectionFilter = { viewModel.selectMovieSectionFilter(it) },
+            catalogAddons = enabledCatalogAddons,
+            onOpenAddonHub = { viewModel.openAddonHub(it) },
+            onStartVoiceDictation = { onStartVoiceDictation(VoiceTargetScreen.MOVIES) },
             catalogRows = movieCatalogRows,
             isLoadingCatalog = isLoadingMovieCatalog,
             catalogSearchQuery = movieCatalogSearch,
@@ -553,6 +800,9 @@ private fun DestinationHost(
         AppDestination.SERIES -> SeriesScreen(
             sectionFilter = seriesSectionFilter,
             onSelectSectionFilter = { viewModel.selectSeriesSectionFilter(it) },
+            catalogAddons = enabledCatalogAddons,
+            onOpenAddonHub = { viewModel.openAddonHub(it) },
+            onStartVoiceDictation = { onStartVoiceDictation(VoiceTargetScreen.SERIES) },
             catalogRows = seriesCatalogRows,
             isLoadingCatalog = isLoadingSeriesCatalog,
             catalogSearchQuery = seriesCatalogSearch,
@@ -599,16 +849,24 @@ private fun DestinationHost(
             focusVodAddonsTrigger = focusAddonsTick,
             torrentCacheBytes = torrentCacheBytes,
             isCheckingUpdate = isCheckingUpdate,
+            isTestingGroq = isTestingGroq,
+            groqConnectionStatus = groqConnectionStatus,
             onSelectDeviceUiMode = { viewModel.selectDeviceUiMode(it, showToastFeedback = true) },
             onToggleCineOnlyMode = { viewModel.setCineOnlyMode(it) },
             onSelectBufferProfile = { viewModel.setBufferProfile(it) },
+            onSelectPreferredAudioLang = { viewModel.setPreferredAudioLang(it) },
+            onSelectPreferredSubtitleLang = { viewModel.setPreferredSubtitleLang(it) },
             onSelectTorrentMaxPeers = { viewModel.setTorrentMaxPeers(it) },
             onClearTorrentCacheNow = { viewModel.clearTorrentCacheNow() },
             onRefreshTorrentCacheSize = { viewModel.refreshTorrentCacheSize() },
             onInstallVodAddon = { viewModel.installVodAddon(it) },
             onToggleVodAddon = { id, enabled -> viewModel.toggleVodAddon(id, enabled) },
+            onMoveVodAddonOrder = { id, up -> viewModel.moveVodAddonOrder(id, up) },
+            onConfigureVodAddon = { viewModel.openAddonConfigure(it) },
+            onOpenAddonHub = { viewModel.openAddonHub(it) },
             onDeleteVodAddon = { viewModel.deleteVodAddon(it) },
             onTestVodAddon = { viewModel.testVodAddon(it) },
+            onExplainDiagnosticError = { t, err -> viewModel.explainErrorWithAi(t, err) },
             onToggleHideBaseCatalog = { viewModel.setHideBaseCatalog(it) },
             onSaveTmdbApiKey = { viewModel.saveTmdbApiKey(it) },
             onToggleRandomWallpaper = { viewModel.setRandomWallpaperEnabled(it) },
@@ -626,9 +884,14 @@ private fun DestinationHost(
             onToggleRealBlur12 = { viewModel.setRealBlurAndroid12(it) },
             onRequirePinBeforeAction = { action -> viewModel.requireParentalUnlock(action) },
             onSaveParentalPin = { viewModel.updateParentalPin(it) },
-            onExportBackup = { viewModel.exportBackupToUri(it) },
+            onExportBackup = { uri, incKey -> viewModel.exportBackupToUri(uri, incKey) },
             onImportBackup = { viewModel.importBackupFromUri(it) },
+            onToggleGroqEnabled = { viewModel.setGroqEnabled(it) },
             onSaveGroqSettings = { k, m -> viewModel.saveGroqSettings(k, m) },
+            onTestGroqConnection = { k, m -> viewModel.testGroqConnection(k, m) },
+            onUpdateGroqFeatureFlags = { w, syn, sm, st ->
+                viewModel.updateGroqFeatureFlags(w, syn, sm, st)
+            },
             onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
             onCheckUpdatesNow = { viewModel.checkUpdatesManually() },
             onShowToast = { viewModel.emitToast(it) }

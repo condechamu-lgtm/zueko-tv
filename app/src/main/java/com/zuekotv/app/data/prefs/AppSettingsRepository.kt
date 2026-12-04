@@ -10,10 +10,11 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
-import com.zuekotv.app.data.ai.GroqAiService
 import com.zuekotv.app.data.model.BufferProfile
 import com.zuekotv.app.data.model.BundledWallpaper
 import com.zuekotv.app.data.model.DeviceUiMode
+import com.zuekotv.app.data.model.PreferredAudioLang
+import com.zuekotv.app.data.model.PreferredSubtitleLang
 import com.zuekotv.app.data.model.PresetWallpaper
 import com.zuekotv.app.data.model.RandomWallpaperInterval
 import com.zuekotv.app.data.model.SubtitleBgOption
@@ -35,6 +36,8 @@ data class AppSettingsState(
     val bufferProfile: BufferProfile = BufferProfile.BALANCED,
     val torrentMaxPeers: Int = 50,
     val voiceBoostEnabled: Boolean = false,
+    val preferredAudioLang: PreferredAudioLang = PreferredAudioLang.LATINO_ES,
+    val preferredSubtitleLang: PreferredSubtitleLang = PreferredSubtitleLang.SPANISH,
     val subtitleSize: SubtitleSizeOption = SubtitleSizeOption.NORMAL,
     val subtitleColor: SubtitleColorOption = SubtitleColorOption.WHITE,
     val subtitleBg: SubtitleBgOption = SubtitleBgOption.DARK,
@@ -53,8 +56,13 @@ data class AppSettingsState(
     val dynamicAccentEnabled: Boolean = true,
     val enableRealBlurAndroid12: Boolean = true,
     val parentalPinHash: String = "",
+    val groqEnabled: Boolean = true,
     val groqApiKey: String = "",
-    val groqModel: String = GroqAiService.PRIMARY_MODEL,
+    val groqModel: String = DEFAULT_GROQ_MODEL,
+    val groqVoiceWhisperEnabled: Boolean = true,
+    val groqAutoTranslateSynopsis: Boolean = true,
+    val groqSmartSearchEnabled: Boolean = true,
+    val groqStreamAssistantEnabled: Boolean = true,
     val autoCheckUpdates: Boolean = true,
     val autoSyncHours: Int = 12,
     val lastLiveStreamKey: String = "",
@@ -64,7 +72,16 @@ data class AppSettingsState(
     val cachedWeatherCondition: WeatherConditionKind = WeatherConditionKind.SUN,
     val cachedWeatherFetchedAtMs: Long = 0L
 ) {
+    companion object {
+        const val DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+    }
+
     val hasParentalPin: Boolean get() = parentalPinHash.isNotBlank()
+    val isGroqReady: Boolean get() = groqEnabled && groqApiKey.trim().isNotBlank()
+    val isWhisperReady: Boolean get() = isGroqReady && groqVoiceWhisperEnabled
+    val isSynopsisTranslateReady: Boolean get() = isGroqReady && groqAutoTranslateSynopsis
+    val isSmartSearchReady: Boolean get() = isGroqReady && groqSmartSearchEnabled
+    val isStreamAssistantReady: Boolean get() = isGroqReady && groqStreamAssistantEnabled
 
     val persistedWeatherInfo: WeatherInfo?
         get() = cachedWeatherTempC?.let { temp ->
@@ -88,6 +105,8 @@ class AppSettingsRepository(private val context: Context) {
         val BUFFER_PROFILE = stringPreferencesKey("buffer_profile")
         val TORRENT_MAX_PEERS = intPreferencesKey("torrent_max_peers")
         val VOICE_BOOST = booleanPreferencesKey("voice_boost_enabled")
+        val PREF_AUDIO_LANG = stringPreferencesKey("preferred_audio_lang")
+        val PREF_SUBTITLE_LANG = stringPreferencesKey("preferred_subtitle_lang")
         val SUBTITLE_SIZE = stringPreferencesKey("subtitle_size")
         val SUBTITLE_COLOR = stringPreferencesKey("subtitle_color")
         val SUBTITLE_BG = stringPreferencesKey("subtitle_bg")
@@ -106,8 +125,13 @@ class AppSettingsRepository(private val context: Context) {
         val DYNAMIC_ACCENT_ENABLED = booleanPreferencesKey("dynamic_accent_enabled")
         val REAL_BLUR_12 = booleanPreferencesKey("enable_real_blur_12")
         val PARENTAL_PIN_HASH = stringPreferencesKey("parental_pin_hash")
+        val GROQ_ENABLED = booleanPreferencesKey("groq_enabled")
         val GROQ_API_KEY = stringPreferencesKey("groq_api_key")
         val GROQ_MODEL = stringPreferencesKey("groq_model")
+        val GROQ_VOICE_WHISPER = booleanPreferencesKey("groq_voice_whisper")
+        val GROQ_TRANSLATE_SYNOPSIS = booleanPreferencesKey("groq_translate_synopsis")
+        val GROQ_SMART_SEARCH = booleanPreferencesKey("groq_smart_search")
+        val GROQ_STREAM_ASSISTANT = booleanPreferencesKey("groq_stream_assistant")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val AUTO_SYNC_HOURS = intPreferencesKey("auto_sync_hours")
         val LAST_LIVE_KEY = stringPreferencesKey("last_live_stream_key")
@@ -126,6 +150,14 @@ class AppSettingsRepository(private val context: Context) {
         val bufName = prefs[Keys.BUFFER_PROFILE] ?: BufferProfile.BALANCED.name
         val bufProfile = runCatching { BufferProfile.valueOf(bufName) }
             .getOrDefault(BufferProfile.BALANCED)
+
+        val prefAudioName = prefs[Keys.PREF_AUDIO_LANG] ?: PreferredAudioLang.LATINO_ES.name
+        val prefAudio = runCatching { PreferredAudioLang.valueOf(prefAudioName) }
+            .getOrDefault(PreferredAudioLang.LATINO_ES)
+
+        val prefSubName = prefs[Keys.PREF_SUBTITLE_LANG] ?: PreferredSubtitleLang.SPANISH.name
+        val prefSub = runCatching { PreferredSubtitleLang.valueOf(prefSubName) }
+            .getOrDefault(PreferredSubtitleLang.SPANISH)
 
         val subSizeName = prefs[Keys.SUBTITLE_SIZE] ?: SubtitleSizeOption.NORMAL.name
         val subSize = runCatching { SubtitleSizeOption.valueOf(subSizeName) }
@@ -151,15 +183,11 @@ class AppSettingsRepository(private val context: Context) {
         val randInterval = runCatching { RandomWallpaperInterval.valueOf(randIntervalName) }
             .getOrDefault(RandomWallpaperInterval.EVERY_15_MIN)
 
-        val storedGroqModel = prefs[Keys.GROQ_MODEL].orEmpty()
-        val effectiveGroqModel = if (
-            storedGroqModel.isBlank() ||
-            storedGroqModel.startsWith("llama-3.3-70b", ignoreCase = true) ||
-            storedGroqModel.startsWith("llama-3.1-8b", ignoreCase = true)
-        ) {
-            GroqAiService.PRIMARY_MODEL
-        } else {
-            storedGroqModel
+        val storedGroqModel = prefs[Keys.GROQ_MODEL]?.trim().orEmpty()
+        val effectiveGroqModel = when {
+            storedGroqModel.isBlank() || storedGroqModel.startsWith("openai/gpt-oss", ignoreCase = true) ->
+                AppSettingsState.DEFAULT_GROQ_MODEL
+            else -> storedGroqModel
         }
 
         val weatherCondName = prefs[Keys.WEATHER_CONDITION] ?: WeatherConditionKind.SUN.name
@@ -174,6 +202,8 @@ class AppSettingsRepository(private val context: Context) {
             bufferProfile = bufProfile,
             torrentMaxPeers = (prefs[Keys.TORRENT_MAX_PEERS] ?: 50).coerceIn(20, 100),
             voiceBoostEnabled = prefs[Keys.VOICE_BOOST] ?: false,
+            preferredAudioLang = prefAudio,
+            preferredSubtitleLang = prefSub,
             subtitleSize = subSize,
             subtitleColor = subColor,
             subtitleBg = subBg,
@@ -192,8 +222,13 @@ class AppSettingsRepository(private val context: Context) {
             dynamicAccentEnabled = prefs[Keys.DYNAMIC_ACCENT_ENABLED] ?: true,
             enableRealBlurAndroid12 = prefs[Keys.REAL_BLUR_12] ?: true,
             parentalPinHash = prefs[Keys.PARENTAL_PIN_HASH] ?: "",
+            groqEnabled = prefs[Keys.GROQ_ENABLED] ?: true,
             groqApiKey = prefs[Keys.GROQ_API_KEY] ?: "",
             groqModel = effectiveGroqModel,
+            groqVoiceWhisperEnabled = prefs[Keys.GROQ_VOICE_WHISPER] ?: true,
+            groqAutoTranslateSynopsis = prefs[Keys.GROQ_TRANSLATE_SYNOPSIS] ?: true,
+            groqSmartSearchEnabled = prefs[Keys.GROQ_SMART_SEARCH] ?: true,
+            groqStreamAssistantEnabled = prefs[Keys.GROQ_STREAM_ASSISTANT] ?: true,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             autoSyncHours = prefs[Keys.AUTO_SYNC_HOURS] ?: 12,
             lastLiveStreamKey = prefs[Keys.LAST_LIVE_KEY] ?: "",
@@ -227,6 +262,14 @@ class AppSettingsRepository(private val context: Context) {
 
     suspend fun setVoiceBoostEnabled(enabled: Boolean) {
         context.dataStore.edit { it[Keys.VOICE_BOOST] = enabled }
+    }
+
+    suspend fun setPreferredAudioLang(lang: PreferredAudioLang) {
+        context.dataStore.edit { it[Keys.PREF_AUDIO_LANG] = lang.name }
+    }
+
+    suspend fun setPreferredSubtitleLang(lang: PreferredSubtitleLang) {
+        context.dataStore.edit { it[Keys.PREF_SUBTITLE_LANG] = lang.name }
     }
 
     suspend fun setSubtitleStyle(
@@ -345,10 +388,31 @@ class AppSettingsRepository(private val context: Context) {
         return hashPin(rawPin) == expectedHash
     }
 
-    suspend fun setGroqConfig(apiKey: String, model: String = GroqAiService.PRIMARY_MODEL) {
+    suspend fun setGroqEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.GROQ_ENABLED] = enabled }
+    }
+
+    suspend fun setGroqConfig(apiKey: String, model: String = AppSettingsState.DEFAULT_GROQ_MODEL) {
         context.dataStore.edit {
             it[Keys.GROQ_API_KEY] = apiKey.trim()
-            it[Keys.GROQ_MODEL] = model.trim().ifBlank { GroqAiService.PRIMARY_MODEL }
+            it[Keys.GROQ_MODEL] = model.trim().ifBlank { AppSettingsState.DEFAULT_GROQ_MODEL }
+            if (apiKey.trim().isNotBlank()) {
+                it[Keys.GROQ_ENABLED] = true
+            }
+        }
+    }
+
+    suspend fun setGroqFeatureFlags(
+        voiceWhisper: Boolean? = null,
+        autoTranslateSynopsis: Boolean? = null,
+        smartSearch: Boolean? = null,
+        streamAssistant: Boolean? = null
+    ) {
+        context.dataStore.edit { prefs ->
+            voiceWhisper?.let { prefs[Keys.GROQ_VOICE_WHISPER] = it }
+            autoTranslateSynopsis?.let { prefs[Keys.GROQ_TRANSLATE_SYNOPSIS] = it }
+            smartSearch?.let { prefs[Keys.GROQ_SMART_SEARCH] = it }
+            streamAssistant?.let { prefs[Keys.GROQ_STREAM_ASSISTANT] = it }
         }
     }
 
@@ -377,6 +441,8 @@ class AppSettingsRepository(private val context: Context) {
         bufferProfile: String = "",
         torrentMaxPeers: Int = 50,
         voiceBoostEnabled: Boolean = false,
+        preferredAudioLang: String = "",
+        preferredSubtitleLang: String = "",
         subtitleSize: String = "",
         subtitleColor: String = "",
         subtitleBg: String = "",
@@ -391,6 +457,13 @@ class AppSettingsRepository(private val context: Context) {
         dynamicAccentEnabled: Boolean = true,
         enableRealBlur: Boolean,
         parentalPinHash: String,
+        groqEnabled: Boolean = true,
+        groqApiKey: String? = null,
+        groqModel: String = "",
+        groqVoiceWhisperEnabled: Boolean = true,
+        groqAutoTranslateSynopsis: Boolean = true,
+        groqSmartSearchEnabled: Boolean = true,
+        groqStreamAssistantEnabled: Boolean = true,
         autoSyncHours: Int
     ) {
         context.dataStore.edit { prefs ->
@@ -410,6 +483,16 @@ class AppSettingsRepository(private val context: Context) {
             }
             prefs[Keys.TORRENT_MAX_PEERS] = torrentMaxPeers.coerceIn(20, 100)
             prefs[Keys.VOICE_BOOST] = voiceBoostEnabled
+            if (preferredAudioLang.isNotBlank()) {
+                runCatching { PreferredAudioLang.valueOf(preferredAudioLang) }.getOrNull()?.let {
+                    prefs[Keys.PREF_AUDIO_LANG] = it.name
+                }
+            }
+            if (preferredSubtitleLang.isNotBlank()) {
+                runCatching { PreferredSubtitleLang.valueOf(preferredSubtitleLang) }.getOrNull()?.let {
+                    prefs[Keys.PREF_SUBTITLE_LANG] = it.name
+                }
+            }
             if (subtitleSize.isNotBlank()) {
                 runCatching { SubtitleSizeOption.valueOf(subtitleSize) }.getOrNull()?.let {
                     prefs[Keys.SUBTITLE_SIZE] = it.name
@@ -446,6 +529,17 @@ class AppSettingsRepository(private val context: Context) {
             prefs[Keys.DYNAMIC_ACCENT_ENABLED] = dynamicAccentEnabled
             prefs[Keys.REAL_BLUR_12] = enableRealBlur
             prefs[Keys.PARENTAL_PIN_HASH] = parentalPinHash
+            prefs[Keys.GROQ_ENABLED] = groqEnabled
+            if (!groqApiKey.isNullOrBlank()) {
+                prefs[Keys.GROQ_API_KEY] = groqApiKey.trim()
+            }
+            if (groqModel.isNotBlank()) {
+                prefs[Keys.GROQ_MODEL] = groqModel.trim()
+            }
+            prefs[Keys.GROQ_VOICE_WHISPER] = groqVoiceWhisperEnabled
+            prefs[Keys.GROQ_TRANSLATE_SYNOPSIS] = groqAutoTranslateSynopsis
+            prefs[Keys.GROQ_SMART_SEARCH] = groqSmartSearchEnabled
+            prefs[Keys.GROQ_STREAM_ASSISTANT] = groqStreamAssistantEnabled
             prefs[Keys.AUTO_SYNC_HOURS] = autoSyncHours
         }
     }

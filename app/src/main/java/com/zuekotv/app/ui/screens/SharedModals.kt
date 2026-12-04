@@ -20,12 +20,9 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Favorite
@@ -57,13 +54,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import com.zuekotv.app.data.local.MediaItemEntity
-import com.zuekotv.app.data.model.AiRecommendation
+import com.zuekotv.app.data.model.GroqMoodChip
 import com.zuekotv.app.data.model.RouletteFilterMode
 import com.zuekotv.app.data.model.RoulettePick
 import com.zuekotv.app.data.model.UpdateReleaseInfo
 import com.zuekotv.app.ui.components.GlassButton
 import com.zuekotv.app.ui.components.GlassFilterChip
-import com.zuekotv.app.ui.components.GlassFocusableCard
 import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.MediaArtwork
 import com.zuekotv.app.ui.components.ZuekoIcons
@@ -71,7 +67,6 @@ import com.zuekotv.app.ui.player.formatDurationMs
 import com.zuekotv.app.ui.theme.LocalDynamicAccentColor
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoAmber
-import com.zuekotv.app.ui.theme.ZuekoCyan
 import com.zuekotv.app.ui.theme.ZuekoEmerald
 import com.zuekotv.app.ui.theme.ZuekoRose
 import com.zuekotv.app.ui.theme.ZuekoTextMuted
@@ -101,7 +96,7 @@ fun QrMagicDialog(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Escanea este Código QR desde tu celular (en la misma red Wi-Fi) para enviar listas M3U, Extensiones VOD (manifest.json), fondos o restaurar tu configuración (.json).",
+                    text = "Escanea este Código QR desde tu celular (misma red Wi-Fi) para enviar listas M3U, Extensiones VOD (manifest.json), API Key de Groq, fondos o respaldos (.json).",
                     color = ZuekoTextSecondary,
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center
@@ -354,45 +349,37 @@ fun ParentalPinDialog(
 }
 
 /**
- * Smart "¿Qué veo hoy?" Roulette Dialog (7.0+ Movies/Series from Active Catalog & Mi Lista + Optional Groq AI).
+ * Smart "¿Qué veo hoy?" Personalized Groq Mood Roulette + Local 7.0+ Roulette Fallback.
+ * Mood chips: Sorpréndeme | Acción | Reír | Suspenso | Corta (<95 min) | Anime
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun WhatToWatchAiDialog(
     currentRoulettePick: RoulettePick?,
     rouletteFilter: RouletteFilterMode,
+    selectedMoodChip: GroqMoodChip,
     onSelectRouletteFilter: (RouletteFilterMode) -> Unit,
+    onSelectMoodChip: (GroqMoodChip) -> Unit,
     onSpinRouletteAgain: () -> Unit,
+    onAnotherAiSuggestion: () -> Unit,
     onWatchRoulettePick: (RoulettePick) -> Unit,
-    hasGroqKey: Boolean,
-    recommendations: List<AiRecommendation>,
-    isLoading: Boolean,
+    isGroqReady: Boolean,
+    isLoadingAi: Boolean,
     errorText: String,
-    onSelectMood: (String) -> Unit,
-    onPlayRecommendation: (AiRecommendation) -> Unit,
     onDismiss: () -> Unit
 ) {
     val isTv = LocalIsTvDevice.current
     val dynAccent = LocalDynamicAccentColor.current
-    var useAiTab by remember { mutableStateOf(false) }
+    var useAiMode by remember(isGroqReady) { mutableStateOf(isGroqReady) }
     var spinCounter by remember { mutableIntStateOf(0) }
     val watchNowFocus = remember { FocusRequester() }
 
-    LaunchedEffect(currentRoulettePick?.key, useAiTab) {
-        if (!useAiTab && currentRoulettePick != null && isTv) {
+    LaunchedEffect(currentRoulettePick?.key, isLoadingAi, useAiMode) {
+        if (!isLoadingAi && currentRoulettePick != null && isTv) {
             delay(80L)
             runCatching { watchNowFocus.requestFocus() }
         }
     }
-
-    val moods = listOf(
-        "Sorpréndeme hoy",
-        "Acción y suspenso",
-        "Para ver en familia",
-        "Comedia ligera",
-        "Ciencia ficción"
-    )
-    var activeMood by remember { mutableStateOf(moods.first()) }
 
     Dialog(onDismissRequest = onDismiss) {
         GlassPanel(extraOpacityBoost = 0.64f, modifier = Modifier.fillMaxWidth()) {
@@ -404,32 +391,30 @@ fun WhatToWatchAiDialog(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = if (useAiTab) "✨ ¿Qué veo hoy? (Groq AI)" else "🎲 Ruleta ¿Qué veo hoy?",
+                            text = if (useAiMode) "✨ ¿Qué veo hoy? (IA Personalizada)" else "🎲 Ruleta ¿Qué veo hoy?",
                             fontSize = 19.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White
                         )
                         Text(
-                            text = if (useAiTab) {
-                                "Recomendaciones generadas por IA sobre tus listas M3U"
+                            text = if (useAiMode) {
+                                "Sugerencia sin spoilers basada en tu humor, Seguir viendo y Mi Lista"
                             } else {
-                                "Sorteo inteligente entre joyas mejor valoradas (★ 7.0+) y Mi Lista"
+                                "Sorteo instantáneo entre joyas mejor valoradas (★ 7.0+) y Mi Lista"
                             },
                             color = dynAccent,
                             fontSize = 12.sp
                         )
                     }
 
-                    if (hasGroqKey) {
+                    if (isGroqReady) {
                         GlassFilterChip(
-                            label = if (useAiTab) "Usar Ruleta" else "Modo IA",
-                            selected = useAiTab,
+                            label = if (useAiMode) "Ruleta Local" else "Modo IA",
+                            selected = useAiMode,
                             onClick = {
-                                val next = !useAiTab
-                                useAiTab = next
-                                if (next && recommendations.isEmpty()) {
-                                    onSelectMood(activeMood)
-                                }
+                                val next = !useAiMode
+                                useAiMode = next
+                                if (next) onSelectMoodChip(selectedMoodChip) else onSpinRouletteAgain()
                             }
                         )
                     }
@@ -437,7 +422,23 @@ fun WhatToWatchAiDialog(
 
                 Spacer(Modifier.height(12.dp))
 
-                if (!useAiTab) {
+                if (useAiMode) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GroqMoodChip.entries.forEach { mood ->
+                            GlassFilterChip(
+                                label = mood.label,
+                                selected = selectedMoodChip == mood,
+                                onClick = {
+                                    spinCounter++
+                                    onSelectMoodChip(mood)
+                                }
+                            )
+                        }
+                    }
+                } else {
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -453,8 +454,33 @@ fun WhatToWatchAiDialog(
                             )
                         }
                     }
+                }
 
-                    Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(14.dp))
+
+                if (useAiMode && isLoadingAi) {
+                    GlassPanel(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        extraOpacityBoost = 0.14f
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            CircularProgressIndicator(color = dynAccent, modifier = Modifier.size(26.dp))
+                            Text(
+                                text = "Eligiendo la mejor opción para '${selectedMoodChip.label}'...",
+                                color = Color.White,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                } else {
+                    if (useAiMode && errorText.isNotBlank()) {
+                        Text(errorText, color = ZuekoAmber, fontSize = 12.sp, modifier = Modifier.padding(bottom = 8.dp))
+                    }
 
                     AnimatedContent(
                         targetState = currentRoulettePick to spinCounter,
@@ -471,7 +497,7 @@ fun WhatToWatchAiDialog(
                                 extraOpacityBoost = 0.12f
                             ) {
                                 Text(
-                                    text = "No hay títulos disponibles en esta categoría todavía. Prueba el filtro 'Todo (7.0+)' o agrega películas a Mi Lista.",
+                                    text = "No hay títulos disponibles en esta categoría todavía. Prueba otro humor o agrega títulos a Mi Lista.",
                                     color = ZuekoTextSecondary,
                                     fontSize = 13.sp,
                                     modifier = Modifier.padding(18.dp)
@@ -552,7 +578,17 @@ fun WhatToWatchAiDialog(
                                             overflow = TextOverflow.Ellipsis
                                         )
 
-                                        if (pick.genre.isNotBlank() || pick.sourceLabel.isNotBlank()) {
+                                        if (pick.aiReason.isNotBlank()) {
+                                            Text(
+                                                text = "✨ ${pick.aiReason}",
+                                                color = dynAccent,
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.SemiBold,
+                                                lineHeight = 17.sp,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        } else if (pick.genre.isNotBlank() || pick.sourceLabel.isNotBlank()) {
                                             Text(
                                                 text = listOfNotNull(
                                                     pick.genre.takeIf { it.isNotBlank() },
@@ -566,113 +602,51 @@ fun WhatToWatchAiDialog(
                                             )
                                         }
 
-                                        Text(
-                                            text = pick.synopsis.ifBlank { "Recomendación destacada lista para disfrutar en ZUEKO TV." },
-                                            color = ZuekoTextSecondary,
-                                            fontSize = 12.sp,
-                                            lineHeight = 17.sp,
-                                            maxLines = 4,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    Spacer(Modifier.height(16.dp))
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (currentRoulettePick != null) {
-                            GlassButton(
-                                text = "Ver ahora",
-                                icon = Icons.Default.PlayArrow,
-                                accent = true,
-                                modifier = Modifier.focusRequester(watchNowFocus),
-                                onClick = { onWatchRoulettePick(currentRoulettePick) }
-                            )
-                        }
-                        GlassButton(
-                            text = "Girar otra vez",
-                            icon = Icons.Default.Refresh,
-                            onClick = {
-                                spinCounter++
-                                onSpinRouletteAgain()
-                            }
-                        )
-                        GlassButton(
-                            text = "Cerrar",
-                            onClick = onDismiss
-                        )
-                    }
-                } else {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        moods.forEach { mood ->
-                            GlassFilterChip(
-                                label = mood,
-                                selected = activeMood == mood,
-                                onClick = {
-                                    activeMood = mood
-                                    onSelectMood(mood)
-                                }
-                            )
-                        }
-                    }
-
-                    Spacer(Modifier.height(14.dp))
-
-                    when {
-                        isLoading -> {
-                            Box(modifier = Modifier.fillMaxWidth().padding(28.dp), contentAlignment = Alignment.Center) {
-                                CircularProgressIndicator(color = dynAccent)
-                            }
-                        }
-                        errorText.isNotBlank() -> {
-                            Text(errorText, color = ZuekoAmber, fontSize = 13.sp)
-                        }
-                        else -> {
-                            LazyColumn(
-                                modifier = Modifier.heightIn(max = 300.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                items(recommendations, key = { it.streamKey }) { rec ->
-                                    GlassFocusableCard(
-                                        onClick = { onPlayRecommendation(rec) },
-                                        modifier = Modifier.fillMaxWidth()
-                                    ) {
-                                        Column(modifier = Modifier.padding(14.dp)) {
+                                        if (pick.synopsis.isNotBlank()) {
                                             Text(
-                                                text = "${rec.title} (${rec.mediaType.label})",
-                                                color = Color.White,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 15.sp
-                                            )
-                                            Text(
-                                                text = rec.reason,
-                                                color = dynAccent,
+                                                text = pick.synopsis,
+                                                color = ZuekoTextSecondary,
                                                 fontSize = 12.sp,
-                                                fontWeight = FontWeight.SemiBold
+                                                lineHeight = 17.sp,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis
                                             )
-                                            if (rec.synopsisEs.isNotBlank()) {
-                                                Spacer(Modifier.height(4.dp))
-                                                Text(
-                                                    text = rec.synopsisEs,
-                                                    color = ZuekoTextSecondary,
-                                                    fontSize = 12.sp
-                                                )
-                                            }
                                         }
                                     }
                                 }
                             }
                         }
                     }
+                }
 
-                    Spacer(Modifier.height(14.dp))
-                    GlassButton(text = "Cerrar", onClick = onDismiss, modifier = Modifier.align(Alignment.End))
+                Spacer(Modifier.height(16.dp))
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (currentRoulettePick != null && !isLoadingAi) {
+                        GlassButton(
+                            text = "Ver ahora",
+                            icon = Icons.Default.PlayArrow,
+                            accent = true,
+                            modifier = Modifier.focusRequester(watchNowFocus),
+                            onClick = { onWatchRoulettePick(currentRoulettePick) }
+                        )
+                    }
+                    GlassButton(
+                        text = if (useAiMode) "Otra sugerencia" else "Girar otra vez",
+                        icon = Icons.Default.Refresh,
+                        enabled = !isLoadingAi,
+                        onClick = {
+                            spinCounter++
+                            if (useAiMode) onAnotherAiSuggestion() else onSpinRouletteAgain()
+                        }
+                    )
+                    GlassButton(
+                        text = "Cerrar",
+                        onClick = onDismiss
+                    )
                 }
             }
         }

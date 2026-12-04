@@ -86,6 +86,27 @@ enum class SubtitleBgOption(val label: String) {
     DARK("Oscuro")
 }
 
+enum class PreferredAudioLang(val label: String, val isoCodes: List<String>) {
+    LATINO_ES("Español / Latino", listOf("es-419", "es-MX", "es", "spa")),
+    ENGLISH("Inglés", listOf("en", "eng")),
+    ORIGINAL("Original", emptyList())
+}
+
+enum class PreferredSubtitleLang(val label: String, val isoCodes: List<String>) {
+    SPANISH("Español", listOf("es-419", "es-MX", "es", "spa")),
+    ENGLISH("Inglés", listOf("en", "eng")),
+    DISABLED("Desactivados", emptyList())
+}
+
+enum class GroqMoodChip(val label: String, val promptHint: String) {
+    SURPRISE("Sorpréndeme", "Sorpréndeme con una joya imperdible y muy entretenida"),
+    ACTION("Acción", "Acción intensa, adrenalina y ritmo trepidante"),
+    LAUGH("Reír", "Comedia ingeniosa y divertida para reír"),
+    SUSPENSE("Suspenso", "Suspenso atrapante, misterio o giros inesperados"),
+    SHORT("Corta (<95 min)", "Película ágil y corta de menos de 95 minutos"),
+    ANIME("Anime", "Anime destacado con gran historia y animación")
+}
+
 enum class UserAgentPreset(val label: String, val agentString: String) {
     DEFAULT("Por defecto (IPTVSmartersPro)", "IPTVSmartersPro"),
     VLC("VLC Media Player", "VLC/3.0.20 LibVLC/3.0.20"),
@@ -180,11 +201,25 @@ enum class BundledWallpaper(
     WALLPAPER_30("Fondo 30", R.drawable.bg_gallery_30)
 }
 
-// --- VOD Catalog & Open Add-on Models ---
+// --- Universal VOD Catalog & Open Add-on Models ---
+
+data class AddonCatalogSpec(
+    val rawType: String,
+    val id: String,
+    val name: String,
+    val isBrowseable: Boolean = true,
+    val defaultExtraKey: String = "",
+    val defaultExtraVal: String = "",
+    val supportsSearch: Boolean = false,
+    val supportsSkip: Boolean = true,
+    val filterExtraKey: String = "",
+    val filterOptions: List<String> = emptyList()
+)
 
 data class VodCatalogCardItem(
     val id: String,
     val imdbId: String = "",
+    val rawCatalogType: String = "",
     val mediaType: MediaType,
     val title: String,
     val posterUrl: String,
@@ -193,9 +228,12 @@ data class VodCatalogCardItem(
     val rating: String = "",
     val genre: String = "",
     val synopsis: String = "",
-    val sourceAddonName: String = ""
+    val sourceAddonId: Long = 0L,
+    val sourceAddonName: String = "",
+    val aiReason: String = ""
 ) {
     val effectiveId: String get() = imdbId.ifBlank { id }
+    val primaryMetaId: String get() = id.ifBlank { imdbId }
 }
 
 data class VodCatalogRow(
@@ -208,7 +246,7 @@ data class VodCatalogRow(
 )
 
 data class VodEpisodeInfo(
-    val episodeId: String, // e.g. "tt0903747:1:1"
+    val episodeId: String, // e.g. "tt0903747:1:1" or "kitsu:1234:1"
     val season: Int,
     val episode: Int,
     val title: String,
@@ -218,7 +256,9 @@ data class VodEpisodeInfo(
 )
 
 data class VodDetailedMeta(
-    val imdbId: String,
+    val imdbId: String, // Universal item ID ("tt...", "kitsu:...", "marvel:...", etc.)
+    val rawCatalogType: String = "",
+    val sourceAddonId: Long = 0L,
     val mediaType: MediaType,
     val title: String,
     val posterUrl: String,
@@ -227,6 +267,7 @@ data class VodDetailedMeta(
     val rating: String,
     val genres: String,
     val synopsis: String,
+    val isSynopsisAiTranslated: Boolean = false,
     val youtubeTrailerId: String = "",
     val episodes: List<VodEpisodeInfo> = emptyList()
 )
@@ -239,6 +280,8 @@ data class VodAddonStream(
     val directUrl: String = "",
     val externalOrMagnetUri: String = "",
     val isTorrent: Boolean = false,
+    val isYouTube: Boolean = false,
+    val ytId: String = "",
     val infoHash: String = "",
     val fileIdx: Int? = null,
     val trackerSources: List<String> = emptyList(),
@@ -246,6 +289,7 @@ data class VodAddonStream(
     val sizeLabel: String = "",
     val seeders: Int? = null,
     val isRecommendedForTv: Boolean = false,
+    val isAiRecommended: Boolean = false,
     val smartScore: Int = 0,
     val requiresExternalApp: Boolean = false,
     val requestHeaders: Map<String, String> = emptyMap(),
@@ -256,6 +300,13 @@ data class AddonDiagnosticResult(
     val addonId: Long,
     val isOk: Boolean,
     val summary: String,
+    val typesDetected: List<String> = emptyList(),
+    val idPrefixesDetected: List<String> = emptyList(),
+    val catalogCount: Int = 0,
+    val testedUrl: String = "",
+    val httpCode: Int = 0,
+    val itemsReturned: Int = 0,
+    val rawError: String = "",
     val checkedAtMs: Long = System.currentTimeMillis()
 )
 
@@ -266,7 +317,25 @@ data class ExternalSubtitleTrack(
     val label: String
 )
 
-// --- Smart Roulette ("¿Qué veo hoy?") ---
+// --- Live Player Isolated Technical Monitor Metrics ---
+
+data class LivePlayerMonitorMetrics(
+    val torrentCacheBytes: Long = 0L,
+    val freeDiskBytes: Long = 0L,
+    val totalDiskBytes: Long = 0L,
+    val usedRamBytes: Long = 0L,
+    val totalRamBytes: Long = 0L,
+    val isLowRam: Boolean = false,
+    val bufferAheadSec: Long = 0L,
+    val resolutionAndFps: String = "",
+    val videoCodec: String = "",
+    val audioCodec: String = ""
+) {
+    val isDiskCriticallyLow: Boolean
+        get() = freeDiskBytes in 1L..(500L * 1024L * 1024L)
+}
+
+// --- Smart Roulette ("¿Qué veo hoy?") & Groq AI Models ---
 
 enum class RouletteFilterMode(val label: String) {
     ALL("Todo (7.0+)"),
@@ -285,9 +354,37 @@ data class RoulettePick(
     val rating: String = "",
     val genre: String = "",
     val synopsis: String = "",
+    val aiReason: String = "",
     val sourceLabel: String = "",
     val vodCard: VodCatalogCardItem? = null,
     val m3uStreamKey: String = ""
+)
+
+data class AiSemanticTitleSuggestion(
+    val title: String,
+    val originalTitle: String = "",
+    val year: String = "",
+    val mediaType: MediaType = MediaType.MOVIE,
+    val reason: String = ""
+)
+
+data class AiWhatIsItAboutInfo(
+    val title: String,
+    val premise: String,
+    val toneTags: List<String>,
+    val similarTitles: List<AiSemanticTitleSuggestion>
+)
+
+data class AiStreamAdvice(
+    val recommendedIndex: Int,
+    val explanation: String
+)
+
+data class LowStorageTorrentPrompt(
+    val freeDiskMb: Long,
+    val pendingStream: VodAddonStream,
+    val forceFromStart: Boolean,
+    val directAlternative: VodAddonStream? = null
 )
 
 // --- Native Sequential Torrent Streaming Engine State ---
@@ -343,6 +440,8 @@ sealed class QrUploadEvent {
 data class PlaybackRequest(
     val streamKey: String,
     val imdbId: String = "",
+    val rawCatalogType: String = "",
+    val sourceAddonId: Long = 0L,
     val title: String,
     val subtitle: String = "",
     val streamUrl: String,
@@ -350,6 +449,8 @@ data class PlaybackRequest(
     val torrentMagnetOrHash: String = "",
     val torrentFileIdx: Int? = null,
     val torrentTrackers: List<String> = emptyList(),
+    val streamQueue: List<VodAddonStream> = emptyList(),
+    val activeStreamIndex: Int = 0,
     val logoUrl: String = "",
     val backdropUrl: String = "",
     val mediaType: MediaType,

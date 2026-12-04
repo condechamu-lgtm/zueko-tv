@@ -1,5 +1,6 @@
 package com.zuekotv.app
 
+import com.zuekotv.app.data.ai.GroqAiService
 import com.zuekotv.app.data.local.MediaItemEntity
 import com.zuekotv.app.data.model.BundledWallpaper
 import com.zuekotv.app.data.model.MediaType
@@ -8,6 +9,7 @@ import com.zuekotv.app.data.parser.M3uStreamingParser
 import com.zuekotv.app.data.prefs.AppSettingsRepository
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -192,6 +194,20 @@ class ZuekoEngineUnitTest {
             engine.extractAddonBaseUrl("https://addon.example.org/eyJxhbmciOiJlcy1NWCJ9/subcfg/manifest.json")
         )
         assertEquals(
+            "https://addon.example.org/eyJxhbmciOiJlcy1NWCJ9/subcfg/configure",
+            engine.buildConfigureUrl("https://addon.example.org/eyJxhbmciOiJlcy1NWCJ9/subcfg/manifest.json")
+        )
+        // Verify %20 encoding (never +) and zero duplicate slashes //
+        assertEquals(
+            "https://addon.example.org/cfg123/catalog/Marvel/Release%20Order/genre=Sci%20Fi.json",
+            engine.buildAddonCatalogUrl(
+                baseUrl = "https://addon.example.org/cfg123/",
+                rawCatalogType = "Marvel",
+                catalogId = "Release Order",
+                extraSegment = "genre=Sci%20Fi"
+            )
+        )
+        assertEquals(
             java.util.Calendar.getInstance().get(java.util.Calendar.YEAR),
             engine.currentDeviceYear()
         )
@@ -202,6 +218,131 @@ class ZuekoEngineUnitTest {
         assertEquals("720p", engine.detectQualityBadge("HDTV 720p"))
         assertEquals("Latino", engine.detectLanguageBadge("Audio Español Latino 🇲🇽"))
         assertEquals("Dual / Multi", engine.detectLanguageBadge("Dual Lat/Eng"))
+    }
+
+    @Test
+    fun universalManifestParser_supportsCustomTypes_objectResources_requiredOptions_andYoutubeStreams() {
+        val engine = com.zuekotv.app.data.stremio.VodCatalogAddonEngine
+        val sampleManifest = """
+            {
+              "id": "org.community.universal",
+              "name": "Marvel & Anime Universal",
+              "description": "Custom types + kitsu + configurable",
+              "behaviorHints": { "configurable": true, "configurationRequired": false },
+              "types": ["Marvel", "anime", "classic"],
+              "resources": [
+                "catalog",
+                { "name": "meta", "types": ["Marvel", "anime"], "idPrefixes": ["kitsu:", "tt"] },
+                { "name": "stream", "types": ["Marvel", "anime"], "idPrefixes": ["kitsu:", "tt"] }
+              ],
+              "catalogs": [
+                {
+                  "type": "Marvel",
+                  "id": "mcu_release",
+                  "name": "MCU Release Order",
+                  "extra": [
+                    { "name": "genre", "isRequired": true, "options": ["Phase 1", "Phase 2"] },
+                    { "name": "skip", "isRequired": false }
+                  ]
+                },
+                {
+                  "type": "anime",
+                  "id": "kitsu_trending",
+                  "name": "Anime Populares"
+                },
+                {
+                  "type": "anime",
+                  "id": "kitsu_search_only",
+                  "name": "Buscar Anime",
+                  "extra": [{ "name": "search", "isRequired": true }]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val entity = engine.parseManifestJsonToEntity(
+            "https://universal.example.org/userCfg/manifest.json",
+            sampleManifest
+        )
+        assertTrue(entity.supportsCatalog)
+        assertTrue(entity.supportsMeta)
+        assertTrue(entity.supportsStream)
+        assertTrue(entity.supportsConfigure)
+        assertFalse(entity.configurationRequired)
+
+        val specs = engine.parseCatalogSpecs(entity.catalogSpecsJson)
+        val browseable = specs.filter { it.isBrowseable }
+        assertEquals(2, browseable.size)
+
+        // Required non-search extra with options auto-populates defaultExtraVal ("Phase 1") instead of discarding
+        val mcuSpec = browseable.first { it.id == "mcu_release" }
+        assertEquals("Marvel", mcuSpec.rawType)
+        assertEquals("genre", mcuSpec.defaultExtraKey)
+        assertEquals("Phase 1", mcuSpec.defaultExtraVal)
+        assertEquals(listOf("Phase 1", "Phase 2"), mcuSpec.filterOptions)
+        assertTrue(engine.specMatchesMediaType(mcuSpec, MediaType.MOVIE))
+
+        // Anime catalog routes cleanly to Series and Movies
+        val animeSpec = browseable.first { it.id == "kitsu_trending" }
+        assertTrue(engine.specMatchesMediaType(animeSpec, MediaType.SERIES))
+
+        // Search-only catalog is kept for search but excluded from automatic browseable rows
+        val searchSpec = specs.first { it.id == "kitsu_search_only" }
+        assertFalse(searchSpec.isBrowseable)
+        assertTrue(searchSpec.supportsSearch)
+
+        // Verify YouTube ytId stream support
+        val ytStreamJson = """
+            {
+              "streams": [
+                { "name": "Trailer Oficial", "title": "Avance 1080p Español Latino", "ytId": "dQw4w9WgXcQ" }
+              ]
+            }
+        """.trimIndent()
+        val parsedStreams = engine.parseAddonStreamsResponse("TrailerAddon", ytStreamJson)
+        assertEquals(1, parsedStreams.size)
+        assertTrue(parsedStreams.first().isYouTube)
+        assertEquals("dQw4w9WgXcQ", parsedStreams.first().ytId)
+    }
+
+    @Test
+    fun groqAiHelpers_parseVttAndSrtCues_detectEnglishSynopsis_andClassifyVoiceIntent() {
+        val sampleVtt = """
+            WEBVTT
+
+            01:02.340 --> 01:05.800 align:start
+            Hello there, traveler!
+
+            2
+            00:01:06,100 --> 00:01:09,500
+            Welcome to the Citadel.
+        """.trimIndent()
+
+        val blocks = GroqAiService.parseSubtitleBlocks(sampleVtt)
+        assertEquals(2, blocks.size)
+        assertEquals("00:01:02,340 --> 00:01:05,800", blocks[0].timingLine)
+        assertEquals("00:01:06,100 --> 00:01:09,500", blocks[1].timingLine)
+
+        val srtOut = GroqAiService.reassembleSrt(
+            blocks,
+            mapOf(1 to "¡Hola, viajero!", 2 to "Bienvenido a la Ciudadela.")
+        )
+        assertTrue(srtOut.contains("1\n00:01:02,340 --> 00:01:05,800\n¡Hola, viajero!"))
+        assertTrue(srtOut.contains("2\n00:01:06,100 --> 00:01:09,500\nBienvenido a la Ciudadela."))
+
+        assertTrue(
+            GroqAiService.looksLikeEnglishSynopsis(
+                "When a young pilot discovers a hidden world after the war, they must fight to save their family and life."
+            )
+        )
+        assertFalse(
+            GroqAiService.looksLikeEnglishSynopsis(
+                "Cuando un joven piloto descubre un mundo oculto después de la guerra, deberá luchar para salvar a su familia."
+            )
+        )
+
+        assertTrue(GroqAiService.isDescriptiveVoiceOrSearchQuery("películas de viajes en el tiempo con buen final"))
+        assertFalse(GroqAiService.isDescriptiveVoiceOrSearchQuery("Interstellar"))
     }
 
     @Test

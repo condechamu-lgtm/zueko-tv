@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.zuekotv.app.data.ai.GroqAiService
 import com.zuekotv.app.data.backup.BackupManager
+import com.zuekotv.app.data.local.AiSynopsisCacheEntity
 import com.zuekotv.app.data.local.CategoryPrefEntity
 import com.zuekotv.app.data.local.EpgProgramEntity
 import com.zuekotv.app.data.local.MediaItemEntity
@@ -293,16 +294,62 @@ class ZuekoRepository(private val context: Context) {
         dao.upsertCategoryPref(pref)
     }
 
-    // --- VOD Add-ons & Watchlist ("Mi Lista") ---
-    suspend fun installVodAddon(rawManifestUrl: String): Result<VodAddonEntity> = withContext(Dispatchers.IO) {
-        vodEngine.validateAndBuildAddon(rawManifestUrl).mapCatching { validated ->
-            val existing = dao.getAllVodAddons()
-                .firstOrNull { it.manifestUrl.equals(validated.manifestUrl, ignoreCase = true) }
-            val toSave = if (existing != null) validated.copy(id = existing.id) else validated
-            val id = dao.upsertVodAddon(toSave)
-            vodEngine.clearCatalogCache()
-            toSave.copy(id = id)
+    // --- VOD Add-ons (Install, Configure/Update, Sort Order, Diagnostics) & Watchlist ---
+    suspend fun installVodAddon(rawManifestUrl: String, replaceAddonId: Long? = null): Result<VodAddonEntity> =
+        withContext(Dispatchers.IO) {
+            vodEngine.validateAndBuildAddon(rawManifestUrl).mapCatching { validated ->
+                val allExisting = dao.getAllVodAddons()
+                val targetToReplace = when {
+                    replaceAddonId != null && replaceAddonId > 0L ->
+                        allExisting.firstOrNull { it.id == replaceAddonId }
+                            ?: allExisting.firstOrNull { it.manifestUrl.equals(validated.manifestUrl, ignoreCase = true) }
+                    else ->
+                        allExisting.firstOrNull { it.manifestUrl.equals(validated.manifestUrl, ignoreCase = true) }
+                }
+
+                // If another row already has the exact new manifestUrl while replacing a different row, remove duplicate first
+                if (targetToReplace != null) {
+                    val conflicting = allExisting.firstOrNull {
+                        it.id != targetToReplace.id && it.manifestUrl.equals(validated.manifestUrl, ignoreCase = true)
+                    }
+                    if (conflicting != null) {
+                        dao.deleteVodAddon(conflicting.id)
+                    }
+                }
+
+                val nextSortOrder = (allExisting.maxOfOrNull { it.sortOrder } ?: -1) + 1
+                val toSave = if (targetToReplace != null) {
+                    validated.copy(
+                        id = targetToReplace.id,
+                        sortOrder = targetToReplace.sortOrder,
+                        installedAt = targetToReplace.installedAt,
+                        isEnabled = true
+                    )
+                } else {
+                    validated.copy(sortOrder = nextSortOrder)
+                }
+
+                val id = dao.upsertVodAddon(toSave)
+                vodEngine.clearCatalogCache()
+                toSave.copy(id = id)
+            }
         }
+
+    suspend fun moveVodAddonOrder(addonRowId: Long, moveUp: Boolean) = withContext(Dispatchers.IO) {
+        val currentList = dao.getAllVodAddons().toMutableList()
+        val idx = currentList.indexOfFirst { it.id == addonRowId }
+        if (idx < 0) return@withContext
+        val swapIdx = if (moveUp) idx - 1 else idx + 1
+        if (swapIdx !in currentList.indices) return@withContext
+
+        val tmp = currentList[idx]
+        currentList[idx] = currentList[swapIdx]
+        currentList[swapIdx] = tmp
+
+        currentList.forEachIndexed { index, entity ->
+            dao.updateVodAddonSortOrder(entity.id, index)
+        }
+        vodEngine.clearCatalogCache()
     }
 
     suspend fun setVodAddonEnabled(addonRowId: Long, enabled: Boolean) = withContext(Dispatchers.IO) {
@@ -332,6 +379,34 @@ class ZuekoRepository(private val context: Context) {
         } else {
             dao.upsertVodWatchlist(item)
             true
+        }
+    }
+
+    // --- Cached Automatic English -> Spanish Synopsis Translation ---
+    suspend fun getOrTranslateSynopsisEs(
+        itemId: String,
+        title: String,
+        rawSynopsis: String,
+        apiKey: String,
+        autoTranslateEnabled: Boolean
+    ): Pair<String, Boolean> = withContext(Dispatchers.IO) {
+        if (itemId.isBlank() || rawSynopsis.isBlank()) return@withContext rawSynopsis to false
+        val cached = dao.getCachedAiSynopsis(itemId)
+        if (!cached.isNullOrBlank()) {
+            return@withContext cached to true
+        }
+        if (!autoTranslateEnabled || apiKey.trim().isBlank()) {
+            return@withContext rawSynopsis to false
+        }
+        if (!GroqAiService.looksLikeEnglishSynopsis(rawSynopsis)) {
+            return@withContext rawSynopsis to false
+        }
+        val translated = groqAiService.translateSynopsisToSpanish(apiKey, rawSynopsis, title).getOrNull()
+        if (!translated.isNullOrBlank()) {
+            dao.upsertCachedAiSynopsis(AiSynopsisCacheEntity(itemId = itemId, synopsisEs = translated))
+            translated to true
+        } else {
+            rawSynopsis to false
         }
     }
 

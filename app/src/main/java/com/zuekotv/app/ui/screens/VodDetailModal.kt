@@ -4,6 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,8 +39,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
-import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -102,12 +102,18 @@ fun VodDetailScreenModal(
     isLoadingStreams: Boolean,
     installedAddonCount: Int,
     isInWatchlist: Boolean,
+    isGroqReady: Boolean,
+    isStreamAssistantReady: Boolean,
+    isAskingStreamAssistant: Boolean,
+    aiStreamExplanation: String,
     dynamicAccentEnabled: Boolean = true,
     watchProgressMap: Map<String, WatchProgressEntity>,
     onSelectEpisode: (VodEpisodeInfo) -> Unit,
     onPlayStream: (VodAddonStream, forceFromStart: Boolean) -> Unit,
     onResumeQuick: (forceFromStart: Boolean) -> Unit,
     onToggleWatchlist: () -> Unit,
+    onOpenWhatIsItAboutAi: () -> Unit,
+    onAskAiBestStream: () -> Unit,
     onToggleEpisodeWatched: (VodEpisodeInfo, Boolean) -> Unit,
     onRefreshStreams: () -> Unit,
     onGoToAddonSettings: () -> Unit,
@@ -151,498 +157,545 @@ fun VodDetailScreenModal(
     }
 
     CompositionLocalProvider(LocalDynamicAccentColor provides animatedModalAccent) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(ZuekoSpaceDark)
-    ) {
-        // Blurred Backdrop Layer (bounded decode size for low RAM)
-        val backdropUrl = meta?.backdropUrl?.ifBlank { meta.posterUrl }.orEmpty()
-        if (backdropUrl.isNotBlank()) {
-            val bgReq = remember(backdropUrl) {
-                ImageRequest.Builder(context)
-                    .data(backdropUrl)
-                    .size(640, 360)
-                    .precision(Precision.INEXACT)
-                    .crossfade(false)
-                    .build()
-            }
-            val blurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                Modifier.blur(22.dp)
-            } else Modifier
-
-            AsyncImage(
-                model = bgReq,
-                contentDescription = null,
-                contentScale = ContentScale.Crop,
-                alpha = 0.42f,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .then(blurMod)
-            )
-        }
-
-        // Deep Liquid Glass Dark Gradient Scrim
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(
-                    Brush.verticalGradient(
-                        listOf(
-                            Color(0xCC050816),
-                            Color(0xE6050816),
-                            Color(0xFA050816)
+                .background(ZuekoSpaceDark)
+        ) {
+            val backdropUrl = meta?.backdropUrl?.ifBlank { meta.posterUrl }.orEmpty()
+            if (backdropUrl.isNotBlank()) {
+                val bgReq = remember(backdropUrl) {
+                    ImageRequest.Builder(context)
+                        .data(backdropUrl)
+                        .size(640, 360)
+                        .precision(Precision.INEXACT)
+                        .crossfade(false)
+                        .build()
+                }
+                val blurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    Modifier.blur(22.dp)
+                } else Modifier
+
+                AsyncImage(
+                    model = bgReq,
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    alpha = 0.42f,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(blurMod)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                Color(0xCC050816),
+                                Color(0xE6050816),
+                                Color(0xFA050816)
+                            )
                         )
                     )
-                )
-        )
+            )
 
-        if (isLoadingMeta && meta == null) {
-            Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    CircularProgressIndicator(color = ZuekoCyan)
-                    Spacer(Modifier.height(12.dp))
-                    Text("Cargando ficha completa...", color = Color.White, fontSize = 14.sp)
+            if (isLoadingMeta && meta == null) {
+                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        CircularProgressIndicator(color = animatedModalAccent)
+                        Spacer(Modifier.height(12.dp))
+                        Text("Cargando ficha completa...", color = Color.White, fontSize = 14.sp)
+                    }
                 }
+                return@Box
             }
-            return@Box
-        }
 
-        val detail = meta ?: return@Box
+            val detail = meta ?: return@Box
 
-        val activeProgressKey = if (detail.mediaType == MediaType.SERIES) {
-            selectedEpisode?.episodeId.orEmpty()
-        } else {
-            detail.imdbId
-        }
-        val activeWp = watchProgressMap[activeProgressKey]
-        val hasResumablePos = activeWp != null && !activeWp.isCompleted && activeWp.positionMs > 5_000L
+            val activeProgressKey = if (detail.mediaType == MediaType.SERIES) {
+                selectedEpisode?.episodeId.orEmpty()
+            } else {
+                detail.imdbId
+            }
+            val activeWp = watchProgressMap[activeProgressKey]
+            val hasResumablePos = activeWp != null && !activeWp.isCompleted && activeWp.positionMs > 5_000L
 
-        val seasons = remember(detail.episodes) {
-            detail.episodes.map { it.season }.distinct().sorted()
-        }
-        var activeSeason by remember(seasons, selectedEpisode?.season) {
-            mutableIntStateOf(selectedEpisode?.season ?: seasons.firstOrNull() ?: 1)
-        }
+            val seasons = remember(detail.episodes) {
+                detail.episodes.map { it.season }.distinct().sorted()
+            }
+            var activeSeason by remember(seasons, selectedEpisode?.season) {
+                mutableIntStateOf(selectedEpisode?.season ?: seasons.firstOrNull() ?: 1)
+            }
 
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.systemBars),
-            contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
-        ) {
-            // 1. Top Navigation Row
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    GlassButton(
-                        text = "Volver",
-                        icon = Icons.AutoMirrored.Filled.ArrowBack,
-                        onClick = onDismiss,
-                        modifier = if (!hasResumablePos) Modifier.focusRequester(primaryFocusRequester) else Modifier
-                    )
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .windowInsetsPadding(WindowInsets.systemBars),
+                contentPadding = PaddingValues(horizontal = 24.dp, vertical = 18.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                // 1. Top Navigation Row
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        GlassButton(
+                            text = "Volver",
+                            icon = Icons.AutoMirrored.Filled.ArrowBack,
+                            onClick = onDismiss,
+                            modifier = if (!hasResumablePos) Modifier.focusRequester(primaryFocusRequester) else Modifier
+                        )
 
-                    if (detail.imdbId.startsWith("tt")) {
                         Text(
-                            text = "IMDb ${detail.imdbId}",
+                            text = if (detail.imdbId.startsWith("tt")) "IMDb ${detail.imdbId}" else "ID ${detail.imdbId}",
                             color = ZuekoTextMuted,
                             fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
-            }
 
-            // 2. Hero Poster + Metadata + Action Buttons (Continuar MM:SS, Desde el inicio, Mi Lista, Ver Tráiler)
-            item {
-                GlassPanel(modifier = Modifier.fillMaxWidth(), extraOpacityBoost = 0.20f) {
-                    if (isWide) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(20.dp),
-                            horizontalArrangement = Arrangement.spacedBy(20.dp)
-                        ) {
-                            MediaArtwork(
-                                imageUrl = detail.posterUrl,
-                                title = detail.title,
+                // 2. Hero Poster + Metadata + Auto-Translated Synopsis + "¿De qué trata? (IA)"
+                item {
+                    GlassPanel(modifier = Modifier.fillMaxWidth(), extraOpacityBoost = 0.20f) {
+                        if (isWide) {
+                            Row(
                                 modifier = Modifier
-                                    .width(155.dp)
-                                    .height(230.dp)
-                                    .clip(RoundedCornerShape(16.dp))
-                            )
-                            VodHeroInfoColumn(
-                                detail = detail,
-                                selectedEpisode = selectedEpisode,
-                                activeWp = activeWp,
-                                hasResumablePos = hasResumablePos,
-                                hasPlayableStream = streams.any { !it.requiresExternalApp } || !activeWp?.streamUrl.isNullOrBlank(),
-                                isInWatchlist = isInWatchlist,
-                                primaryFocusRequester = primaryFocusRequester,
-                                onResumeQuick = onResumeQuick,
-                                onToggleWatchlist = onToggleWatchlist,
-                                onOpenTrailer = { ytId ->
-                                    openYoutubeTrailer(context, ytId, onShowToast)
-                                },
-                                modifier = Modifier.weight(1f)
-                            )
-                        }
-                    } else {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp)
-                        ) {
-                            Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    .fillMaxWidth()
+                                    .padding(20.dp),
+                                horizontalArrangement = Arrangement.spacedBy(20.dp)
+                            ) {
                                 MediaArtwork(
                                     imageUrl = detail.posterUrl,
                                     title = detail.title,
                                     modifier = Modifier
-                                        .width(115.dp)
-                                        .height(172.dp)
-                                        .clip(RoundedCornerShape(14.dp))
+                                        .width(155.dp)
+                                        .height(230.dp)
+                                        .clip(RoundedCornerShape(16.dp))
                                 )
+                                VodHeroInfoColumn(
+                                    detail = detail,
+                                    selectedEpisode = selectedEpisode,
+                                    activeWp = activeWp,
+                                    hasResumablePos = hasResumablePos,
+                                    hasPlayableStream = streams.any { !it.requiresExternalApp } || !activeWp?.streamUrl.isNullOrBlank(),
+                                    isInWatchlist = isInWatchlist,
+                                    isGroqReady = isGroqReady,
+                                    primaryFocusRequester = primaryFocusRequester,
+                                    onResumeQuick = onResumeQuick,
+                                    onToggleWatchlist = onToggleWatchlist,
+                                    onOpenWhatIsItAboutAi = onOpenWhatIsItAboutAi,
+                                    onOpenTrailer = { ytId ->
+                                        openYoutubeTrailer(context, ytId, onShowToast)
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(14.dp)
+                            ) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                                    MediaArtwork(
+                                        imageUrl = detail.posterUrl,
+                                        title = detail.title,
+                                        modifier = Modifier
+                                            .width(115.dp)
+                                            .height(172.dp)
+                                            .clip(RoundedCornerShape(14.dp))
+                                    )
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = detail.title,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 20.sp,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Spacer(Modifier.height(6.dp))
+                                        Text(
+                                            text = listOfNotNull(
+                                                detail.year.takeIf { it.isNotBlank() },
+                                                detail.rating.takeIf { it.isNotBlank() }?.let { "★ $it" },
+                                                detail.genres.takeIf { it.isNotBlank() }
+                                            ).joinToString(" • "),
+                                            color = animatedModalAccent,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    }
+                                }
+                                VodHeroInfoColumn(
+                                    detail = detail,
+                                    selectedEpisode = selectedEpisode,
+                                    activeWp = activeWp,
+                                    hasResumablePos = hasResumablePos,
+                                    hasPlayableStream = streams.any { !it.requiresExternalApp } || !activeWp?.streamUrl.isNullOrBlank(),
+                                    isInWatchlist = isInWatchlist,
+                                    isGroqReady = isGroqReady,
+                                    primaryFocusRequester = primaryFocusRequester,
+                                    showTitleAndMeta = false,
+                                    onResumeQuick = onResumeQuick,
+                                    onToggleWatchlist = onToggleWatchlist,
+                                    onOpenWhatIsItAboutAi = onOpenWhatIsItAboutAi,
+                                    onOpenTrailer = { ytId ->
+                                        openYoutubeTrailer(context, ytId, onShowToast)
+                                    },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 3. Series Season & Episode Selector
+                if (detail.mediaType == MediaType.SERIES && seasons.isNotEmpty()) {
+                    item {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Temporadas y Capítulos",
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 18.sp
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(seasons, key = { it }) { sNum ->
+                                    GlassFilterChip(
+                                        label = "Temporada $sNum",
+                                        selected = activeSeason == sNum,
+                                        onClick = {
+                                            activeSeason = sNum
+                                            detail.episodes.firstOrNull { it.season == sNum }?.let(onSelectEpisode)
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val seasonEpisodes = detail.episodes.filter { it.season == activeSeason }
+                    items(seasonEpisodes, key = { it.episodeId }) { ep ->
+                        val epWp = watchProgressMap[ep.episodeId]
+                        val isWatched = epWp?.isCompleted == true
+                        val isSel = selectedEpisode?.episodeId == ep.episodeId
+                        val progressFrac = if (epWp != null && epWp.durationMs > 0L && !isWatched) {
+                            (epWp.positionMs.toFloat() / epWp.durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+
+                        GlassFocusableCard(
+                            onClick = { onSelectEpisode(ep) },
+                            selected = isSel,
+                            focusScale = 1.015f,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                if (ep.thumbnailUrl.isNotBlank()) {
+                                    MediaArtwork(
+                                        imageUrl = ep.thumbnailUrl,
+                                        title = ep.title,
+                                        maxWidthPx = 280,
+                                        maxHeightPx = 160,
+                                        modifier = Modifier
+                                            .width(96.dp)
+                                            .height(56.dp)
+                                            .clip(RoundedCornerShape(10.dp))
+                                    )
+                                    Spacer(Modifier.width(12.dp))
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Default.PlayArrow,
+                                        contentDescription = null,
+                                        tint = if (isSel) animatedModalAccent else ZuekoSky,
+                                        modifier = Modifier.size(24.dp)
+                                    )
+                                    Spacer(Modifier.width(10.dp))
+                                }
+
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = detail.title,
-                                        color = Color.White,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 20.sp,
-                                        maxLines = 3,
+                                        text = "S${ep.season}E${ep.episode} — ${ep.title}",
+                                        color = if (isSel) animatedModalAccent else Color.White,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Spacer(Modifier.height(6.dp))
+                                    if (ep.synopsis.isNotBlank()) {
+                                        Text(
+                                            text = ep.synopsis,
+                                            color = ZuekoTextSecondary,
+                                            fontSize = 12.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (progressFrac > 0.02f) {
+                                        Spacer(Modifier.height(5.dp))
+                                        LinearProgressIndicator(
+                                            progress = { progressFrac },
+                                            color = animatedModalAccent,
+                                            trackColor = Color.White.copy(alpha = 0.18f),
+                                            modifier = Modifier
+                                                .fillMaxWidth(0.60f)
+                                                .height(4.dp)
+                                                .clip(RoundedCornerShape(50))
+                                        )
+                                    }
+                                }
+
+                                if (isWatched) {
                                     Text(
-                                        text = listOfNotNull(
-                                            detail.year.takeIf { it.isNotBlank() },
-                                            detail.rating.takeIf { it.isNotBlank() }?.let { "★ $it" },
-                                            detail.genres.takeIf { it.isNotBlank() }
-                                        ).joinToString(" • "),
-                                        color = ZuekoCyan,
+                                        text = "✓ Visto",
+                                        color = ZuekoEmerald,
+                                        fontWeight = FontWeight.Bold,
                                         fontSize = 12.sp,
-                                        fontWeight = FontWeight.SemiBold
+                                        modifier = Modifier.padding(end = 8.dp)
                                     )
                                 }
+                                GlassIconButton(
+                                    icon = Icons.Default.Check,
+                                    contentDescription = "Marcar visto",
+                                    tint = if (isWatched) ZuekoEmerald else ZuekoTextMuted,
+                                    onClick = { onToggleEpisodeWatched(ep, !isWatched) }
+                                )
                             }
-                            VodHeroInfoColumn(
-                                detail = detail,
-                                selectedEpisode = selectedEpisode,
-                                activeWp = activeWp,
-                                hasResumablePos = hasResumablePos,
-                                hasPlayableStream = streams.any { !it.requiresExternalApp } || !activeWp?.streamUrl.isNullOrBlank(),
-                                isInWatchlist = isInWatchlist,
-                                primaryFocusRequester = primaryFocusRequester,
-                                showTitleAndMeta = false,
-                                onResumeQuick = onResumeQuick,
-                                onToggleWatchlist = onToggleWatchlist,
-                                onOpenTrailer = { ytId ->
-                                    openYoutubeTrailer(context, ytId, onShowToast)
-                                },
-                                modifier = Modifier.fillMaxWidth()
+                        }
+                    }
+                }
+
+                // 4. Available VOD Add-on Streams Header + Smart Stream Assistant ("Elegir mejor para mi TV (IA)")
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            val targetSubtitle = if (detail.mediaType == MediaType.SERIES && selectedEpisode != null) {
+                                "Fuentes disponibles — S${selectedEpisode.season}E${selectedEpisode.episode}: ${selectedEpisode.title}"
+                            } else {
+                                "Fuentes disponibles (${streams.size})"
+                            }
+                            Text(
+                                text = targetSubtitle,
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 18.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Consultando tus Extensiones VOD compatibles en paralelo",
+                                color = ZuekoTextSecondary,
+                                fontSize = 12.sp
                             )
                         }
-                    }
-                }
-            }
-
-            // 3. Series Season & Episode Selector (with "Visto" badge & progress bar)
-            if (detail.mediaType == MediaType.SERIES && seasons.isNotEmpty()) {
-                item {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = "Temporadas y Capítulos",
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 18.sp
-                        )
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            items(seasons, key = { it }) { sNum ->
-                                GlassFilterChip(
-                                    label = "Temporada $sNum",
-                                    selected = activeSeason == sNum,
-                                    onClick = {
-                                        activeSeason = sNum
-                                        detail.episodes.firstOrNull { it.season == sNum }?.let(onSelectEpisode)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                val seasonEpisodes = detail.episodes.filter { it.season == activeSeason }
-                items(seasonEpisodes, key = { it.episodeId }) { ep ->
-                    val epWp = watchProgressMap[ep.episodeId]
-                    val isWatched = epWp?.isCompleted == true
-                    val isSel = selectedEpisode?.episodeId == ep.episodeId
-                    val progressFrac = if (epWp != null && epWp.durationMs > 0L && !isWatched) {
-                        (epWp.positionMs.toFloat() / epWp.durationMs.toFloat()).coerceIn(0f, 1f)
-                    } else 0f
-
-                    GlassFocusableCard(
-                        onClick = { onSelectEpisode(ep) },
-                        selected = isSel,
-                        focusScale = 1.015f,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(12.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (ep.thumbnailUrl.isNotBlank()) {
-                                MediaArtwork(
-                                    imageUrl = ep.thumbnailUrl,
-                                    title = ep.title,
-                                    maxWidthPx = 280,
-                                    maxHeightPx = 160,
-                                    modifier = Modifier
-                                        .width(96.dp)
-                                        .height(56.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                )
-                                Spacer(Modifier.width(12.dp))
-                            } else {
-                                Icon(
-                                    imageVector = Icons.Default.PlayArrow,
-                                    contentDescription = null,
-                                    tint = if (isSel) ZuekoCyan else ZuekoSky,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                                Spacer(Modifier.width(10.dp))
-                            }
-
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "S${ep.season}E${ep.episode} — ${ep.title}",
-                                    color = if (isSel) ZuekoCyan else Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                if (ep.synopsis.isNotBlank()) {
-                                    Text(
-                                        text = ep.synopsis,
-                                        color = ZuekoTextSecondary,
-                                        fontSize = 12.sp,
-                                        maxLines = 2,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                }
-                                if (progressFrac > 0.02f) {
-                                    Spacer(Modifier.height(5.dp))
-                                    LinearProgressIndicator(
-                                        progress = { progressFrac },
-                                        color = ZuekoCyan,
-                                        trackColor = Color.White.copy(alpha = 0.18f),
-                                        modifier = Modifier
-                                            .fillMaxWidth(0.60f)
-                                            .height(4.dp)
-                                            .clip(RoundedCornerShape(50))
-                                    )
-                                }
-                            }
-
-                            if (isWatched) {
-                                Text(
-                                    text = "✓ Visto",
-                                    color = ZuekoEmerald,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
-                                    modifier = Modifier.padding(end = 8.dp)
+                            if (isStreamAssistantReady && streams.size >= 2 && !isLoadingStreams) {
+                                GlassButton(
+                                    text = if (isAskingStreamAssistant) "Analizando..." else "Elegir mejor para mi TV (IA)",
+                                    icon = ZuekoIcons.Sparkles,
+                                    accent = true,
+                                    enabled = !isAskingStreamAssistant,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    onClick = onAskAiBestStream
                                 )
                             }
                             GlassIconButton(
-                                icon = Icons.Default.Check,
-                                contentDescription = "Marcar visto",
-                                tint = if (isWatched) ZuekoEmerald else ZuekoTextMuted,
-                                onClick = { onToggleEpisodeWatched(ep, !isWatched) }
+                                icon = Icons.Default.Refresh,
+                                contentDescription = "Actualizar fuentes",
+                                tint = animatedModalAccent,
+                                onClick = onRefreshStreams
                             )
                         }
                     }
                 }
-            }
 
-            // 4. Available VOD Add-on Streams Header
-            item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        val targetSubtitle = if (detail.mediaType == MediaType.SERIES && selectedEpisode != null) {
-                            "Fuentes disponibles — S${selectedEpisode.season}E${selectedEpisode.episode}: ${selectedEpisode.title}"
-                        } else {
-                            "Fuentes disponibles (${streams.size})"
-                        }
-                        Text(
-                            text = targetSubtitle,
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 18.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = "Consultando tus Extensiones VOD activas en paralelo",
-                            color = ZuekoTextSecondary,
-                            fontSize = 12.sp
-                        )
-                    }
-                    GlassIconButton(
-                        icon = Icons.Default.Refresh,
-                        contentDescription = "Actualizar fuentes",
-                        tint = ZuekoCyan,
-                        onClick = onRefreshStreams
-                    )
-                }
-            }
-
-            // 5. Streams List / Empty Add-ons Onboarding
-            when {
-                installedAddonCount == 0 -> {
+                if (aiStreamExplanation.isNotBlank()) {
                     item {
-                        GlassPanel(modifier = Modifier.fillMaxWidth(), extraOpacityBoost = 0.24f) {
-                            Column(
-                                modifier = Modifier.padding(20.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Text(
-                                    text = "Aún no tienes Extensiones VOD (Add-ons) instaladas",
-                                    color = ZuekoCyan,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 15.sp
-                                )
-                                Text(
-                                    text = "Para reproducir películas y series del catálogo, agrega tus add-ons compatibles (manifest.json) en Ajustes → Extensiones VOD o envíalos desde tu teléfono con QR Celular.",
-                                    color = ZuekoTextSecondary,
-                                    fontSize = 13.sp
-                                )
-                                GlassButton(
-                                    text = "Ir a Ajustes → Extensiones VOD",
-                                    icon = Icons.Default.Settings,
-                                    accent = true,
-                                    onClick = onGoToAddonSettings
-                                )
-                            }
-                        }
-                    }
-                }
-
-                isLoadingStreams -> {
-                    item {
-                        GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                            Row(
-                                modifier = Modifier.padding(20.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                CircularProgressIndicator(color = ZuekoCyan, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                                Text("Buscando fuentes en tus add-ons activos...", color = Color.White, fontSize = 14.sp)
-                            }
-                        }
-                    }
-                }
-
-                streams.isEmpty() -> {
-                    item {
-                        GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                            Column(
-                                modifier = Modifier.padding(20.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "No se encontraron fuentes para este título en los add-ons actuales.",
-                                    color = ZuekoTextSecondary,
-                                    fontSize = 13.sp
-                                )
-                                GlassButton(
-                                    text = "Gestionar Extensiones VOD",
-                                    icon = Icons.Default.Settings,
-                                    onClick = onGoToAddonSettings
-                                )
-                            }
-                        }
-                    }
-                }
-
-                else -> {
-                    item {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        GlassPanel(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            extraOpacityBoost = 0.28f
                         ) {
-                            VodStreamFilterChip.entries.forEach { chip ->
-                                GlassFilterChip(
-                                    label = chip.label,
-                                    selected = selectedStreamFilter == chip,
-                                    onClick = { selectedStreamFilter = chip }
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(ZuekoIcons.Sparkles, contentDescription = null, tint = ZuekoEmerald, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = aiStreamExplanation,
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             }
                         }
                     }
+                }
 
-                    val filteredStreams = streams.filter { s ->
-                        when (selectedStreamFilter) {
-                            VodStreamFilterChip.ALL -> true
-                            VodStreamFilterChip.LATIN_ESP -> {
-                                s.languageBadge == "Latino" ||
-                                    s.languageBadge == "Español" ||
-                                    s.languageBadge == "Castellano" ||
-                                    s.languageBadge == "Dual / Multi"
+                // 5. Streams List / Empty Add-ons Onboarding
+                when {
+                    installedAddonCount == 0 -> {
+                        item {
+                            GlassPanel(modifier = Modifier.fillMaxWidth(), extraOpacityBoost = 0.24f) {
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    Text(
+                                        text = "Aún no tienes Extensiones VOD (Add-ons) de fuentes instaladas",
+                                        color = animatedModalAccent,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 15.sp
+                                    )
+                                    Text(
+                                        text = "Para reproducir películas y series del catálogo, agrega tus add-ons compatibles (manifest.json) en Ajustes → Extensiones VOD o envíalos desde tu teléfono con QR Celular.",
+                                        color = ZuekoTextSecondary,
+                                        fontSize = 13.sp
+                                    )
+                                    GlassButton(
+                                        text = "Ir a Ajustes → Extensiones VOD",
+                                        icon = Icons.Default.Settings,
+                                        accent = true,
+                                        onClick = onGoToAddonSettings
+                                    )
+                                }
                             }
-                            VodStreamFilterChip.Q_1080P -> s.qualityBadge == "1080p"
-                            VodStreamFilterChip.Q_4K -> s.qualityBadge == "4K"
-                            VodStreamFilterChip.DIRECT -> !s.isTorrent && !s.requiresExternalApp
                         }
                     }
 
-                    if (filteredStreams.isEmpty()) {
+                    isLoadingStreams -> {
                         item {
                             GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                                Text(
-                                    text = "Ninguna fuente coincide con el filtro '${selectedStreamFilter.label}'. Elige 'Todos' para ver las ${streams.size} fuentes.",
-                                    color = ZuekoTextSecondary,
-                                    fontSize = 13.sp,
-                                    modifier = Modifier.padding(18.dp)
-                                )
+                                Row(
+                                    modifier = Modifier.padding(20.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    CircularProgressIndicator(color = animatedModalAccent, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                                    Text("Buscando fuentes en tus add-ons activos...", color = Color.White, fontSize = 14.sp)
+                                }
                             }
                         }
-                    } else {
-                        items(
-                            items = filteredStreams,
-                            key = { "${it.addonName}_${it.directUrl}_${it.externalOrMagnetUri}_${it.fileIdx}_${it.title.hashCode()}" }
-                        ) { stream ->
-                            val extUri = stream.externalOrMagnetUri.ifBlank { stream.directUrl }
-                            VodStreamSourceCard(
-                                stream = stream,
-                                hasResumablePos = hasResumablePos,
-                                onPlay = {
-                                    if (stream.requiresExternalApp) {
-                                        openExternalStreamUri(context, extUri, onShowToast)
-                                    } else {
-                                        onPlayStream(stream, false)
-                                    }
-                                },
-                                onOpenExternalApp = if (extUri.isNotBlank()) {
-                                    { openExternalStreamUri(context, extUri, onShowToast) }
-                                } else null
-                            )
+                    }
+
+                    streams.isEmpty() -> {
+                        item {
+                            GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                                Column(
+                                    modifier = Modifier.padding(20.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "No se encontraron fuentes para este título en los add-ons actuales.",
+                                        color = ZuekoTextSecondary,
+                                        fontSize = 13.sp
+                                    )
+                                    GlassButton(
+                                        text = "Gestionar Extensiones VOD",
+                                        icon = Icons.Default.Settings,
+                                        onClick = onGoToAddonSettings
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        item {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                VodStreamFilterChip.entries.forEach { chip ->
+                                    GlassFilterChip(
+                                        label = chip.label,
+                                        selected = selectedStreamFilter == chip,
+                                        onClick = { selectedStreamFilter = chip }
+                                    )
+                                }
+                            }
+                        }
+
+                        val filteredStreams = streams.filter { s ->
+                            when (selectedStreamFilter) {
+                                VodStreamFilterChip.ALL -> true
+                                VodStreamFilterChip.LATIN_ESP -> {
+                                    s.languageBadge == "Latino" ||
+                                        s.languageBadge == "Español" ||
+                                        s.languageBadge == "Castellano" ||
+                                        s.languageBadge == "Dual / Multi"
+                                }
+                                VodStreamFilterChip.Q_1080P -> s.qualityBadge == "1080p"
+                                VodStreamFilterChip.Q_4K -> s.qualityBadge == "4K"
+                                VodStreamFilterChip.DIRECT -> !s.isTorrent && !s.requiresExternalApp
+                            }
+                        }
+
+                        if (filteredStreams.isEmpty()) {
+                            item {
+                                GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                                    Text(
+                                        text = "Ninguna fuente coincide con el filtro '${selectedStreamFilter.label}'. Elige 'Todos' para ver las ${streams.size} fuentes.",
+                                        color = ZuekoTextSecondary,
+                                        fontSize = 13.sp,
+                                        modifier = Modifier.padding(18.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            items(
+                                items = filteredStreams,
+                                key = { "${it.addonName}_${it.directUrl}_${it.externalOrMagnetUri}_${it.ytId}_${it.fileIdx}_${it.title.hashCode()}" }
+                            ) { stream ->
+                                val extUri = stream.externalOrMagnetUri.ifBlank { stream.directUrl }
+                                VodStreamSourceCard(
+                                    stream = stream,
+                                    hasResumablePos = hasResumablePos,
+                                    onPlay = {
+                                        when {
+                                            stream.isYouTube && stream.ytId.isNotBlank() -> {
+                                                openYoutubeTrailer(context, stream.ytId, onShowToast)
+                                            }
+                                            stream.requiresExternalApp -> {
+                                                openExternalStreamUri(context, extUri, onShowToast)
+                                            }
+                                            else -> {
+                                                onPlayStream(stream, false)
+                                            }
+                                        }
+                                    },
+                                    onOpenExternalApp = if (extUri.isNotBlank()) {
+                                        { openExternalStreamUri(context, extUri, onShowToast) }
+                                    } else null
+                                )
+                            }
                         }
                     }
                 }
             }
         }
-    }
     }
 }
 
@@ -655,10 +708,12 @@ private fun VodHeroInfoColumn(
     hasResumablePos: Boolean,
     hasPlayableStream: Boolean,
     isInWatchlist: Boolean,
+    isGroqReady: Boolean,
     primaryFocusRequester: FocusRequester,
     showTitleAndMeta: Boolean = true,
     onResumeQuick: (forceFromStart: Boolean) -> Unit,
     onToggleWatchlist: () -> Unit,
+    onOpenWhatIsItAboutAi: () -> Unit,
     onOpenTrailer: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -686,14 +741,24 @@ private fun VodHeroInfoColumn(
         }
 
         if (detail.synopsis.isNotBlank()) {
-            Text(
-                text = detail.synopsis,
-                color = ZuekoTextSecondary,
-                fontSize = 13.sp,
-                lineHeight = 19.sp,
-                maxLines = 5,
-                overflow = TextOverflow.Ellipsis
-            )
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = detail.synopsis,
+                    color = ZuekoTextSecondary,
+                    fontSize = 13.sp,
+                    lineHeight = 19.sp,
+                    maxLines = 5,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (detail.isSynopsisAiTranslated) {
+                    Text(
+                        text = "✨ Sinopsis traducida al español con IA",
+                        color = dynAccent.copy(alpha = 0.85f),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Medium
+                    )
+                }
+            }
         }
 
         if (hasResumablePos && activeWp != null) {
@@ -751,6 +816,14 @@ private fun VodHeroInfoColumn(
                 onClick = onToggleWatchlist
             )
 
+            if (isGroqReady) {
+                GlassButton(
+                    text = "¿De qué trata? (IA)",
+                    icon = ZuekoIcons.Sparkles,
+                    onClick = onOpenWhatIsItAboutAi
+                )
+            }
+
             if (detail.youtubeTrailerId.isNotBlank()) {
                 GlassButton(
                     text = "Ver Tráiler",
@@ -778,6 +851,7 @@ private fun VodStreamSourceCard(
     ) {
         GlassFocusableCard(
             onClick = onPlay,
+            selected = stream.isAiRecommended,
             focusScale = 1.015f,
             shape = RoundedCornerShape(14.dp),
             modifier = Modifier.weight(1f)
@@ -794,7 +868,13 @@ private fun VodStreamSourceCard(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        if (stream.isRecommendedForTv) {
+                        if (stream.isAiRecommended) {
+                            BadgePill(
+                                text = "✨ Mejor para tu TV (IA)",
+                                bg = dynAccent.copy(alpha = 0.34f),
+                                fg = Color.White
+                            )
+                        } else if (stream.isRecommendedForTv) {
                             BadgePill(
                                 text = "★ Recomendado TV",
                                 bg = ZuekoEmerald.copy(alpha = 0.28f),
@@ -803,7 +883,12 @@ private fun VodStreamSourceCard(
                         }
                         BadgePill(text = stream.addonName, bg = ZuekoViolet.copy(alpha = 0.28f), fg = Color.White)
                         BadgePill(
-                            text = if (stream.isTorrent) "Torrent P2P" else if (stream.requiresExternalApp) "Web Externa" else "Directo",
+                            text = when {
+                                stream.isYouTube -> "YouTube"
+                                stream.isTorrent -> "Torrent P2P"
+                                stream.requiresExternalApp -> "Web Externa"
+                                else -> "Directo"
+                            },
                             bg = if (stream.isTorrent) Color(0xFF0EA5E9).copy(alpha = 0.24f) else ZuekoEmerald.copy(alpha = 0.20f),
                             fg = if (stream.isTorrent) ZuekoSky else ZuekoEmerald
                         )

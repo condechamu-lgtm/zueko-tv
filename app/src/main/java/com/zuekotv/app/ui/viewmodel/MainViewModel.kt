@@ -6,6 +6,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zuekotv.app.ZuekoApplication
+import com.zuekotv.app.data.ai.GroqAiService
 import com.zuekotv.app.data.local.CategoryPrefEntity
 import com.zuekotv.app.data.local.EpgProgramEntity
 import com.zuekotv.app.data.local.MediaItemEntity
@@ -14,13 +15,20 @@ import com.zuekotv.app.data.local.SeriesGroupSummary
 import com.zuekotv.app.data.local.VodAddonEntity
 import com.zuekotv.app.data.local.VodWatchlistEntity
 import com.zuekotv.app.data.local.WatchProgressEntity
+import com.zuekotv.app.data.model.AddonCatalogSpec
 import com.zuekotv.app.data.model.AddonDiagnosticResult
-import com.zuekotv.app.data.model.AiRecommendation
+import com.zuekotv.app.data.model.AiSemanticTitleSuggestion
+import com.zuekotv.app.data.model.AiWhatIsItAboutInfo
 import com.zuekotv.app.data.model.BufferProfile
 import com.zuekotv.app.data.model.BundledWallpaper
 import com.zuekotv.app.data.model.DeviceUiMode
+import com.zuekotv.app.data.model.ExternalSubtitleTrack
+import com.zuekotv.app.data.model.GroqMoodChip
+import com.zuekotv.app.data.model.LowStorageTorrentPrompt
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.PlaybackRequest
+import com.zuekotv.app.data.model.PreferredAudioLang
+import com.zuekotv.app.data.model.PreferredSubtitleLang
 import com.zuekotv.app.data.model.PresetWallpaper
 import com.zuekotv.app.data.model.RandomWallpaperInterval
 import com.zuekotv.app.data.model.RouletteFilterMode
@@ -44,12 +52,15 @@ import com.zuekotv.app.data.stremio.VodCatalogAddonEngine
 import com.zuekotv.app.data.torrent.TorrentStreamEngine
 import com.zuekotv.app.data.weather.WeatherService
 import com.zuekotv.app.util.QrCodeGenerator
+import com.zuekotv.app.util.SystemStorageAndMonitorHelper
+import com.zuekotv.app.util.VoiceDictationController
 import com.zuekotv.app.util.WallpaperCacheManager
 import com.zuekotv.app.worker.PlaylistSyncWorker
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -82,6 +93,12 @@ enum class AppDestination(val label: String) {
     SETTINGS("Ajustes")
 }
 
+enum class VoiceTargetScreen {
+    HOME,
+    MOVIES,
+    SERIES
+}
+
 data class ChannelEpgNowNext(
     val current: EpgProgramEntity?,
     val next: EpgProgramEntity?
@@ -97,6 +114,7 @@ data class ChannelEpgNowNext(
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = (application as ZuekoApplication).repository
+    private val voiceRecorder = VoiceDictationController(application)
 
     // --- Navigation & Splash ---
     private val _showSplash = MutableStateFlow(true)
@@ -122,6 +140,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val vodAddons: StateFlow<List<VodAddonEntity>> = repo.vodAddonsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val enabledCatalogAddons: StateFlow<List<VodAddonEntity>> = vodAddons
+        .map { list ->
+            list.filter { it.isEnabled && it.supportsCatalog }
+                .sortedWith(compareBy<VodAddonEntity> { it.sortOrder }.thenBy { it.installedAt })
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _homeAddonRows = MutableStateFlow<List<VodCatalogRow>>(emptyList())
+    val homeAddonRows: StateFlow<List<VodCatalogRow>> = _homeAddonRows.asStateFlow()
+
     private val _addonDiagnostics = MutableStateFlow<Map<Long, AddonDiagnosticResult>>(emptyMap())
     val addonDiagnostics: StateFlow<Map<Long, AddonDiagnosticResult>> = _addonDiagnostics.asStateFlow()
 
@@ -132,6 +160,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _torrentCacheBytes = MutableStateFlow(0L)
     val torrentCacheBytes: StateFlow<Long> = _torrentCacheBytes.asStateFlow()
+
+    private val _lowStorageTorrentPrompt = MutableStateFlow<LowStorageTorrentPrompt?>(null)
+    val lowStorageTorrentPrompt: StateFlow<LowStorageTorrentPrompt?> = _lowStorageTorrentPrompt.asStateFlow()
 
     val vodWatchlist: StateFlow<List<VodWatchlistEntity>> = repo.vodWatchlistFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -149,6 +180,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _focusAddonsInSettingsTick = MutableStateFlow(0)
     val focusAddonsInSettingsTick: StateFlow<Int> = _focusAddonsInSettingsTick.asStateFlow()
+
+    // --- Dedicated Add-on Hub Modal State ---
+    private val _activeHubAddon = MutableStateFlow<VodAddonEntity?>(null)
+    val activeHubAddon: StateFlow<VodAddonEntity?> = _activeHubAddon.asStateFlow()
+
+    private val _hubCatalogSpecs = MutableStateFlow<List<AddonCatalogSpec>>(emptyList())
+    val hubCatalogSpecs: StateFlow<List<AddonCatalogSpec>> = _hubCatalogSpecs.asStateFlow()
+
+    private val _selectedHubSpec = MutableStateFlow<AddonCatalogSpec?>(null)
+    val selectedHubSpec: StateFlow<AddonCatalogSpec?> = _selectedHubSpec.asStateFlow()
+
+    private val _selectedHubFilterOption = MutableStateFlow("")
+    val selectedHubFilterOption: StateFlow<String> = _selectedHubFilterOption.asStateFlow()
+
+    private val _hubItems = MutableStateFlow<List<VodCatalogCardItem>>(emptyList())
+    val hubItems: StateFlow<List<VodCatalogCardItem>> = _hubItems.asStateFlow()
+
+    private val _isLoadingHub = MutableStateFlow(false)
+    val isLoadingHub: StateFlow<Boolean> = _isLoadingHub.asStateFlow()
+
+    private val _isLoadingMoreHub = MutableStateFlow(false)
+    val isLoadingMoreHub: StateFlow<Boolean> = _isLoadingMoreHub.asStateFlow()
+
+    private val _canLoadMoreHub = MutableStateFlow(false)
+    val canLoadMoreHub: StateFlow<Boolean> = _canLoadMoreHub.asStateFlow()
+
+    private var hubFetchJob: Job? = null
+
+    // --- Add-on `/configure` Dialog State ---
+    private val _configuringAddon = MutableStateFlow<VodAddonEntity?>(null)
+    val configuringAddon: StateFlow<VodAddonEntity?> = _configuringAddon.asStateFlow()
+
+    private val _configureAddonUrl = MutableStateFlow("")
+    val configureAddonUrl: StateFlow<String> = _configureAddonUrl.asStateFlow()
+
+    private val _configureBridgeUrl = MutableStateFlow("")
+    val configureBridgeUrl: StateFlow<String> = _configureBridgeUrl.asStateFlow()
+
+    private val _configureQrBitmap = MutableStateFlow<Bitmap?>(null)
+    val configureQrBitmap: StateFlow<Bitmap?> = _configureQrBitmap.asStateFlow()
 
     val liveCount = repo.observeCountByType(MediaType.LIVE)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
@@ -172,9 +243,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val categoryPrefs: StateFlow<List<CategoryPrefEntity>> = repo.categoryPrefsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // --- Unified Global Search (M3U + Debounced Base Catalog + Searchable VOD Add-ons, Deduped by imdbId) ---
+    // --- Unified Global Search + Semantic AI Search + Voice Dictation ---
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    private val _aiSemanticSearchResults = MutableStateFlow<List<VodCatalogCardItem>>(emptyList())
+    val aiSemanticSearchResults: StateFlow<List<VodCatalogCardItem>> = _aiSemanticSearchResults.asStateFlow()
+
+    private val _isAiSearching = MutableStateFlow(false)
+    val isAiSearching: StateFlow<Boolean> = _isAiSearching.asStateFlow()
+
+    private var semanticSearchJob: Job? = null
+
+    private val _isRecordingVoice = MutableStateFlow(false)
+    val isRecordingVoice: StateFlow<Boolean> = _isRecordingVoice.asStateFlow()
+
+    private val _isTranscribingVoice = MutableStateFlow(false)
+    val isTranscribingVoice: StateFlow<Boolean> = _isTranscribingVoice.asStateFlow()
+
+    private val _voiceAmplitude = MutableStateFlow(0.1f)
+    val voiceAmplitude: StateFlow<Float> = _voiceAmplitude.asStateFlow()
+
+    private val _voiceElapsedSec = MutableStateFlow(0)
+    val voiceElapsedSec: StateFlow<Int> = _voiceElapsedSec.asStateFlow()
+
+    private var activeVoiceTarget: VoiceTargetScreen = VoiceTargetScreen.HOME
+    private var voiceTimerJob: Job? = null
 
     val searchResults: StateFlow<List<MediaItemEntity>> = _searchQuery
         .flatMapLatest { q ->
@@ -298,7 +392,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // --- VOD Detail Screen Modal State ---
+    // --- VOD Detail Screen Modal + Stream Assistant + "¿De qué trata? (IA)" State ---
     private val _activeVodDetail = MutableStateFlow<VodDetailedMeta?>(null)
     val activeVodDetail: StateFlow<VodDetailedMeta?> = _activeVodDetail.asStateFlow()
 
@@ -314,8 +408,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isLoadingVodStreams = MutableStateFlow(false)
     val isLoadingVodStreams: StateFlow<Boolean> = _isLoadingVodStreams.asStateFlow()
 
+    private val _isAskingStreamAssistant = MutableStateFlow(false)
+    val isAskingStreamAssistant: StateFlow<Boolean> = _isAskingStreamAssistant.asStateFlow()
+
+    private val _aiStreamExplanation = MutableStateFlow("")
+    val aiStreamExplanation: StateFlow<String> = _aiStreamExplanation.asStateFlow()
+
+    private val _showWhatIsItAboutDialog = MutableStateFlow(false)
+    val showWhatIsItAboutDialog: StateFlow<Boolean> = _showWhatIsItAboutDialog.asStateFlow()
+
+    private val _whatIsItAboutInfo = MutableStateFlow<AiWhatIsItAboutInfo?>(null)
+    val whatIsItAboutInfo: StateFlow<AiWhatIsItAboutInfo?> = _whatIsItAboutInfo.asStateFlow()
+
+    private val _isLoadingWhatIsItAbout = MutableStateFlow(false)
+    val isLoadingWhatIsItAbout: StateFlow<Boolean> = _isLoadingWhatIsItAbout.asStateFlow()
+
+    private val _whatIsItAboutError = MutableStateFlow("")
+    val whatIsItAboutError: StateFlow<String> = _whatIsItAboutError.asStateFlow()
+
     private var vodMetaJob: Job? = null
     private var vodStreamsJob: Job? = null
+
+    // --- AI Error Explainer & Groq Connection Latency Test State ---
+    private val _aiErrorExplanationTitle = MutableStateFlow<String?>(null)
+    val aiErrorExplanationTitle: StateFlow<String?> = _aiErrorExplanationTitle.asStateFlow()
+
+    private val _aiErrorExplanationText = MutableStateFlow("")
+    val aiErrorExplanationText: StateFlow<String> = _aiErrorExplanationText.asStateFlow()
+
+    private val _isLoadingAiErrorExplanation = MutableStateFlow(false)
+    val isLoadingAiErrorExplanation: StateFlow<Boolean> = _isLoadingAiErrorExplanation.asStateFlow()
+
+    private val _isTestingGroq = MutableStateFlow(false)
+    val isTestingGroq: StateFlow<Boolean> = _isTestingGroq.asStateFlow()
+
+    private val _groqConnectionStatus = MutableStateFlow("")
+    val groqConnectionStatus: StateFlow<String> = _groqConnectionStatus.asStateFlow()
 
     // --- Live TV Filtering + EPG ---
     private val _selectedLiveCategory = MutableStateFlow("")
@@ -358,7 +486,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
-    // --- M3U Movies Filtering ---
+    // --- M3U Movies & Series Filtering ---
     private val _selectedMovieCategory = MutableStateFlow("")
     val selectedMovieCategory: StateFlow<String> = _selectedMovieCategory.asStateFlow()
 
@@ -369,7 +497,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .flatMapLatest { cat -> repo.observeMovies(cat) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // --- M3U Series Filtering & Detail ---
     private val _selectedSeriesCategory = MutableStateFlow("")
     val selectedSeriesCategory: StateFlow<String> = _selectedSeriesCategory.asStateFlow()
 
@@ -421,24 +548,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _qrRecentLogs = MutableStateFlow<List<String>>(emptyList())
     val qrRecentLogs: StateFlow<List<String>> = _qrRecentLogs.asStateFlow()
 
-    // --- Smart "¿Qué veo hoy?" Roulette + Optional Groq AI ---
+    // --- Smart "¿Qué veo hoy?" Groq Mood Roulette + Local Fallback ---
     private val _showAiDialog = MutableStateFlow(false)
     val showAiDialog: StateFlow<Boolean> = _showAiDialog.asStateFlow()
 
     private val _rouletteFilter = MutableStateFlow(RouletteFilterMode.ALL)
     val rouletteFilter: StateFlow<RouletteFilterMode> = _rouletteFilter.asStateFlow()
 
+    private val _selectedMoodChip = MutableStateFlow(GroqMoodChip.SURPRISE)
+    val selectedMoodChip: StateFlow<GroqMoodChip> = _selectedMoodChip.asStateFlow()
+
     private val _currentRoulettePick = MutableStateFlow<RoulettePick?>(null)
     val currentRoulettePick: StateFlow<RoulettePick?> = _currentRoulettePick.asStateFlow()
-
-    private val _aiRecommendations = MutableStateFlow<List<AiRecommendation>>(emptyList())
-    val aiRecommendations: StateFlow<List<AiRecommendation>> = _aiRecommendations.asStateFlow()
 
     private val _isLoadingAi = MutableStateFlow(false)
     val isLoadingAi: StateFlow<Boolean> = _isLoadingAi.asStateFlow()
 
     private val _aiError = MutableStateFlow("")
     val aiError: StateFlow<String> = _aiError.asStateFlow()
+
+    private val rouletteExcludedTitles = LinkedHashSet<String>()
 
     // --- GitHub Auto-Updater ---
     private val _availableUpdate = MutableStateFlow<UpdateReleaseInfo?>(null)
@@ -450,7 +579,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _apkDownloadProgress = MutableStateFlow<Int?>(null)
     val apkDownloadProgress: StateFlow<Int?> = _apkDownloadProgress.asStateFlow()
 
-    // --- Weather (IP Geolocation + Open-Meteo, 30-min cache, 0 GPS permissions) ---
+    // --- Weather ---
     private val _weatherInfo = MutableStateFlow<WeatherInfo?>(null)
     val weatherInfo: StateFlow<WeatherInfo?> = _weatherInfo.asStateFlow()
 
@@ -462,7 +591,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { repo.dao.restoreAllHiddenCategories() }
             repo.syncDueSources(onStartup = true)
         }
-        // Auto-load & auto-refresh VOD Catalogs whenever TMDB key, hideBaseCatalog, or enabled catalog add-ons change
+        // Auto-load & live-refresh Home Add-on Rows + Películas/Series Catalogs whenever add-ons or sortOrder change
         viewModelScope.launch {
             combine(
                 repo.settingsRepo.settingsFlow
@@ -470,15 +599,24 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     .distinctUntilChanged(),
                 repo.vodAddonsFlow.map { list ->
                     list.filter { it.isEnabled && it.supportsCatalog }
-                        .joinToString("|") { "${it.id}:${it.manifestUrl}:${it.catalogSpecsJson.hashCode()}" }
+                        .sortedWith(compareBy<VodAddonEntity> { it.sortOrder }.thenBy { it.installedAt })
+                        .joinToString("|") { "${it.id}:${it.sortOrder}:${it.manifestUrl}:${it.catalogSpecsJson.hashCode()}" }
                 }.distinctUntilChanged()
             ) { cfgKey, addonsKey -> "$cfgKey#$addonsKey" }
-                .collect {
+                .collectLatest {
+                    val activeAddons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
+                    if (activeAddons.none { it.supportsCatalog }) {
+                        _homeAddonRows.value = emptyList()
+                    } else {
+                        _homeAddonRows.value = runCatching {
+                            repo.vodEngine.loadHomeAddonRows(activeAddons, forceRefresh = false)
+                        }.getOrDefault(emptyList())
+                    }
                     loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = false)
                     loadVodCatalogInternal(MediaType.SERIES, forceRefresh = false)
                 }
         }
-        // Random Wallpaper Rotator (Pauses automatically while Player is active to save RAM/GPU on Google TV)
+        // Random Wallpaper Rotator (Pauses automatically while Player is active)
         viewModelScope.launch {
             combine(
                 repo.settingsRepo.settingsFlow
@@ -492,9 +630,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     startupRandomRotated = false
                     return@collectLatest
                 }
-                if (isPlayerOpen) {
-                    return@collectLatest
-                }
+                if (isPlayerOpen) return@collectLatest
                 if (!startupRandomRotated) {
                     startupRandomRotated = true
                     rotateRandomWallpaperInternal(showToast = false)
@@ -551,10 +687,302 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setSearchQuery(q: String) {
         _searchQuery.value = q
+        if (q.trim().length < 2) {
+            _aiSemanticSearchResults.value = emptyList()
+        }
     }
 
     fun setPipMode(inPip: Boolean) {
         _isInPipMode.value = inPip
+    }
+
+    // --- Voice Dictation (Groq Whisper + Fallback) & Semantic AI Search ---
+
+    fun startWhisperVoiceRecording(targetScreen: VoiceTargetScreen = VoiceTargetScreen.HOME): Boolean {
+        activeVoiceTarget = targetScreen
+        val started = voiceRecorder.startRecording()
+        if (started.isFailure) {
+            emitToast("No se pudo acceder al micrófono: ${started.exceptionOrNull()?.message ?: "error"}")
+            return false
+        }
+        _isRecordingVoice.value = true
+        _isTranscribingVoice.value = false
+        _voiceElapsedSec.value = 0
+        _voiceAmplitude.value = 0.12f
+
+        voiceTimerJob?.cancel()
+        voiceTimerJob = viewModelScope.launch {
+            var ticks = 0
+            while (_isRecordingVoice.value && ticks < 150) {
+                _voiceAmplitude.value = voiceRecorder.pollNormalizedAmplitude()
+                ticks++
+                if (ticks % 10 == 0) {
+                    _voiceElapsedSec.value = ticks / 10
+                }
+                delay(100L)
+            }
+            if (_isRecordingVoice.value) {
+                stopWhisperAndTranscribe()
+            }
+        }
+        return true
+    }
+
+    fun stopWhisperAndTranscribe() {
+        if (!_isRecordingVoice.value) return
+        voiceTimerJob?.cancel()
+        _isRecordingVoice.value = false
+        val audioFile = voiceRecorder.stopRecording()
+        if (audioFile == null) {
+            voiceRecorder.cleanupAudioFile()
+            emitToast("Grabación muy corta, intenta de nuevo")
+            return
+        }
+
+        _isTranscribingVoice.value = true
+        viewModelScope.launch {
+            val s = settings.value
+            val res = repo.groqAiService.transcribeAudioWhisper(s.groqApiKey, audioFile)
+            voiceRecorder.cleanupAudioFile()
+            _isTranscribingVoice.value = false
+
+            res.onSuccess { spoken ->
+                applyDictatedQuery(spoken, activeVoiceTarget)
+            }.onFailure { err ->
+                emitToast(err.message ?: "Error al transcribir audio con Whisper")
+            }
+        }
+    }
+
+    fun cancelWhisperRecording() {
+        voiceTimerJob?.cancel()
+        _isRecordingVoice.value = false
+        _isTranscribingVoice.value = false
+        voiceRecorder.cancelAndCleanup()
+    }
+
+    fun applyDictatedQuery(rawSpoken: String, targetScreen: VoiceTargetScreen = activeVoiceTarget) {
+        val clean = rawSpoken.trim().trimEnd('.', '?', '!', '¡', '¿')
+        if (clean.isBlank()) return
+        when (targetScreen) {
+            VoiceTargetScreen.HOME -> {
+                _currentDestination.value = AppDestination.HOME
+                _searchQuery.value = clean
+                if (settings.value.isSmartSearchReady && GroqAiService.isDescriptiveVoiceOrSearchQuery(clean)) {
+                    runSemanticAiSearch(clean)
+                }
+            }
+            VoiceTargetScreen.MOVIES -> {
+                _movieCatalogSearch.value = clean
+            }
+            VoiceTargetScreen.SERIES -> {
+                _seriesCatalogSearch.value = clean
+            }
+        }
+    }
+
+    fun runSemanticAiSearch(queryOverride: String? = null) {
+        val s = settings.value
+        val q = (queryOverride ?: _searchQuery.value).trim()
+        if (q.length < 3) return
+        if (!s.isSmartSearchReady) {
+            emitToast("Activa tu API Key de Groq en Ajustes para usar Búsqueda Inteligente")
+            return
+        }
+        semanticSearchJob?.cancel()
+        _isAiSearching.value = true
+        semanticSearchJob = viewModelScope.launch {
+            repo.groqAiService.semanticSearchTitles(s.groqApiKey, s.groqModel, q)
+                .onSuccess { suggestions ->
+                    val addons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
+                    val resolvedCards = coroutineScope {
+                        suggestions.map { sug ->
+                            async {
+                                resolveSemanticSuggestionToCard(sug, s.tmdbApiKey, addons, s.hideBaseCatalog)
+                            }
+                        }.awaitAll().filterNotNull()
+                    }
+                    _aiSemanticSearchResults.value = VodCatalogAddonEngine.deduplicateCatalogCards(resolvedCards)
+                    if (resolvedCards.isEmpty()) {
+                        emitToast("No se hallaron pósters exactos en el catálogo para esa búsqueda")
+                    }
+                }
+                .onFailure { err ->
+                    emitToast(err.message ?: "Error en Búsqueda Inteligente")
+                }
+            _isAiSearching.value = false
+        }
+    }
+
+    private suspend fun resolveSemanticSuggestionToCard(
+        sug: AiSemanticTitleSuggestion,
+        tmdbKey: String,
+        addons: List<VodAddonEntity>,
+        hideBaseCatalog: Boolean
+    ): VodCatalogCardItem? {
+        val queries = listOfNotNull(
+            sug.originalTitle.takeIf { it.isNotBlank() },
+            sug.title.takeIf { it.isNotBlank() && !it.equals(sug.originalTitle, true) }
+        )
+        for (q in queries) {
+            val hits = repo.vodEngine.searchCatalog(
+                mediaType = sug.mediaType,
+                query = q,
+                tmdbApiKey = tmdbKey,
+                enabledAddons = addons,
+                hideBaseCatalog = hideBaseCatalog
+            )
+            val best = hits.firstOrNull {
+                sug.year.isBlank() || it.year.startsWith(sug.year.take(4))
+            } ?: hits.firstOrNull()
+            if (best != null) {
+                return best.copy(aiReason = sug.reason)
+            }
+        }
+        return null
+    }
+
+    // --- Dedicated Add-on Hub Screen Actions ---
+
+    fun openAddonHub(addon: VodAddonEntity) {
+        val specs = VodCatalogAddonEngine.parseCatalogSpecs(addon.catalogSpecsJson)
+            .filter { it.isBrowseable }
+        _activeHubAddon.value = addon
+        _hubCatalogSpecs.value = specs
+        val initialSpec = specs.firstOrNull()
+        _selectedHubSpec.value = initialSpec
+        val initialOpt = initialSpec?.defaultExtraVal.orEmpty()
+        _selectedHubFilterOption.value = initialOpt
+        _hubItems.value = emptyList()
+        _canLoadMoreHub.value = false
+        if (initialSpec != null) {
+            fetchHubPageInternal(addon, initialSpec, initialOpt, skip = 0, append = false)
+        }
+    }
+
+    fun selectHubSpec(spec: AddonCatalogSpec) {
+        val addon = _activeHubAddon.value ?: return
+        _selectedHubSpec.value = spec
+        val initialOpt = spec.defaultExtraVal
+        _selectedHubFilterOption.value = initialOpt
+        _hubItems.value = emptyList()
+        fetchHubPageInternal(addon, spec, initialOpt, skip = 0, append = false)
+    }
+
+    fun selectHubFilterOption(option: String) {
+        val addon = _activeHubAddon.value ?: return
+        val spec = _selectedHubSpec.value ?: return
+        _selectedHubFilterOption.value = option
+        _hubItems.value = emptyList()
+        fetchHubPageInternal(addon, spec, option, skip = 0, append = false)
+    }
+
+    fun loadMoreHubItems() {
+        val addon = _activeHubAddon.value ?: return
+        val spec = _selectedHubSpec.value ?: return
+        if (_isLoadingHub.value || _isLoadingMoreHub.value || !_canLoadMoreHub.value) return
+        val currentSkip = _hubItems.value.size
+        fetchHubPageInternal(addon, spec, _selectedHubFilterOption.value, skip = currentSkip, append = true)
+    }
+
+    private fun fetchHubPageInternal(
+        addon: VodAddonEntity,
+        spec: AddonCatalogSpec,
+        filterOption: String,
+        skip: Int,
+        append: Boolean
+    ) {
+        hubFetchJob?.cancel()
+        if (append) _isLoadingMoreHub.value = true else _isLoadingHub.value = true
+
+        hubFetchJob = viewModelScope.launch {
+            val page = runCatching {
+                repo.vodEngine.fetchAddonCatalogPage(addon, spec, filterOption, skip)
+            }.getOrDefault(emptyList())
+
+            if (append) {
+                val existingIds = _hubItems.value.map { it.primaryMetaId }.toHashSet()
+                val fresh = page.filter { existingIds.add(it.primaryMetaId) }
+                _hubItems.value = _hubItems.value + fresh
+                _canLoadMoreHub.value = spec.supportsSkip && fresh.isNotEmpty() && page.size >= 8
+                _isLoadingMoreHub.value = false
+            } else {
+                _hubItems.value = page
+                _canLoadMoreHub.value = spec.supportsSkip && page.size >= 10
+                _isLoadingHub.value = false
+            }
+        }
+    }
+
+    fun closeAddonHub() {
+        hubFetchJob?.cancel()
+        _activeHubAddon.value = null
+        _hubCatalogSpecs.value = emptyList()
+        _selectedHubSpec.value = null
+        _hubItems.value = emptyList()
+    }
+
+    // --- Add-on `/configure` & Ordering ---
+
+    fun openAddonConfigure(addon: VodAddonEntity) {
+        val cfgUrl = VodCatalogAddonEngine.buildConfigureUrl(addon.baseUrl.ifBlank { addon.manifestUrl })
+        if (cfgUrl.isBlank()) {
+            emitToast("No se pudo construir la URL de configuración para ${addon.name}")
+            return
+        }
+        ensureQrMagicServerInstance()
+        val bridgeUrl = qrServer?.buildAddonConfigureBridgeUrl(addon.id, addon.name, cfgUrl).orEmpty().ifBlank { cfgUrl }
+        _configuringAddon.value = addon
+        _configureAddonUrl.value = cfgUrl
+        _configureBridgeUrl.value = bridgeUrl
+        _configureQrBitmap.value = null
+        viewModelScope.launch {
+            _configureQrBitmap.value = QrCodeGenerator.generateQrBitmap(bridgeUrl, 512)
+        }
+    }
+
+    fun closeAddonConfigure() {
+        _configuringAddon.value = null
+        _configureAddonUrl.value = ""
+        _configureBridgeUrl.value = ""
+        _configureQrBitmap.value = null
+    }
+
+    fun applyConfiguredAddonManifest(addonId: Long, newManifestUrl: String) {
+        closeAddonConfigure()
+        viewModelScope.launch {
+            _isInstallingAddon.value = true
+            repo.installVodAddon(newManifestUrl, replaceAddonId = addonId)
+                .onSuccess { updated ->
+                    emitToast("¡Add-on actualizado: ${updated.name}!")
+                    refreshAllAddonAndCatalogRows()
+                    if (_activeHubAddon.value?.id == updated.id) {
+                        openAddonHub(updated)
+                    }
+                }
+                .onFailure { err ->
+                    emitToast("Error actualizando configuración: ${err.message}")
+                }
+            _isInstallingAddon.value = false
+        }
+    }
+
+    fun moveVodAddonOrder(addonRowId: Long, moveUp: Boolean) {
+        viewModelScope.launch {
+            repo.moveVodAddonOrder(addonRowId, moveUp)
+            refreshAllAddonAndCatalogRows()
+        }
+    }
+
+    private suspend fun refreshAllAddonAndCatalogRows() {
+        val activeAddons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
+        _homeAddonRows.value = if (activeAddons.any { it.supportsCatalog }) {
+            runCatching { repo.vodEngine.loadHomeAddonRows(activeAddons, forceRefresh = true) }.getOrDefault(emptyList())
+        } else {
+            emptyList()
+        }
+        loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
+        loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
     }
 
     // --- VOD Catalog Section Filters, Search & Refresh ---
@@ -610,7 +1038,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- VOD Detail Screen Modal, Episode Selection, Add-on Streams & Watchlist ---
+    // --- VOD Detail Screen Modal, Universal IDs, Auto Synopsis Translation & Stream Assistant ---
+
     fun openVodCatalogItem(
         card: VodCatalogCardItem,
         preferredSeasonEpisode: Pair<Int, Int>? = null
@@ -621,14 +1050,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _activeVodDetail.value = null
         _selectedVodEpisode.value = null
         _activeVodStreams.value = emptyList()
+        _aiStreamExplanation.value = ""
         _isLoadingVodStreams.value = false
 
         vodMetaJob = viewModelScope.launch {
-            val tmdbKey = settings.value.tmdbApiKey
-            repo.vodEngine.fetchDetailedMeta(card, tmdbKey)
+            val s = settings.value
+            val enabledAddons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
+            repo.vodEngine.fetchDetailedMeta(card, s.tmdbApiKey, enabledAddons)
                 .onSuccess { meta ->
                     _activeVodDetail.value = meta
                     _isLoadingVodMeta.value = false
+
+                    // Auto-translate English synopsis in background and cache locally by item ID
+                    if (meta.synopsis.isNotBlank()) {
+                        launch {
+                            val (esSyn, wasTranslated) = repo.getOrTranslateSynopsisEs(
+                                itemId = meta.imdbId,
+                                title = meta.title,
+                                rawSynopsis = meta.synopsis,
+                                apiKey = s.groqApiKey,
+                                autoTranslateEnabled = s.isSynopsisTranslateReady
+                            )
+                            if (wasTranslated && _activeVodDetail.value?.imdbId == meta.imdbId) {
+                                _activeVodDetail.value = _activeVodDetail.value?.copy(
+                                    synopsis = esSyn,
+                                    isSynopsisAiTranslated = true
+                                )
+                            }
+                        }
+                    }
 
                     if (meta.mediaType == MediaType.SERIES && meta.episodes.isNotEmpty()) {
                         val wpMap = watchProgressMap.value
@@ -655,9 +1105,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                         _selectedVodEpisode.value = chosenEp
-                        loadVodStreamsForTarget(MediaType.SERIES, chosenEp.episodeId)
+                        loadVodStreamsForTarget(MediaType.SERIES, chosenEp.episodeId, meta.rawCatalogType, meta.sourceAddonId)
                     } else {
-                        loadVodStreamsForTarget(MediaType.MOVIE, meta.imdbId)
+                        loadVodStreamsForTarget(meta.mediaType, meta.imdbId, meta.rawCatalogType, meta.sourceAddonId)
                     }
                 }
                 .onFailure { err ->
@@ -669,24 +1119,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun selectVodEpisode(ep: VodEpisodeInfo) {
+        val meta = _activeVodDetail.value
         _selectedVodEpisode.value = ep
-        loadVodStreamsForTarget(MediaType.SERIES, ep.episodeId)
+        _aiStreamExplanation.value = ""
+        loadVodStreamsForTarget(
+            mediaType = MediaType.SERIES,
+            targetId = ep.episodeId,
+            rawCatalogType = meta?.rawCatalogType.orEmpty(),
+            sourceAddonId = meta?.sourceAddonId ?: 0L
+        )
     }
 
     fun refreshActiveVodStreams() {
         val meta = _activeVodDetail.value ?: return
-        val targetId = if (meta.mediaType == MediaType.SERIES) {
+        val targetId = if (meta.mediaType == MediaType.SERIES && meta.episodes.isNotEmpty()) {
             _selectedVodEpisode.value?.episodeId ?: return
         } else {
             meta.imdbId
         }
-        loadVodStreamsForTarget(meta.mediaType, targetId)
+        _aiStreamExplanation.value = ""
+        loadVodStreamsForTarget(meta.mediaType, targetId, meta.rawCatalogType, meta.sourceAddonId)
     }
 
-    private fun loadVodStreamsForTarget(mediaType: MediaType, targetId: String) {
+    private fun loadVodStreamsForTarget(
+        mediaType: MediaType,
+        targetId: String,
+        rawCatalogType: String = "",
+        sourceAddonId: Long = 0L
+    ) {
         vodStreamsJob?.cancel()
         _activeVodStreams.value = emptyList()
-        if (!targetId.startsWith("tt")) {
+        if (targetId.isBlank()) {
             _isLoadingVodStreams.value = false
             return
         }
@@ -698,10 +1161,96 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             _isLoadingVodStreams.value = true
             val streams = runCatching {
-                repo.vodEngine.fetchStreamsForTarget(enabledAddons, mediaType, targetId)
+                repo.vodEngine.fetchStreamsForTarget(
+                    enabledAddons = enabledAddons,
+                    mediaType = mediaType,
+                    targetId = targetId,
+                    rawCatalogType = rawCatalogType,
+                    sourceAddonId = sourceAddonId
+                )
             }.getOrDefault(emptyList())
             _activeVodStreams.value = streams
             _isLoadingVodStreams.value = false
+        }
+    }
+
+    fun askAiBestStreamForCurrent() {
+        val s = settings.value
+        val currentStreams = _activeVodStreams.value
+        if (!s.isStreamAssistantReady || currentStreams.isEmpty()) return
+        _isAskingStreamAssistant.value = true
+        viewModelScope.launch {
+            val ramMb = SystemStorageAndMonitorHelper.getDeviceTotalRamMb(getApplication())
+            val isTv = s.deviceUiMode == DeviceUiMode.TV
+            repo.groqAiService.pickBestStreamForDevice(
+                apiKey = s.groqApiKey,
+                model = s.groqModel,
+                streams = currentStreams,
+                deviceRamMb = ramMb,
+                isTvDevice = isTv,
+                bufferProfileLabel = s.bufferProfile.shortLabel
+            ).onSuccess { advice ->
+                val chosenIdx = advice.recommendedIndex.coerceIn(0, currentStreams.lastIndex)
+                val chosenStream = currentStreams[chosenIdx].copy(isAiRecommended = true)
+                val reordered = buildList {
+                    add(chosenStream)
+                    currentStreams.forEachIndexed { i, item ->
+                        if (i != chosenIdx) add(item.copy(isAiRecommended = false))
+                    }
+                }
+                _activeVodStreams.value = reordered
+                _aiStreamExplanation.value = advice.explanation
+            }.onFailure { err ->
+                emitToast(err.message ?: "Error al analizar fuentes con IA")
+            }
+            _isAskingStreamAssistant.value = false
+        }
+    }
+
+    fun openWhatIsItAboutForActive() {
+        val meta = _activeVodDetail.value ?: return
+        val s = settings.value
+        if (!s.isGroqReady) return
+        _showWhatIsItAboutDialog.value = true
+        _isLoadingWhatIsItAbout.value = true
+        _whatIsItAboutError.value = ""
+        _whatIsItAboutInfo.value = null
+        viewModelScope.launch {
+            repo.groqAiService.explainWhatIsItAbout(
+                apiKey = s.groqApiKey,
+                model = s.groqModel,
+                title = meta.title,
+                year = meta.year,
+                mediaType = meta.mediaType,
+                genres = meta.genres,
+                synopsis = meta.synopsis
+            ).onSuccess { info ->
+                _whatIsItAboutInfo.value = info
+            }.onFailure { err ->
+                _whatIsItAboutError.value = err.message ?: "No se pudo consultar a Groq AI"
+            }
+            _isLoadingWhatIsItAbout.value = false
+        }
+    }
+
+    fun closeWhatIsItAboutDialog() {
+        _showWhatIsItAboutDialog.value = false
+    }
+
+    fun openSimilarSuggestionFromAi(sug: AiSemanticTitleSuggestion) {
+        _showWhatIsItAboutDialog.value = false
+        viewModelScope.launch {
+            val s = settings.value
+            val addons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
+            val card = resolveSemanticSuggestionToCard(sug, s.tmdbApiKey, addons, s.hideBaseCatalog)
+            if (card != null) {
+                openVodCatalogItem(card)
+            } else {
+                emitToast("Buscando \"${sug.title}\" en el catálogo...")
+                closeVodDetail()
+                _currentDestination.value = AppDestination.HOME
+                _searchQuery.value = sug.title
+            }
         }
     }
 
@@ -713,10 +1262,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _activeVodDetail.value = null
         _selectedVodEpisode.value = null
         _activeVodStreams.value = emptyList()
+        _aiStreamExplanation.value = ""
     }
 
     fun navigateToVodAddonSettings() {
         closeVodDetail()
+        closeAddonHub()
         _currentDestination.value = AppDestination.SETTINGS
         _focusAddonsInSettingsTick.value += 1
     }
@@ -727,6 +1278,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val added = repo.toggleVodWatchlist(
                 VodWatchlistEntity(
                     imdbId = meta.imdbId,
+                    rawType = meta.rawCatalogType,
+                    sourceAddonId = meta.sourceAddonId,
                     mediaType = meta.mediaType,
                     title = meta.title,
                     posterUrl = meta.posterUrl,
@@ -758,6 +1311,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     logoUrl = meta.posterUrl,
                     backdropUrl = ep.thumbnailUrl.ifBlank { meta.backdropUrl },
                     imdbId = meta.imdbId,
+                    rawType = meta.rawCatalogType,
+                    sourceAddonId = meta.sourceAddonId,
                     addonName = existing?.addonName.orEmpty(),
                     headersJson = existing?.headersJson.orEmpty(),
                     positionMs = if (watched) 1_000L else 0L,
@@ -774,7 +1329,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         preferredAddon: String
     ): VodAddonStream? {
         val playable = streams.filter {
-            !it.requiresExternalApp && (it.directUrl.isNotBlank() || it.isTorrent)
+            !it.requiresExternalApp && !it.isYouTube && (it.directUrl.isNotBlank() || it.isTorrent)
         }
         if (playable.isEmpty()) return null
         if (preferredAddon.isNotBlank()) {
@@ -784,7 +1339,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return playable.first()
     }
 
-    fun playVodStream(stream: VodAddonStream, forceFromStart: Boolean = false) {
+    fun dismissLowStoragePrompt() {
+        _lowStorageTorrentPrompt.value = null
+    }
+
+    fun confirmLowStorageProceedTorrent() {
+        val prompt = _lowStorageTorrentPrompt.value ?: return
+        _lowStorageTorrentPrompt.value = null
+        playVodStream(prompt.pendingStream, forceFromStart = prompt.forceFromStart, bypassLowStorageCheck = true)
+    }
+
+    fun switchLowStorageToDirectAlternative() {
+        val prompt = _lowStorageTorrentPrompt.value ?: return
+        val alt = prompt.directAlternative ?: return
+        _lowStorageTorrentPrompt.value = null
+        playVodStream(alt, forceFromStart = prompt.forceFromStart, bypassLowStorageCheck = true)
+    }
+
+    fun playVodStream(
+        stream: VodAddonStream,
+        forceFromStart: Boolean = false,
+        bypassLowStorageCheck: Boolean = false
+    ) {
         val meta = _activeVodDetail.value ?: return
         val ep = _selectedVodEpisode.value
         val canPlayTorrent = stream.isTorrent &&
@@ -792,11 +1368,41 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val canPlayDirect = stream.directUrl.isNotBlank()
 
         if (!canPlayDirect && !canPlayTorrent) {
-            emitToast("Esta fuente requiere una app externa compatible")
+            emitToast("Esta fuente se abre en reproductor externo")
             return
         }
 
         viewModelScope.launch {
+            // Storage Guard (< 500 MB free check + automatic cache cleanup) before starting P2P Torrent
+            if (canPlayTorrent && !bypassLowStorageCheck) {
+                val (isSafe, freeMb) = SystemStorageAndMonitorHelper.checkAndPrepareStorageForTorrent(
+                    context = getApplication(),
+                    torrentEngine = repo.torrentEngine
+                )
+                if (!isSafe) {
+                    val directAlt = _activeVodStreams.value.firstOrNull {
+                        !it.isTorrent && !it.requiresExternalApp && !it.isYouTube && it.directUrl.isNotBlank()
+                    }
+                    _lowStorageTorrentPrompt.value = LowStorageTorrentPrompt(
+                        freeDiskMb = freeMb,
+                        pendingStream = stream,
+                        forceFromStart = forceFromStart,
+                        directAlternative = directAlt
+                    )
+                    return@launch
+                }
+            }
+
+            val playableQueue = _activeVodStreams.value.filter {
+                !it.requiresExternalApp && !it.isYouTube && (it.directUrl.isNotBlank() || it.isTorrent)
+            }
+            val queueIdx = playableQueue.indexOfFirst {
+                it.addonName == stream.addonName &&
+                    it.directUrl == stream.directUrl &&
+                    it.externalOrMagnetUri == stream.externalOrMagnetUri &&
+                    it.fileIdx == stream.fileIdx
+            }.coerceAtLeast(0)
+
             val streamKey = if (meta.mediaType == MediaType.SERIES && ep != null) {
                 ep.episodeId
             } else {
@@ -819,7 +1425,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     enabledAddons = enabledAddons,
                     mediaType = meta.mediaType,
                     targetId = streamKey,
-                    videoHash = stream.videoHash
+                    videoHash = stream.videoHash,
+                    rawCatalogType = meta.rawCatalogType,
+                    sourceAddonId = meta.sourceAddonId
                 )
             }.orEmpty()
 
@@ -852,6 +1460,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val req = PlaybackRequest(
                 streamKey = streamKey,
                 imdbId = meta.imdbId,
+                rawCatalogType = meta.rawCatalogType,
+                sourceAddonId = meta.sourceAddonId,
                 title = if (ep != null) "${meta.title} • S${ep.season}E${ep.episode}" else meta.title,
                 subtitle = if (ep != null) {
                     ep.title.ifBlank { "Temporada ${ep.season} • Episodio ${ep.episode}" }
@@ -866,6 +1476,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 torrentMagnetOrHash = enrichedMagnet,
                 torrentFileIdx = stream.fileIdx,
                 torrentTrackers = stream.trackerSources,
+                streamQueue = playableQueue,
+                activeStreamIndex = queueIdx,
                 logoUrl = meta.posterUrl,
                 backdropUrl = ep?.thumbnailUrl?.ifBlank { meta.backdropUrl } ?: meta.backdropUrl,
                 mediaType = meta.mediaType,
@@ -881,8 +1493,111 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 startPositionMs = startPos
             )
             closeVodDetail()
+            closeAddonHub()
             _activePlayback.value = req
         }
+    }
+
+    /**
+     * Quick jump to "Probar siguiente fuente" directly from ProPlayerScreen when a stream fails or stalls >15s.
+     */
+    fun tryNextStreamInActivePlayer() {
+        val curReq = _activePlayback.value ?: return
+        val nextIdx = curReq.activeStreamIndex + 1
+        if (nextIdx !in curReq.streamQueue.indices) {
+            emitToast("No hay más fuentes alternativas en la cola")
+            return
+        }
+        val nextStream = curReq.streamQueue[nextIdx]
+        emitToast("Probando fuente ${nextIdx + 1}/${curReq.streamQueue.size}: ${nextStream.addonName} (${nextStream.qualityBadge})")
+
+        viewModelScope.launch {
+            val isTor = nextStream.isTorrent &&
+                (nextStream.infoHash.isNotBlank() || nextStream.externalOrMagnetUri.startsWith("magnet:", true))
+            val rawTor = nextStream.externalOrMagnetUri.ifBlank { nextStream.infoHash }
+            val enrichedMagnet = if (isTor) {
+                TorrentStreamEngine.buildEnrichedMagnetUri(rawTor, nextStream.trackerSources, embedFileIdx = nextStream.fileIdx)
+            } else ""
+
+            if (isTor) {
+                repo.torrentEngine.startStream(
+                    magnetOrInfoHash = rawTor,
+                    extraTrackers = nextStream.trackerSources,
+                    requestedFileIdx = nextStream.fileIdx,
+                    maxPeers = settings.value.torrentMaxPeers
+                )
+            } else {
+                repo.torrentEngine.stopStream(cleanFiles = true)
+            }
+
+            val uaFromHeaders = nextStream.requestHeaders.entries
+                .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+                ?.value
+                ?.takeIf { it.isNotBlank() }
+                ?: UserAgentPreset.DEFAULT.agentString
+
+            val resumePos = watchProgressMap.value[curReq.streamKey]?.positionMs ?: curReq.startPositionMs
+            _activePlayback.value = curReq.copy(
+                streamUrl = if (isTor) enrichedMagnet else nextStream.directUrl,
+                isTorrentStream = isTor,
+                torrentMagnetOrHash = enrichedMagnet,
+                torrentFileIdx = nextStream.fileIdx,
+                torrentTrackers = nextStream.trackerSources,
+                activeStreamIndex = nextIdx,
+                addonName = nextStream.addonName,
+                userAgent = uaFromHeaders,
+                extraHeaders = nextStream.requestHeaders,
+                startPositionMs = resumePos
+            )
+        }
+    }
+
+    suspend fun translateSubtitleTrackToSpanish(
+        track: ExternalSubtitleTrack,
+        onProgress: (Int, Int) -> Unit
+    ): Result<ExternalSubtitleTrack> {
+        val s = settings.value
+        val subsCacheDir = File(getApplication<Application>().cacheDir, "subs_es")
+        return repo.groqAiService.translateSubtitleUrlToSpanishFile(
+            apiKey = s.groqApiKey,
+            subtitleUrl = track.url,
+            cacheSubDir = subsCacheDir,
+            onBatchProgress = onProgress
+        ).map { translatedFile ->
+            ExternalSubtitleTrack(
+                id = "ai_es_${translatedFile.nameWithoutExtension}",
+                url = Uri.fromFile(translatedFile).toString(),
+                language = "es-419",
+                label = "Español Latino (IA ✨)"
+            )
+        }
+    }
+
+    fun explainErrorWithAi(contextTitle: String, rawTechnicalError: String) {
+        val s = settings.value
+        if (!s.isGroqReady) return
+        _aiErrorExplanationTitle.value = "Diagnóstico IA — $contextTitle"
+        _aiErrorExplanationText.value = ""
+        _isLoadingAiErrorExplanation.value = true
+        viewModelScope.launch {
+            repo.groqAiService.explainTechnicalError(
+                apiKey = s.groqApiKey,
+                model = s.groqModel,
+                contextTitle = contextTitle,
+                rawTechnicalError = rawTechnicalError
+            ).onSuccess { text ->
+                _aiErrorExplanationText.value = text
+            }.onFailure { err ->
+                _aiErrorExplanationText.value = err.message ?: "No se pudo consultar la explicación en Groq."
+            }
+            _isLoadingAiErrorExplanation.value = false
+        }
+    }
+
+    fun dismissAiErrorExplanation() {
+        _aiErrorExplanationTitle.value = null
+        _aiErrorExplanationText.value = ""
+        _isLoadingAiErrorExplanation.value = false
     }
 
     fun resumeCurrentVodDetail(forceFromStart: Boolean) {
@@ -906,7 +1621,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else null
                 val enabledAddons = repo.dao.getEnabledVodAddons()
                 val extSubs = withTimeoutOrNull(3_800L) {
-                    repo.vodEngine.fetchSubtitlesForTarget(enabledAddons, meta.mediaType, targetKey)
+                    repo.vodEngine.fetchSubtitlesForTarget(
+                        enabledAddons = enabledAddons,
+                        mediaType = meta.mediaType,
+                        targetId = targetKey,
+                        rawCatalogType = meta.rawCatalogType,
+                        sourceAddonId = meta.sourceAddonId
+                    )
                 }.orEmpty()
                 val headers = VodCatalogAddonEngine.jsonStringToHeaders(saved.headersJson)
                 val isMagnet = saved.streamUrl.startsWith("magnet:", ignoreCase = true)
@@ -924,6 +1645,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val req = PlaybackRequest(
                     streamKey = targetKey,
                     imdbId = meta.imdbId,
+                    rawCatalogType = meta.rawCatalogType,
+                    sourceAddonId = meta.sourceAddonId,
                     title = saved.title.ifBlank { meta.title },
                     subtitle = saved.subtitle,
                     streamUrl = saved.streamUrl,
@@ -963,18 +1686,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val enabledAddons = repo.dao.getEnabledVodAddons()
             val streams = runCatching {
-                repo.vodEngine.fetchStreamsForTarget(enabledAddons, MediaType.SERIES, nextEp.episodeId)
+                repo.vodEngine.fetchStreamsForTarget(
+                    enabledAddons = enabledAddons,
+                    mediaType = MediaType.SERIES,
+                    targetId = nextEp.episodeId,
+                    rawCatalogType = meta.rawCatalogType,
+                    sourceAddonId = meta.sourceAddonId
+                )
             }.getOrDefault(emptyList())
 
-            val chosen = chooseBestPlayableStream(streams, preferredAddon)
+            val playableQueue = streams.filter {
+                !it.requiresExternalApp && !it.isYouTube && (it.directUrl.isNotBlank() || it.isTorrent)
+            }
+            val chosen = chooseBestPlayableStream(playableQueue, preferredAddon)
 
             if (chosen != null) {
+                val queueIdx = playableQueue.indexOf(chosen).coerceAtLeast(0)
                 val extSubs = withTimeoutOrNull(3_800L) {
                     repo.vodEngine.fetchSubtitlesForTarget(
                         enabledAddons = enabledAddons,
                         mediaType = MediaType.SERIES,
                         targetId = nextEp.episodeId,
-                        videoHash = chosen.videoHash
+                        videoHash = chosen.videoHash,
+                        rawCatalogType = meta.rawCatalogType,
+                        sourceAddonId = meta.sourceAddonId
                     )
                 }.orEmpty()
                 val followingEp = findNextVodEpisode(meta.episodes, nextEp)
@@ -1004,6 +1739,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _activePlayback.value = PlaybackRequest(
                     streamKey = nextEp.episodeId,
                     imdbId = meta.imdbId,
+                    rawCatalogType = meta.rawCatalogType,
+                    sourceAddonId = meta.sourceAddonId,
                     title = "${meta.title} • S${nextEp.season}E${nextEp.episode}",
                     subtitle = nextEp.title.ifBlank { "Temporada ${nextEp.season} • Episodio ${nextEp.episode}" },
                     streamUrl = if (isTor) enrichedMagnet else chosen.directUrl,
@@ -1011,6 +1748,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     torrentMagnetOrHash = enrichedMagnet,
                     torrentFileIdx = chosen.fileIdx,
                     torrentTrackers = chosen.trackerSources,
+                    streamQueue = playableQueue,
+                    activeStreamIndex = queueIdx,
                     logoUrl = meta.posterUrl,
                     backdropUrl = nextEp.thumbnailUrl.ifBlank { meta.backdropUrl },
                     mediaType = MediaType.SERIES,
@@ -1050,8 +1789,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repo.installVodAddon(rawManifestUrl)
                 .onSuccess { addon ->
                     emitToast("Extensión VOD instalada: ${addon.name}")
-                    loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
-                    loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
+                    refreshAllAddonAndCatalogRows()
                 }
                 .onFailure { err ->
                     emitToast("Error en manifest.json: ${err.message}")
@@ -1063,9 +1801,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleVodAddon(addonRowId: Long, enabled: Boolean) {
         viewModelScope.launch {
             repo.setVodAddonEnabled(addonRowId, enabled)
-            emitToast(if (enabled) "Add-on activado — actualizando cartelera" else "Add-on desactivado")
-            loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
-            loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
+            emitToast(if (enabled) "Add-on activado — actualizando Inicio y cartelera" else "Add-on ocultado de Inicio y cartelera")
+            refreshAllAddonAndCatalogRows()
         }
     }
 
@@ -1074,8 +1811,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repo.removeVodAddon(addonRowId)
             _addonDiagnostics.value = _addonDiagnostics.value - addonRowId
             emitToast("Add-on eliminado")
-            loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
-            loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
+            refreshAllAddonAndCatalogRows()
         }
     }
 
@@ -1087,13 +1823,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     AddonDiagnosticResult(
                         addonId = addon.id,
                         isOk = false,
-                        summary = "Error al probar: ${err.message ?: "fallo de red"}"
+                        summary = "Error al probar: ${err.message ?: "fallo de red"}",
+                        rawError = err.message.orEmpty()
                     )
                 }
             _addonDiagnostics.value = _addonDiagnostics.value + (addon.id to diag)
             _testingAddonId.value = null
-            loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
-            loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
+            refreshAllAddonAndCatalogRows()
             emitToast(diag.summary)
         }
     }
@@ -1184,7 +1920,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _pendingPinCallback.value = null
     }
 
-    // --- Playback Orchestration (M3U + Native Torrent + Resume + Next-Up) ---
+    // --- Playback Orchestration (M3U + Universal VOD + Native Torrent + Resume + Next-Up) ---
     fun playMediaItem(
         item: MediaItemEntity,
         multiviewPartner: MediaItemEntity? = null,
@@ -1304,30 +2040,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun playFromWatchProgress(wp: WatchProgressEntity) {
         viewModelScope.launch {
             val restoredHeaders = VodCatalogAddonEngine.jsonStringToHeaders(wp.headersJson)
+            val addons = repo.dao.getEnabledVodAddons()
 
-            // Case 1: Next-up VOD episode without a cached direct/magnet URL yet -> auto-resolve from enabled add-ons
-            if (wp.streamUrl.isBlank() && wp.imdbId.startsWith("tt")) {
+            // Case 1: Next-up VOD episode without a cached direct/magnet URL yet (supports tt, kitsu:, mal:, etc.)
+            if (wp.streamUrl.isBlank() && wp.imdbId.isNotBlank()) {
                 emitToast("Abriendo ${wp.seriesName.ifBlank { wp.title }}...")
                 val card = VodCatalogCardItem(
                     id = wp.imdbId,
-                    imdbId = wp.imdbId,
+                    imdbId = wp.imdbId.takeIf { it.startsWith("tt") }.orEmpty(),
+                    rawCatalogType = wp.rawType,
                     mediaType = wp.mediaType,
                     title = wp.seriesName.ifBlank { wp.title },
                     posterUrl = wp.logoUrl,
-                    backdropUrl = wp.backdropUrl
+                    backdropUrl = wp.backdropUrl,
+                    sourceAddonId = wp.sourceAddonId
                 )
-                val meta = repo.vodEngine.fetchDetailedMeta(card, settings.value.tmdbApiKey).getOrNull()
-                val addons = repo.dao.getEnabledVodAddons()
-                val streams = repo.vodEngine.fetchStreamsForTarget(addons, wp.mediaType, wp.streamKey)
-                val chosen = chooseBestPlayableStream(streams, wp.addonName)
+                val meta = repo.vodEngine.fetchDetailedMeta(card, settings.value.tmdbApiKey, addons).getOrNull()
+                val streams = repo.vodEngine.fetchStreamsForTarget(
+                    enabledAddons = addons,
+                    mediaType = wp.mediaType,
+                    targetId = wp.streamKey,
+                    rawCatalogType = wp.rawType,
+                    sourceAddonId = wp.sourceAddonId
+                )
+                val playableQueue = streams.filter {
+                    !it.requiresExternalApp && !it.isYouTube && (it.directUrl.isNotBlank() || it.isTorrent)
+                }
+                val chosen = chooseBestPlayableStream(playableQueue, wp.addonName)
 
                 if (chosen != null) {
+                    val queueIdx = playableQueue.indexOf(chosen).coerceAtLeast(0)
                     val curEp = meta?.episodes?.firstOrNull {
                         it.episodeId == wp.streamKey || (it.season == wp.seasonNumber && it.episode == wp.episodeNumber)
                     }
                     val nextEp = if (meta != null && curEp != null) findNextVodEpisode(meta.episodes, curEp) else null
                     val extSubs = withTimeoutOrNull(3_800L) {
-                        repo.vodEngine.fetchSubtitlesForTarget(addons, wp.mediaType, wp.streamKey, chosen.videoHash)
+                        repo.vodEngine.fetchSubtitlesForTarget(
+                            enabledAddons = addons,
+                            mediaType = wp.mediaType,
+                            targetId = wp.streamKey,
+                            videoHash = chosen.videoHash,
+                            rawCatalogType = wp.rawType,
+                            sourceAddonId = wp.sourceAddonId
+                        )
                     }.orEmpty()
                     val ua = chosen.requestHeaders.entries
                         .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
@@ -1355,6 +2110,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     _activePlayback.value = PlaybackRequest(
                         streamKey = wp.streamKey,
                         imdbId = wp.imdbId,
+                        rawCatalogType = wp.rawType,
+                        sourceAddonId = wp.sourceAddonId,
                         title = wp.title,
                         subtitle = wp.subtitle,
                         streamUrl = if (isTor) enrichedMagnet else chosen.directUrl,
@@ -1362,6 +2119,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         torrentMagnetOrHash = enrichedMagnet,
                         torrentFileIdx = chosen.fileIdx,
                         torrentTrackers = chosen.trackerSources,
+                        streamQueue = playableQueue,
+                        activeStreamIndex = queueIdx,
                         logoUrl = wp.logoUrl,
                         backdropUrl = wp.backdropUrl,
                         mediaType = wp.mediaType,
@@ -1385,11 +2144,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            // Case 2: VOD Movie/Episode with saved direct URL or enriched Magnet -> restore headers, subtitles & next episode
-            if (wp.imdbId.startsWith("tt") && wp.streamUrl.isNotBlank()) {
-                val addons = repo.dao.getEnabledVodAddons()
+            // Case 2: Universal VOD Movie/Episode with saved direct URL or enriched Magnet
+            if (wp.imdbId.isNotBlank() && wp.streamUrl.isNotBlank()) {
                 val extSubs = withTimeoutOrNull(3_500L) {
-                    repo.vodEngine.fetchSubtitlesForTarget(addons, wp.mediaType, wp.streamKey)
+                    repo.vodEngine.fetchSubtitlesForTarget(
+                        enabledAddons = addons,
+                        mediaType = wp.mediaType,
+                        targetId = wp.streamKey,
+                        rawCatalogType = wp.rawType,
+                        sourceAddonId = wp.sourceAddonId
+                    )
                 }.orEmpty()
 
                 var seriesMeta: VodDetailedMeta? = null
@@ -1399,13 +2163,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         repo.vodEngine.fetchDetailedMeta(
                             VodCatalogCardItem(
                                 id = wp.imdbId,
-                                imdbId = wp.imdbId,
+                                imdbId = wp.imdbId.takeIf { it.startsWith("tt") }.orEmpty(),
+                                rawCatalogType = wp.rawType,
                                 mediaType = MediaType.SERIES,
                                 title = wp.seriesName.ifBlank { wp.title },
                                 posterUrl = wp.logoUrl,
-                                backdropUrl = wp.backdropUrl
+                                backdropUrl = wp.backdropUrl,
+                                sourceAddonId = wp.sourceAddonId
                             ),
-                            settings.value.tmdbApiKey
+                            settings.value.tmdbApiKey,
+                            addons
                         ).getOrNull()
                     }
                     if (seriesMeta != null) {
@@ -1434,6 +2201,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _activePlayback.value = PlaybackRequest(
                     streamKey = wp.streamKey,
                     imdbId = wp.imdbId,
+                    rawCatalogType = wp.rawType,
+                    sourceAddonId = wp.sourceAddonId,
                     title = wp.title,
                     subtitle = wp.subtitle,
                     streamUrl = wp.streamUrl,
@@ -1569,6 +2338,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     logoUrl = req.logoUrl,
                     backdropUrl = req.backdropUrl,
                     imdbId = req.imdbId,
+                    rawType = req.rawCatalogType,
+                    sourceAddonId = req.sourceAddonId,
                     addonName = req.addonName,
                     headersJson = headersJson,
                     userAgent = req.userAgent,
@@ -1579,7 +2350,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 )
             )
 
-            // At >= 90% of a series episode, auto-enqueue the next episode into "Seguir viendo"
             if (isDone && req.mediaType == MediaType.SERIES) {
                 val nextVod = req.nextVodEpisode
                 if (nextVod != null && req.imdbId.isNotBlank()) {
@@ -1601,6 +2371,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 logoUrl = req.logoUrl,
                                 backdropUrl = nextVod.thumbnailUrl.ifBlank { req.backdropUrl },
                                 imdbId = req.imdbId,
+                                rawType = req.rawCatalogType,
+                                sourceAddonId = req.sourceAddonId,
                                 addonName = req.addonName,
                                 headersJson = existingNext?.headersJson.orEmpty(),
                                 userAgent = req.userAgent,
@@ -1686,7 +2458,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _activeSeriesGroup.value = null
     }
 
-    // --- Favorites & Dead Signal ("Sin señal") ---
+    // --- Favorites & Dead Signal ---
     fun toggleFavorite(item: MediaItemEntity) {
         viewModelScope.launch {
             val next = !item.isFavorite
@@ -1766,8 +2538,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- QR Magic Server (Phone -> TV: M3U, VOD Add-on, Wallpaper & JSON Backup) ---
-    fun startQrMagicServer() {
+    // --- QR Magic Server (Phone -> TV: M3U, Add-on, Configure Bridge, Groq Key, Wallpaper & Backup) ---
+    private fun ensureQrMagicServerInstance() {
         if (qrServer == null) {
             qrServer = QrMagicServer(
                 onAddM3uUrl = { name, url, epg, ua ->
@@ -1780,14 +2552,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     res.onSuccess { c -> appendQrLog("Archivo M3U recibido: $name ($c items)") }
                     res
                 },
-                onAddVodAddonUrl = { manifestUrl ->
-                    repo.installVodAddon(manifestUrl).map { addon ->
-                        appendQrLog("Add-on VOD instalado: ${addon.name}")
+                onAddOrUpdateVodAddonUrl = { manifestUrl, replaceId ->
+                    repo.installVodAddon(manifestUrl, replaceAddonId = replaceId).map { addon ->
+                        val verb = if (replaceId != null) "actualizado" else "instalado"
+                        appendQrLog("Add-on VOD $verb: ${addon.name}")
                         viewModelScope.launch {
-                            loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
-                            loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
+                            closeAddonConfigure()
+                            refreshAllAddonAndCatalogRows()
+                            if (_activeHubAddon.value?.id == addon.id) {
+                                openAddonHub(addon)
+                            }
                         }
                         addon.name
+                    }
+                },
+                onSetGroqApiKey = { apiKey ->
+                    runCatching {
+                        repo.settingsRepo.setGroqConfig(apiKey, settings.value.groqModel)
+                        appendQrLog("¡API Key de Groq guardada desde tu celular!")
+                        "¡API Key de Groq activada en ZUEKO TV!"
                     }
                 },
                 onUploadWallpaperBytes = { bytes ->
@@ -1799,9 +2582,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         cached.sharpPath
                     }
                 },
-                onExportBackupJson = {
+                onExportBackupJson = { includeKey ->
                     runCatching {
-                        val json = repo.backupManager.exportBackupJson()
+                        val json = repo.backupManager.exportBackupJson(includeGroqApiKey = includeKey)
                         appendQrLog("Respaldo .json descargado en tu celular")
                         json
                     }
@@ -1815,8 +2598,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                                 }
                             }
                             repo.vodEngine.clearCatalogCache()
-                            loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
-                            loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
+                            refreshAllAddonAndCatalogRows()
                         }
                         appendQrLog("¡Configuración restaurada desde respaldo .json!")
                         "Configuración restaurada"
@@ -1824,6 +2606,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             )
         }
+    }
+
+    fun startQrMagicServer() {
+        ensureQrMagicServerInstance()
         val url = qrServer?.start().orEmpty()
         _qrServerUrl.value = url
         if (url.isNotBlank()) {
@@ -1843,7 +2629,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         emitToast(msg)
     }
 
-    // --- Settings, Device Mode, Solo Cine, Buffer, Torrent, Voice Boost, Wallpaper, Backup ---
+    // --- Settings, Preferred Languages, Groq AI, Wallpaper & Backup ---
     fun selectDeviceUiMode(mode: DeviceUiMode, showToastFeedback: Boolean = false) {
         viewModelScope.launch {
             repo.settingsRepo.setDeviceUiMode(mode)
@@ -1867,6 +2653,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             repo.settingsRepo.setBufferProfile(profile)
             emitToast("Búfer: ${profile.label}")
+        }
+    }
+
+    fun setPreferredAudioLang(lang: PreferredAudioLang) {
+        viewModelScope.launch {
+            repo.settingsRepo.setPreferredAudioLang(lang)
+            emitToast("Audio preferido: ${lang.label}")
+        }
+    }
+
+    fun setPreferredSubtitleLang(lang: PreferredSubtitleLang) {
+        viewModelScope.launch {
+            repo.settingsRepo.setPreferredSubtitleLang(lang)
+            emitToast("Subtítulos preferidos: ${lang.label}")
         }
     }
 
@@ -1950,7 +2750,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val cur = runCatching { repo.settingsRepo.settingsFlow.first() }.getOrDefault(settings.value)
         val hasCustomFile = cur.customWallpaperPath.isNotBlank() && File(cur.customWallpaperPath).exists()
 
-        // Build candidate keys: "BUNDLED:<NAME>" for all 30 native wallpapers + optional "CUSTOM"
         val allCandidates = buildList {
             BundledWallpaper.entries.forEach { add("BUNDLED:${it.name}") }
             if (hasCustomFile) add("CUSTOM")
@@ -1993,9 +2792,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val wasRandom = settings.value.randomWallpaperEnabled
             repo.settingsRepo.setPresetWallpaper(preset, keepRandomMode = false)
-            if (wasRandom) {
-                emitToast("Fondo aleatorio desactivado — fondo fijado")
-            }
+            if (wasRandom) emitToast("Fondo aleatorio desactivado — fondo fijado")
         }
     }
 
@@ -2067,17 +2864,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun saveGroqSettings(apiKey: String, model: String) {
+    fun setGroqEnabled(enabled: Boolean) {
         viewModelScope.launch {
-            repo.settingsRepo.setGroqConfig(apiKey, model)
-            emitToast("Configuración de Groq AI guardada en local")
+            repo.settingsRepo.setGroqEnabled(enabled)
+            emitToast(if (enabled) "IA Groq activada" else "IA Groq desactivada")
         }
     }
 
-    fun exportBackupToUri(uri: Uri) {
+    fun saveGroqSettings(apiKey: String, model: String) {
+        viewModelScope.launch {
+            repo.settingsRepo.setGroqConfig(apiKey, model)
+            _groqConnectionStatus.value = ""
+            emitToast("Configuración de Groq AI guardada")
+        }
+    }
+
+    fun testGroqConnection(apiKey: String, model: String) {
+        _isTestingGroq.value = true
+        _groqConnectionStatus.value = ""
+        viewModelScope.launch {
+            repo.settingsRepo.setGroqConfig(apiKey, model)
+            repo.groqAiService.testConnection(apiKey, model)
+                .onSuccess { ms ->
+                    val msg = "✓ Conexión exitosa con Groq ($model) en ${ms} ms"
+                    _groqConnectionStatus.value = msg
+                    emitToast(msg)
+                }
+                .onFailure { err ->
+                    val msg = "⚠ ${err.message ?: "Error al conectar con Groq"}"
+                    _groqConnectionStatus.value = msg
+                    emitToast(msg)
+                }
+            _isTestingGroq.value = false
+        }
+    }
+
+    fun updateGroqFeatureFlags(
+        voiceWhisper: Boolean? = null,
+        autoTranslateSynopsis: Boolean? = null,
+        smartSearch: Boolean? = null,
+        streamAssistant: Boolean? = null
+    ) {
+        viewModelScope.launch {
+            repo.settingsRepo.setGroqFeatureFlags(
+                voiceWhisper = voiceWhisper,
+                autoTranslateSynopsis = autoTranslateSynopsis,
+                smartSearch = smartSearch,
+                streamAssistant = streamAssistant
+            )
+        }
+    }
+
+    fun exportBackupToUri(uri: Uri, includeGroqKey: Boolean = false) {
         viewModelScope.launch {
             runCatching {
-                val json = repo.backupManager.exportBackupJson()
+                val json = repo.backupManager.exportBackupJson(includeGroqApiKey = includeGroqKey)
                 getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
                     out.write(json.toByteArray(Charsets.UTF_8))
                 } ?: throw IllegalStateException("No se pudo abrir el archivo destino")
@@ -2101,8 +2942,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 repo.vodEngine.clearCatalogCache()
-                loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
-                loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
+                refreshAllAddonAndCatalogRows()
             }
                 .onSuccess { emitToast("¡Copia de seguridad restaurada correctamente!") }
                 .onFailure { e -> emitToast("Error importando respaldo: ${e.message}") }
@@ -2110,12 +2950,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Smart "¿Qué veo hoy?" Roulette + Optional Groq AI Actions ---
-    fun openWhatToWatchDialog(initialMood: String = "Sorpréndeme hoy") {
+    // --- Smart "¿Qué veo hoy?" Groq Mood Roulette + Local 7.0+ Fallback ---
+    fun openWhatToWatchDialog() {
         _showAiDialog.value = true
-        spinRouletteInternal(_rouletteFilter.value)
-        if (settings.value.groqApiKey.isNotBlank() && _aiRecommendations.value.isEmpty()) {
-            requestAiRecommendations(initialMood)
+        _aiError.value = ""
+        if (settings.value.isGroqReady) {
+            requestGroqMoodRoulette(_selectedMoodChip.value)
+        } else {
+            spinRouletteInternal(_rouletteFilter.value)
         }
     }
 
@@ -2126,6 +2968,90 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun selectRouletteFilter(mode: RouletteFilterMode) {
         _rouletteFilter.value = mode
         spinRouletteInternal(mode)
+    }
+
+    fun selectMoodChipAndRecommend(mood: GroqMoodChip) {
+        _selectedMoodChip.value = mood
+        requestGroqMoodRoulette(mood)
+    }
+
+    fun requestAnotherGroqMoodSuggestion() {
+        requestGroqMoodRoulette(_selectedMoodChip.value)
+    }
+
+    private fun requestGroqMoodRoulette(mood: GroqMoodChip) {
+        val s = settings.value
+        if (!s.isGroqReady) {
+            spinRouletteInternal(_rouletteFilter.value)
+            return
+        }
+        _isLoadingAi.value = true
+        _aiError.value = ""
+
+        viewModelScope.launch {
+            // Lightweight max-15 taste summary from Continue Watching, Watched & Mi Lista
+            val tasteTitles = buildList {
+                continueWatching.value.take(5).forEach { add(it.seriesName.ifBlank { it.title }) }
+                vodWatchlist.value.take(6).forEach { add(it.title) }
+                watchProgressMap.value.values.filter { it.isCompleted }.take(4).forEach { add(it.seriesName.ifBlank { it.title }) }
+            }.map { it.trim() }.filter { it.isNotBlank() }.distinct().take(15)
+
+            repo.groqAiService.recommendMoodRoulette(
+                apiKey = s.groqApiKey,
+                model = s.groqModel,
+                mood = mood,
+                userTasteTitles = tasteTitles,
+                excludedTitles = rouletteExcludedTitles
+            ).onSuccess { sug ->
+                rouletteExcludedTitles.add(sug.title)
+                if (sug.originalTitle.isNotBlank()) rouletteExcludedTitles.add(sug.originalTitle)
+
+                val addons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
+                val matchedCard = resolveSemanticSuggestionToCard(sug, s.tmdbApiKey, addons, s.hideBaseCatalog)
+                if (matchedCard != null) {
+                    _currentRoulettePick.value = RoulettePick(
+                        key = "ai_${matchedCard.primaryMetaId}",
+                        title = matchedCard.title,
+                        mediaType = matchedCard.mediaType,
+                        posterUrl = matchedCard.posterUrl,
+                        backdropUrl = matchedCard.backdropUrl,
+                        year = matchedCard.year.ifBlank { sug.year },
+                        rating = matchedCard.rating,
+                        genre = matchedCard.genre,
+                        synopsis = matchedCard.synopsis,
+                        aiReason = sug.reason,
+                        sourceLabel = "Groq AI • ${mood.label}",
+                        vodCard = matchedCard
+                    )
+                } else {
+                    // Fallback card searchable on click
+                    val fallbackCard = VodCatalogCardItem(
+                        id = sug.originalTitle.ifBlank { sug.title },
+                        mediaType = sug.mediaType,
+                        title = sug.title,
+                        posterUrl = "",
+                        year = sug.year,
+                        aiReason = sug.reason
+                    )
+                    _currentRoulettePick.value = RoulettePick(
+                        key = "ai_${sug.title}",
+                        title = sug.title,
+                        mediaType = sug.mediaType,
+                        posterUrl = "",
+                        year = sug.year,
+                        aiReason = sug.reason,
+                        sourceLabel = "Groq AI • ${mood.label}",
+                        vodCard = fallbackCard
+                    )
+                }
+            }.onFailure { err ->
+                _aiError.value = err.message ?: "Error consultando IA — mostrando sugerencia local"
+                if (_currentRoulettePick.value == null) {
+                    spinRouletteInternal(_rouletteFilter.value)
+                }
+            }
+            _isLoadingAi.value = false
+        }
     }
 
     fun spinRouletteAgain() {
@@ -2143,7 +3069,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val numeric = parseNumericRating(card.rating)
             if (requireHighRating && numeric > 0.0 && numeric < 7.0) return
             if (requireHighRating && card.rating.isBlank()) return
-            val dedupKey = card.imdbId.takeIf { it.startsWith("tt") } ?: "vod_${card.effectiveId}"
+            val dedupKey = card.imdbId.takeIf { it.startsWith("tt") } ?: "vod_${card.primaryMetaId}"
             if (!candidates.containsKey(dedupKey)) {
                 candidates[dedupKey] = RoulettePick(
                     key = dedupKey,
@@ -2161,12 +3087,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // 1. Watchlist ("Mi Lista")
         if (mode == RouletteFilterMode.MY_LIST || mode == RouletteFilterMode.ALL) {
             vodWatchlist.value.forEach { wl ->
                 val card = VodCatalogCardItem(
                     id = wl.imdbId,
-                    imdbId = wl.imdbId,
+                    imdbId = wl.imdbId.takeIf { it.startsWith("tt") }.orEmpty(),
+                    rawCatalogType = wl.rawType,
                     mediaType = wl.mediaType,
                     title = wl.title,
                     posterUrl = wl.posterUrl,
@@ -2174,7 +3100,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     year = wl.year,
                     rating = wl.rating,
                     genre = wl.genre,
-                    synopsis = wl.synopsis
+                    synopsis = wl.synopsis,
+                    sourceAddonId = wl.sourceAddonId
                 )
                 addVodCardCandidate(card, "Mi Lista", requireHighRating = false)
             }
@@ -2199,7 +3126,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // 2. Active Catalog Rows (7.0+ rated gems first)
         if (mode != RouletteFilterMode.MY_LIST) {
             if (mode == RouletteFilterMode.ALL || mode == RouletteFilterMode.MOVIES) {
                 movieCatalogRows.value.forEach { row ->
@@ -2235,20 +3161,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            // Fallback if add-on rows omit rating strings so roulette is never empty when catalog has items
             if (candidates.isEmpty()) {
-                if (mode == RouletteFilterMode.ALL || mode == RouletteFilterMode.MOVIES) {
-                    movieCatalogRows.value.forEach { row ->
-                        row.items.take(25).forEach { card ->
-                            addVodCardCandidate(card, row.title, requireHighRating = false)
-                        }
-                    }
-                }
-                if (mode == RouletteFilterMode.ALL || mode == RouletteFilterMode.SERIES) {
-                    seriesCatalogRows.value.forEach { row ->
-                        row.items.take(25).forEach { card ->
-                            addVodCardCandidate(card, row.title, requireHighRating = false)
-                        }
+                (homeAddonRows.value + movieCatalogRows.value + seriesCatalogRows.value).forEach { row ->
+                    row.items.take(20).forEach { card ->
+                        addVodCardCandidate(card, row.title, requireHighRating = false)
                     }
                 }
             }
@@ -2271,7 +3187,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun watchRoulettePick(pick: RoulettePick) {
         _showAiDialog.value = false
         if (pick.vodCard != null) {
-            openVodCatalogItem(pick.vodCard)
+            if (pick.vodCard.id.startsWith("tt") || pick.vodCard.id.contains(':')) {
+                openVodCatalogItem(pick.vodCard)
+            } else {
+                _currentDestination.value = AppDestination.HOME
+                _searchQuery.value = pick.title
+            }
             return
         }
         if (pick.m3uStreamKey.isNotBlank()) {
@@ -2279,38 +3200,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val item = repo.dao.getItemByKey(pick.m3uStreamKey)
                 if (item != null) {
                     openItemDetail(item)
-                }
-            }
-        }
-    }
-
-    fun requestAiRecommendations(mood: String) {
-        val s = settings.value
-        _isLoadingAi.value = true
-        _aiError.value = ""
-        viewModelScope.launch {
-            repo.askWhatToWatch(s.groqApiKey, s.groqModel, mood)
-                .onSuccess { recs -> _aiRecommendations.value = recs }
-                .onFailure { err -> _aiError.value = err.message ?: "Error consultando Groq AI" }
-            _isLoadingAi.value = false
-        }
-    }
-
-    fun playAiRecommendation(rec: AiRecommendation) {
-        viewModelScope.launch {
-            val item = repo.dao.getItemByKey(rec.streamKey)
-            if (item != null) {
-                _showAiDialog.value = false
-                if (item.mediaType == MediaType.SERIES && item.streamUrl.isBlank()) {
-                    _currentDestination.value = AppDestination.SERIES
-                    _seriesSectionFilter.value = VodSectionFilter.MY_M3U
-                    val grp = seriesGroups.value.firstOrNull {
-                        it.seriesName.equals(item.seriesName, ignoreCase = true) ||
-                            it.representativeKey == item.streamKey
-                    }
-                    if (grp != null) openSeriesGroup(grp)
-                } else {
-                    playMediaItem(item)
                 }
             }
         }
@@ -2383,6 +3272,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        voiceRecorder.cancelAndCleanup()
         qrServer?.stop()
         repo.torrentEngine.stopStream(cleanFiles = true)
     }

@@ -44,15 +44,18 @@ interface ZuekoDao {
         deleteSourceById(sourceId)
     }
 
-    // --- VOD Add-ons (Open HTTP/JSON Protocol) ---
-    @Query("SELECT * FROM vod_addons ORDER BY installedAt ASC")
+    // --- VOD Add-ons (Universal Stremio Open HTTP/JSON Protocol) ---
+    @Query("SELECT * FROM vod_addons ORDER BY sortOrder ASC, installedAt ASC")
     fun observeVodAddons(): Flow<List<VodAddonEntity>>
 
-    @Query("SELECT * FROM vod_addons ORDER BY installedAt ASC")
+    @Query("SELECT * FROM vod_addons ORDER BY sortOrder ASC, installedAt ASC")
     suspend fun getAllVodAddons(): List<VodAddonEntity>
 
-    @Query("SELECT * FROM vod_addons WHERE isEnabled = 1 ORDER BY installedAt ASC")
+    @Query("SELECT * FROM vod_addons WHERE isEnabled = 1 ORDER BY sortOrder ASC, installedAt ASC")
     suspend fun getEnabledVodAddons(): List<VodAddonEntity>
+
+    @Query("SELECT * FROM vod_addons WHERE id = :id LIMIT 1")
+    suspend fun getVodAddonById(id: Long): VodAddonEntity?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertVodAddon(addon: VodAddonEntity): Long
@@ -60,8 +63,18 @@ interface ZuekoDao {
     @Query("UPDATE vod_addons SET isEnabled = :enabled WHERE id = :addonRowId")
     suspend fun setVodAddonEnabled(addonRowId: Long, enabled: Boolean)
 
+    @Query("UPDATE vod_addons SET sortOrder = :sortOrder WHERE id = :addonRowId")
+    suspend fun updateVodAddonSortOrder(addonRowId: Long, sortOrder: Int)
+
     @Query("DELETE FROM vod_addons WHERE id = :addonRowId")
     suspend fun deleteVodAddon(addonRowId: Long)
+
+    // --- AI Translated Synopsis Local Cache ---
+    @Query("SELECT synopsisEs FROM ai_synopsis_cache WHERE itemId = :itemId LIMIT 1")
+    suspend fun getCachedAiSynopsis(itemId: String): String?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertCachedAiSynopsis(entry: AiSynopsisCacheEntity)
 
     // --- VOD Watchlist ("Mi Lista") ---
     @Query("SELECT * FROM vod_watchlist ORDER BY addedAt DESC")

@@ -76,6 +76,8 @@ data class WatchProgressEntity(
     val isCompleted: Boolean = false,
     val updatedAt: Long = System.currentTimeMillis(),
     val imdbId: String = "",
+    val rawType: String = "",
+    val sourceAddonId: Long = 0L,
     val backdropUrl: String = "",
     val addonName: String = "",
     val headersJson: String = "",
@@ -97,7 +99,14 @@ data class VodAddonEntity(
     val supportsStream: Boolean = true,
     val supportsSubtitles: Boolean = false,
     val supportsCatalog: Boolean = false,
+    val supportsMeta: Boolean = false,
+    val supportsConfigure: Boolean = false,
+    val configurationRequired: Boolean = false,
+    val typesJson: String = "[]",
+    val idPrefixesJson: String = "[]",
+    val resourcesDetailJson: String = "[]",
     val catalogSpecsJson: String = "[]",
+    val sortOrder: Int = 0,
     val isEnabled: Boolean = true,
     val installedAt: Long = System.currentTimeMillis()
 )
@@ -105,6 +114,8 @@ data class VodAddonEntity(
 @Entity(tableName = "vod_watchlist")
 data class VodWatchlistEntity(
     @PrimaryKey val imdbId: String,
+    val rawType: String = "",
+    val sourceAddonId: Long = 0L,
     val mediaType: MediaType,
     val title: String,
     val posterUrl: String = "",
@@ -114,6 +125,13 @@ data class VodWatchlistEntity(
     val genre: String = "",
     val synopsis: String = "",
     val addedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "ai_synopsis_cache")
+data class AiSynopsisCacheEntity(
+    @PrimaryKey val itemId: String,
+    val synopsisEs: String,
+    val updatedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "category_prefs")

@@ -22,7 +22,7 @@ class BackupManager(
     private val settingsRepo: AppSettingsRepository
 ) {
 
-    suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
+    suspend fun exportBackupJson(includeGroqApiKey: Boolean = false): String = withContext(Dispatchers.IO) {
         val settings: AppSettingsState = settingsRepo.settingsFlow.first()
         val sources = dao.getAllSources()
         val vodAddons = dao.getAllVodAddons()
@@ -33,7 +33,7 @@ class BackupManager(
 
         val root = JSONObject()
         root.put("app", "ZUEKO TV")
-        root.put("backupVersion", 4)
+        root.put("backupVersion", 5)
         root.put("exportedAt", System.currentTimeMillis())
 
         val settingsJson = JSONObject()
@@ -43,6 +43,8 @@ class BackupManager(
             .put("bufferProfile", settings.bufferProfile.name)
             .put("torrentMaxPeers", settings.torrentMaxPeers)
             .put("voiceBoostEnabled", settings.voiceBoostEnabled)
+            .put("preferredAudioLang", settings.preferredAudioLang.name)
+            .put("preferredSubtitleLang", settings.preferredSubtitleLang.name)
             .put("subtitleSize", settings.subtitleSize.name)
             .put("subtitleColor", settings.subtitleColor.name)
             .put("subtitleBg", settings.subtitleBg.name)
@@ -57,7 +59,16 @@ class BackupManager(
             .put("dynamicAccentEnabled", settings.dynamicAccentEnabled)
             .put("enableRealBlurAndroid12", settings.enableRealBlurAndroid12)
             .put("parentalPinHash", settings.parentalPinHash)
+            .put("groqEnabled", settings.groqEnabled)
+            .put("groqModel", settings.groqModel)
+            .put("groqVoiceWhisperEnabled", settings.groqVoiceWhisperEnabled)
+            .put("groqAutoTranslateSynopsis", settings.groqAutoTranslateSynopsis)
+            .put("groqSmartSearchEnabled", settings.groqSmartSearchEnabled)
+            .put("groqStreamAssistantEnabled", settings.groqStreamAssistantEnabled)
             .put("autoSyncHours", settings.autoSyncHours)
+        if (includeGroqApiKey && settings.groqApiKey.isNotBlank()) {
+            settingsJson.put("groqApiKey", settings.groqApiKey)
+        }
         root.put("settings", settingsJson)
 
         val sourcesArr = JSONArray()
@@ -90,7 +101,14 @@ class BackupManager(
                     .put("supportsStream", a.supportsStream)
                     .put("supportsSubtitles", a.supportsSubtitles)
                     .put("supportsCatalog", a.supportsCatalog)
+                    .put("supportsMeta", a.supportsMeta)
+                    .put("supportsConfigure", a.supportsConfigure)
+                    .put("configurationRequired", a.configurationRequired)
+                    .put("typesJson", a.typesJson)
+                    .put("idPrefixesJson", a.idPrefixesJson)
+                    .put("resourcesDetailJson", a.resourcesDetailJson)
                     .put("catalogSpecsJson", a.catalogSpecsJson)
+                    .put("sortOrder", a.sortOrder)
                     .put("isEnabled", a.isEnabled)
             )
         }
@@ -101,6 +119,8 @@ class BackupManager(
             wlArr.put(
                 JSONObject()
                     .put("imdbId", wl.imdbId)
+                    .put("rawType", wl.rawType)
+                    .put("sourceAddonId", wl.sourceAddonId)
                     .put("mediaType", wl.mediaType.name)
                     .put("title", wl.title)
                     .put("posterUrl", wl.posterUrl)
@@ -124,6 +144,8 @@ class BackupManager(
                 JSONObject()
                     .put("streamKey", wp.streamKey)
                     .put("imdbId", wp.imdbId)
+                    .put("rawType", wp.rawType)
+                    .put("sourceAddonId", wp.sourceAddonId)
                     .put("title", wp.title)
                     .put("subtitle", wp.subtitle)
                     .put("seriesName", wp.seriesName)
@@ -167,6 +189,7 @@ class BackupManager(
             val root = JSONObject(rawJson)
 
             root.optJSONObject("settings")?.let { s ->
+                val importedGroqKey = if (s.has("groqApiKey")) s.optString("groqApiKey").trim() else null
                 settingsRepo.restoreFromBackup(
                     deviceUiMode = s.optString("deviceUiMode", ""),
                     cineOnlyMode = s.optBoolean("cineOnlyMode", false),
@@ -174,6 +197,8 @@ class BackupManager(
                     bufferProfile = s.optString("bufferProfile", ""),
                     torrentMaxPeers = s.optInt("torrentMaxPeers", 50),
                     voiceBoostEnabled = s.optBoolean("voiceBoostEnabled", false),
+                    preferredAudioLang = s.optString("preferredAudioLang", ""),
+                    preferredSubtitleLang = s.optString("preferredSubtitleLang", ""),
                     subtitleSize = s.optString("subtitleSize", ""),
                     subtitleColor = s.optString("subtitleColor", ""),
                     subtitleBg = s.optString("subtitleBg", ""),
@@ -188,6 +213,13 @@ class BackupManager(
                     dynamicAccentEnabled = s.optBoolean("dynamicAccentEnabled", true),
                     enableRealBlur = s.optBoolean("enableRealBlurAndroid12", true),
                     parentalPinHash = s.optString("parentalPinHash", ""),
+                    groqEnabled = s.optBoolean("groqEnabled", true),
+                    groqApiKey = importedGroqKey,
+                    groqModel = s.optString("groqModel", ""),
+                    groqVoiceWhisperEnabled = s.optBoolean("groqVoiceWhisperEnabled", true),
+                    groqAutoTranslateSynopsis = s.optBoolean("groqAutoTranslateSynopsis", true),
+                    groqSmartSearchEnabled = s.optBoolean("groqSmartSearchEnabled", true),
+                    groqStreamAssistantEnabled = s.optBoolean("groqStreamAssistantEnabled", true),
                     autoSyncHours = s.optInt("autoSyncHours", 12)
                 )
             }
@@ -237,7 +269,14 @@ class BackupManager(
                         supportsStream = a.optBoolean("supportsStream", true),
                         supportsSubtitles = a.optBoolean("supportsSubtitles", false),
                         supportsCatalog = a.optBoolean("supportsCatalog", false),
+                        supportsMeta = a.optBoolean("supportsMeta", false),
+                        supportsConfigure = a.optBoolean("supportsConfigure", false),
+                        configurationRequired = a.optBoolean("configurationRequired", false),
+                        typesJson = a.optString("typesJson", "[]"),
+                        idPrefixesJson = a.optString("idPrefixesJson", "[]"),
+                        resourcesDetailJson = a.optString("resourcesDetailJson", "[]"),
                         catalogSpecsJson = a.optString("catalogSpecsJson", "[]"),
+                        sortOrder = a.optInt("sortOrder", i),
                         isEnabled = a.optBoolean("isEnabled", true)
                     )
                 )
@@ -252,6 +291,8 @@ class BackupManager(
                 wlList.add(
                     VodWatchlistEntity(
                         imdbId = imdbId,
+                        rawType = w.optString("rawType"),
+                        sourceAddonId = w.optLong("sourceAddonId", 0L),
                         mediaType = runCatching { MediaType.valueOf(w.optString("mediaType")) }
                             .getOrDefault(MediaType.MOVIE),
                         title = w.optString("title"),
@@ -277,6 +318,8 @@ class BackupManager(
                     WatchProgressEntity(
                         streamKey = key,
                         imdbId = w.optString("imdbId"),
+                        rawType = w.optString("rawType"),
+                        sourceAddonId = w.optLong("sourceAddonId", 0L),
                         title = w.optString("title"),
                         subtitle = w.optString("subtitle"),
                         seriesName = w.optString("seriesName"),

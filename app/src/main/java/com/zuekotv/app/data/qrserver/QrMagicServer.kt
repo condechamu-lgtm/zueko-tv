@@ -15,13 +15,16 @@ import java.io.ByteArrayOutputStream
 import java.io.OutputStream
 import java.net.ServerSocket
 import java.net.Socket
+import java.net.URLDecoder
+import java.net.URLEncoder
 
 class QrMagicServer(
     private val onAddM3uUrl: suspend (name: String, url: String, epgUrl: String, ua: UserAgentPreset) -> Result<Int>,
     private val onAddM3uContent: suspend (name: String, content: String, ua: UserAgentPreset) -> Result<Int>,
-    private val onAddVodAddonUrl: suspend (manifestUrl: String) -> Result<String>,
+    private val onAddOrUpdateVodAddonUrl: suspend (manifestUrl: String, replaceAddonId: Long?) -> Result<String>,
+    private val onSetGroqApiKey: suspend (apiKey: String) -> Result<String>,
     private val onUploadWallpaperBytes: suspend (bytes: ByteArray) -> Result<String>,
-    private val onExportBackupJson: suspend () -> Result<String>,
+    private val onExportBackupJson: suspend (includeGroqKey: Boolean) -> Result<String>,
     private val onImportBackupJson: suspend (rawJson: String) -> Result<String>
 ) {
     private var serverSocket: ServerSocket? = null
@@ -36,6 +39,14 @@ class QrMagicServer(
             val ip = QrCodeGenerator.findLocalLanIp()
             return if (activePort > 0) "http://$ip:$activePort" else ""
         }
+
+    fun buildAddonConfigureBridgeUrl(addonId: Long, addonName: String, configureUrl: String): String {
+        val base = start()
+        if (base.isBlank()) return configureUrl
+        val encName = runCatching { URLEncoder.encode(addonName, "UTF-8") }.getOrElse { addonName }
+        val encUrl = runCatching { URLEncoder.encode(configureUrl, "UTF-8") }.getOrElse { configureUrl }
+        return "$base/addon-config?id=$addonId&name=$encName&url=$encUrl"
+    }
 
     fun start(): String {
         if (serverSocket != null && serverSocket?.isClosed == false) {
@@ -98,7 +109,9 @@ class QrMagicServer(
             val requestLine = lines.firstOrNull().orEmpty()
             val parts = requestLine.split(" ")
             val method = parts.getOrNull(0)?.uppercase().orEmpty()
-            val path = parts.getOrNull(1)?.substringBefore('?').orEmpty()
+            val rawTarget = parts.getOrNull(1).orEmpty()
+            val path = rawTarget.substringBefore('?')
+            val queryParams = parseQueryParams(rawTarget.substringAfter('?', ""))
 
             var contentLength = 0
             for (line in lines.drop(1)) {
@@ -122,8 +135,21 @@ class QrMagicServer(
                     writeResponse(output, 200, "text/html; charset=utf-8", PORTAL_HTML)
                 }
 
+                method == "GET" && path == "/addon-config" -> {
+                    val addonId = queryParams["id"]?.toLongOrNull() ?: 0L
+                    val addonName = queryParams["name"].orEmpty().ifBlank { "Add-on VOD" }
+                    val cfgUrl = queryParams["url"].orEmpty()
+                    writeResponse(
+                        output = output,
+                        status = 200,
+                        contentType = "text/html; charset=utf-8",
+                        body = buildAddonConfigureBridgeHtml(addonId, addonName, cfgUrl)
+                    )
+                }
+
                 method == "GET" && path == "/api/backup/export" -> {
-                    val res = onExportBackupJson()
+                    val includeKey = queryParams["includeGroqKey"] == "1" || queryParams["includeGroqKey"] == "true"
+                    val res = onExportBackupJson(includeKey)
                     res.fold(
                         onSuccess = { jsonText ->
                             writeResponse(
@@ -194,18 +220,34 @@ class QrMagicServer(
                 method == "POST" && path == "/api/addon" -> {
                     val json = runCatching { JSONObject(bodyString) }.getOrDefault(JSONObject())
                     val manifestUrl = json.optString("manifestUrl").trim()
+                    val replaceAddonId = json.optLong("replaceAddonId", 0L).takeIf { it > 0L }
                     if (manifestUrl.isBlank()) {
-                        writeJson(output, 400, false, "Pega una URL manifest.json válida")
+                        writeJson(output, 400, false, "Pega una URL stremio:// o manifest.json válida")
                         return
                     }
-                    val res = onAddVodAddonUrl(manifestUrl)
+                    val res = onAddOrUpdateVodAddonUrl(manifestUrl, replaceAddonId)
                     res.fold(
                         onSuccess = { addonName ->
-                            writeJson(output, 200, true, "¡Add-on VOD \"$addonName\" instalado en ZUEKO TV!")
+                            val actionWord = if (replaceAddonId != null) "actualizado" else "instalado"
+                            writeJson(output, 200, true, "¡Add-on \"$addonName\" $actionWord en ZUEKO TV!")
                         },
                         onFailure = { err ->
                             writeJson(output, 500, false, err.message ?: "Error validando manifest.json")
                         }
+                    )
+                }
+
+                method == "POST" && path == "/api/groq-key" -> {
+                    val json = runCatching { JSONObject(bodyString) }.getOrDefault(JSONObject())
+                    val key = json.optString("apiKey").trim()
+                    if (key.isBlank()) {
+                        writeJson(output, 400, false, "Pega tu API Key de Groq (gsk_...)")
+                        return
+                    }
+                    val res = onSetGroqApiKey(key)
+                    res.fold(
+                        onSuccess = { msg -> writeJson(output, 200, true, msg) },
+                        onFailure = { err -> writeJson(output, 500, false, err.message ?: "Error guardando API Key") }
                     )
                 }
 
@@ -233,6 +275,20 @@ class QrMagicServer(
                 }
             }
         }
+    }
+
+    private fun parseQueryParams(rawQuery: String): Map<String, String> {
+        if (rawQuery.isBlank()) return emptyMap()
+        val out = HashMap<String, String>()
+        for (pair in rawQuery.split('&')) {
+            val idx = pair.indexOf('=')
+            if (idx > 0) {
+                val k = runCatching { URLDecoder.decode(pair.substring(0, idx), "UTF-8") }.getOrElse { pair.substring(0, idx) }
+                val v = runCatching { URLDecoder.decode(pair.substring(idx + 1), "UTF-8") }.getOrElse { pair.substring(idx + 1) }
+                out[k] = v
+            }
+        }
+        return out
     }
 
     private fun writeJson(output: OutputStream, status: Int, ok: Boolean, message: String) {
@@ -266,6 +322,80 @@ class QrMagicServer(
     }
 
     companion object {
+        private fun escapeHtml(s: String): String = s
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+
+        private fun buildAddonConfigureBridgeHtml(addonId: Long, addonName: String, configureUrl: String): String {
+            val safeName = escapeHtml(addonName)
+            val safeUrl = escapeHtml(configureUrl)
+            return """
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Configurar $safeName — ZUEKO TV</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
+  body { margin: 0; padding: 20px; background: radial-gradient(circle at top right, #1e1b4b, #050816 65%); color: #f8fafc; min-height: 100vh; }
+  .wrap { max-width: 500px; margin: 0 auto; }
+  .card { background: rgba(30, 41, 59, 0.62); border: 1px solid rgba(255,255,255,0.18); border-radius: 18px; padding: 18px; margin-bottom: 16px; backdrop-filter: blur(14px); }
+  h1 { margin: 0 0 6px; font-size: 22px; color: #38bdf8; }
+  p { margin: 6px 0 12px; color: #cbd5e1; font-size: 14px; line-height: 1.45; }
+  input { width: 100%; padding: 12px; border-radius: 10px; border: 1px solid rgba(255,255,255,0.22); background: rgba(15,23,42,0.8); color: #fff; font-size: 14px; }
+  button, .btn-link { display: block; text-align: center; text-decoration: none; margin-top: 12px; width: 100%; padding: 13px; border: 0; border-radius: 12px; background: linear-gradient(90deg, #0284c7, #7c3aed); color: #fff; font-weight: 700; font-size: 14px; cursor: pointer; }
+  .btn-outline { background: rgba(15,23,42,0.85); border: 1px solid rgba(56,189,248,0.55); }
+  #toast { margin-top: 14px; padding: 12px; border-radius: 12px; display: none; font-weight: 600; text-align: center; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="card">
+    <h1>Configurar: $safeName</h1>
+    <p>1. Abre la página de configuración del add-on, elige tus opciones/idiomas y copia el enlace de instalación (<code>stremio://...</code> o <code>https://.../manifest.json</code>).</p>
+    <a class="btn-link btn-outline" href="$safeUrl" target="_blank" rel="noopener">Abrir página /configure del Add-on &nearr;</a>
+  </div>
+  <div class="card">
+    <p>2. Pega aquí el enlace generado para actualizar el add-on al instante en tu ZUEKO TV:</p>
+    <input id="cfgManifest" placeholder="stremio://... o https://.../manifest.json" />
+    <button onclick="applyConfig(this)">Actualizar Add-on en el TV</button>
+    <div id="toast"></div>
+  </div>
+</div>
+<script>
+async function applyConfig(btn) {
+  const val = document.getElementById('cfgManifest').value.trim();
+  const t = document.getElementById('toast');
+  if (!val) { t.style.display='block'; t.style.background='#dc2626'; t.textContent='Pega el enlace primero'; return; }
+  btn.disabled = true;
+  try {
+    const r = await fetch('/api/addon', {
+      method: 'POST',
+      headers: {'Content-Type':'application/json'},
+      body: JSON.stringify({ manifestUrl: val, replaceAddonId: $addonId })
+    });
+    const d = await r.json();
+    t.style.display = 'block';
+    t.style.background = d.ok ? '#059669' : '#dc2626';
+    t.textContent = d.message || 'Listo';
+  } catch (e) {
+    t.style.display = 'block';
+    t.style.background = '#dc2626';
+    t.textContent = 'Error conectando con el TV';
+  } finally {
+    btn.disabled = false;
+  }
+}
+</script>
+</body>
+</html>
+            """.trimIndent()
+        }
+
         private val PORTAL_HTML = """
 <!DOCTYPE html>
 <html lang="es">
@@ -293,11 +423,12 @@ class QrMagicServer(
   }
   h2 { margin: 0 0 12px; font-size: 16px; color: #38bdf8; }
   label { display: block; font-size: 12px; color: #cbd5e1; margin: 10px 0 4px; }
-  input, select {
+  input:not([type="checkbox"]), select {
     width: 100%; padding: 11px 12px; border-radius: 10px;
     border: 1px solid rgba(255,255,255,0.18);
     background: rgba(15,23,42,0.75); color: #fff; font-size: 14px;
   }
+  .chk-row { display: flex; align-items: center; gap: 8px; margin-top: 10px; font-size: 13px; color: #cbd5e1; }
   button, .btn-link {
     display: block; text-align: center; text-decoration: none;
     margin-top: 12px; width: 100%; padding: 12px; border: 0; border-radius: 12px;
@@ -320,7 +451,7 @@ class QrMagicServer(
 <div class="wrap">
   <div class="brand">
     <h1>ZUEKO TV</h1>
-    <p>Enviar M3U, Add-on VOD, Fondo o Respaldo .json &rarr; TV</p>
+    <p>Enviar M3U, Add-on VOD, API Key Groq, Fondo o Respaldo &rarr; TV</p>
   </div>
 
   <div class="card">
@@ -351,15 +482,26 @@ class QrMagicServer(
   </div>
 
   <div class="card">
-    <h2>3. Enviar Fondo Personalizado (Liquid Glass)</h2>
+    <h2>3. Enviar API Key de IA Groq (Opcional)</h2>
+    <label>Clave Groq (gsk_...) para dictado por voz Whisper, traducción y recomendaciones</label>
+    <input id="groqKey" type="password" placeholder="gsk_..." autocomplete="off" />
+    <button onclick="sendGroqKey(this)">Guardar API Key Groq en el TV</button>
+  </div>
+
+  <div class="card">
+    <h2>4. Enviar Fondo Personalizado (Liquid Glass)</h2>
     <label>Elige cualquier imagen de tu galería</label>
     <input type="file" id="bgFile" accept="image/*" />
     <button onclick="sendWallpaper(this)">Aplicar Fondo en el TV</button>
   </div>
 
   <div class="card">
-    <h2>4. Respaldo / Restauración de Configuración (.json)</h2>
-    <a class="btn-link btn-secondary" href="/api/backup/export" download="zueko-tv-config.json">Descargar configuración del TV (.json)</a>
+    <h2>5. Respaldo / Restauración de Configuración (.json)</h2>
+    <label class="chk-row">
+      <input type="checkbox" id="incGroqKey" />
+      <span>Incluir API Key de Groq en el archivo .json</span>
+    </label>
+    <button class="btn-secondary" onclick="downloadBackup()">Descargar configuración del TV (.json)</button>
     <label style="margin-top:14px">Restaurar archivo .json en el TV:</label>
     <input type="file" id="backupFile" accept=".json,application/json" />
     <button onclick="sendBackupJson(this)">Restaurar Configuración en el TV</button>
@@ -413,6 +555,15 @@ function sendAddon(btn) {
   postJson('/api/addon', {
     manifestUrl: document.getElementById('addonUrl').value
   }, btn);
+}
+function sendGroqKey(btn) {
+  postJson('/api/groq-key', {
+    apiKey: document.getElementById('groqKey').value
+  }, btn);
+}
+function downloadBackup() {
+  const inc = document.getElementById('incGroqKey').checked ? '1' : '0';
+  window.location.href = '/api/backup/export?includeGroqKey=' + inc;
 }
 function sendWallpaper(btn) {
   const f = document.getElementById('bgFile').files[0];

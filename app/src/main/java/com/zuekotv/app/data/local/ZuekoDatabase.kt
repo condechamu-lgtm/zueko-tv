@@ -42,10 +42,11 @@ class ZuekoTypeConverters {
         WatchProgressEntity::class,
         VodAddonEntity::class,
         VodWatchlistEntity::class,
+        AiSynopsisCacheEntity::class,
         CategoryPrefEntity::class,
         EpgProgramEntity::class
     ],
-    version = 3,
+    version = 4,
     exportSchema = false
 )
 @TypeConverters(ZuekoTypeConverters::class)
@@ -198,6 +199,35 @@ abstract class ZuekoDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_3_4 = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `vod_addons` ADD COLUMN `supportsMeta` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `vod_addons` ADD COLUMN `supportsConfigure` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `vod_addons` ADD COLUMN `configurationRequired` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `vod_addons` ADD COLUMN `typesJson` TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE `vod_addons` ADD COLUMN `idPrefixesJson` TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE `vod_addons` ADD COLUMN `resourcesDetailJson` TEXT NOT NULL DEFAULT '[]'")
+                db.execSQL("ALTER TABLE `vod_addons` ADD COLUMN `sortOrder` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE `vod_watchlist` ADD COLUMN `rawType` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `vod_watchlist` ADD COLUMN `sourceAddonId` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE `watch_progress` ADD COLUMN `rawType` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `watch_progress` ADD COLUMN `sourceAddonId` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_synopsis_cache` (
+                        `itemId` TEXT NOT NULL,
+                        `synopsisEs` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`itemId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): ZuekoDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -205,7 +235,7 @@ abstract class ZuekoDatabase : RoomDatabase() {
                     ZuekoDatabase::class.java,
                     "zueko_tv.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

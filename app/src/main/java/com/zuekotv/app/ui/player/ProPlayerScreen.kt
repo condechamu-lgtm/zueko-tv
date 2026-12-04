@@ -87,18 +87,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import android.graphics.Typeface
+import android.util.TypedValue
+import android.view.LayoutInflater
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.ui.window.Dialog
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -106,16 +113,28 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.source.MergingMediaSource
 import androidx.media3.exoplayer.source.ProgressiveMediaSource
+import androidx.media3.exoplayer.source.SingleSampleMediaSource
 import androidx.media3.extractor.DefaultExtractorsFactory
 import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import androidx.media3.extractor.ts.TsExtractor
 import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
+import coil.imageLoader
+import com.zuekotv.app.R
 import com.zuekotv.app.data.model.AspectRatioMode
+import com.zuekotv.app.data.model.BufferProfile
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.PlaybackRequest
+import com.zuekotv.app.data.model.SubtitleBgOption
+import com.zuekotv.app.data.model.SubtitleColorOption
+import com.zuekotv.app.data.model.SubtitleSizeOption
+import com.zuekotv.app.data.model.VodDetailedMeta
+import com.zuekotv.app.data.model.VodEpisodeInfo
 import com.zuekotv.app.ui.components.GlassButton
+import com.zuekotv.app.ui.components.GlassFilterChip
 import com.zuekotv.app.ui.components.GlassFocusableCard
 import com.zuekotv.app.ui.components.GlassIconButton
 import com.zuekotv.app.ui.components.GlassPanel
@@ -156,6 +175,16 @@ private fun buildExtractorsFactory(): DefaultExtractorsFactory {
         .setTsExtractorTimestampSearchBytes(1500 * TsExtractor.TS_PACKET_SIZE)
 }
 
+private fun guessSubtitleMimeType(url: String): String {
+    val clean = url.lowercase().substringBefore('?')
+    return when {
+        clean.endsWith(".vtt") -> MimeTypes.TEXT_VTT
+        clean.endsWith(".ass") || clean.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+        clean.endsWith(".ttml") || clean.endsWith(".dfxp") -> MimeTypes.APPLICATION_TTML
+        else -> MimeTypes.APPLICATION_SUBRIP
+    }
+}
+
 @OptIn(UnstableApi::class)
 private fun buildIptvMediaSource(
     request: PlaybackRequest,
@@ -169,7 +198,6 @@ private fun buildIptvMediaSource(
         useVlcFallbackUa = useVlcFallbackUa
     )
 
-    // Smart IPTV live `.m3u8` <-> `.ts` swap on progressive fallback if live m3u8 failed
     val targetUrl = if (
         stage == SourceFallbackStage.FORCE_PROGRESSIVE_TS &&
         spec.cleanUrl.contains("/live/") &&
@@ -188,7 +216,7 @@ private fun buildIptvMediaSource(
     val mediaItem = MediaItem.fromUri(targetUrl)
     val lowerPath = targetUrl.lowercase().substringBefore('?')
 
-    return when (stage) {
+    val baseSource: MediaSource = when (stage) {
         SourceFallbackStage.FORCE_HLS -> {
             HlsMediaSource.Factory(dataSourceFactory)
                 .setAllowChunklessPreparation(true)
@@ -212,18 +240,44 @@ private fun buildIptvMediaSource(
             }
         }
     }
+
+    if (request.externalSubtitles.isEmpty()) {
+        return baseSource
+    }
+
+    val subFactory = SingleSampleMediaSource.Factory(
+        DefaultHttpDataSource.Factory().setUserAgent("ZuekoTV/1.0.4").setAllowCrossProtocolRedirects(true)
+    )
+
+    val subSources = request.externalSubtitles.take(12).mapIndexed { index, sub ->
+        val subCfg = MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
+            .setMimeType(guessSubtitleMimeType(sub.url))
+            .setLanguage(sub.language)
+            .setLabel(sub.label)
+            .setSelectionFlags(if (index == 0) C.SELECTION_FLAG_DEFAULT else 0)
+            .build()
+        subFactory.createMediaSource(subCfg, C.TIME_UNSET)
+    }
+
+    return MergingMediaSource(baseSource, *subSources.toTypedArray())
 }
 
 @OptIn(UnstableApi::class)
 private fun createConfiguredExoPlayer(
     context: Context,
-    request: PlaybackRequest
+    request: PlaybackRequest,
+    bufferProfile: BufferProfile
 ): ExoPlayer {
     val renderersFactory = DefaultRenderersFactory(context)
         .setEnableDecoderFallback(true)
 
     val loadControl = DefaultLoadControl.Builder()
-        .setBufferDurationsMs(12_000, 45_000, 1_500, 3_000)
+        .setBufferDurationsMs(
+            bufferProfile.minBufferMs,
+            bufferProfile.maxBufferMs,
+            bufferProfile.bufferForPlaybackMs,
+            bufferProfile.bufferForPlaybackAfterRebufferMs
+        )
         .build()
 
     val dataSourceFactory = OkHttpDataSource.Factory(StreamPlayerHttp.streamingOkHttpClient)
@@ -260,9 +314,15 @@ private fun resolutionLabelFromVideoSize(videoSize: VideoSize): String {
 @Composable
 fun ProPlayerScreen(
     request: PlaybackRequest,
+    bufferProfile: BufferProfile,
+    subtitleSize: SubtitleSizeOption,
+    subtitleColor: SubtitleColorOption,
+    subtitleBg: SubtitleBgOption,
+    onUpdateSubtitleStyle: (SubtitleSizeOption?, SubtitleColorOption?, SubtitleBgOption?) -> Unit,
     isInPipMode: Boolean,
     onClose: () -> Unit,
     onSwitchRequest: (PlaybackRequest) -> Unit,
+    onPlayNextVodEpisode: (VodDetailedMeta, VodEpisodeInfo) -> Unit,
     onRecallLastChannel: () -> Unit,
     onMarkDeadChannel: (String) -> Unit,
     onSaveProgress: (PlaybackRequest, Long, Long, Boolean) -> Unit
@@ -274,12 +334,18 @@ fun ProPlayerScreen(
     val config = LocalConfiguration.current
     val isLandscape = config.screenWidthDp >= config.screenHeightDp
 
+    // Immediately free Coil poster bitmaps from RAM upon entering fullscreen player
+    LaunchedEffect(Unit) {
+        runCatching { context.imageLoader.memoryCache?.clear() }
+    }
+
     var hudVisible by remember(request.streamKey) {
         mutableStateOf(!(isTv && request.mediaType == MediaType.LIVE))
     }
     var hudInteractionTick by remember { mutableIntStateOf(0) }
     val rootFocusRequester = remember { FocusRequester() }
     val hudPrimaryFocusRequester = remember { FocusRequester() }
+    val nextEpFocusRequester = remember { FocusRequester() }
 
     // Playback, Quality & Diagnostic Reconnect States
     var isPlaying by remember { mutableStateOf(true) }
@@ -324,23 +390,46 @@ fun ProPlayerScreen(
     var gestureOverlayText by remember { mutableStateOf<String?>(null) }
     var gestureOverlayTick by remember { mutableIntStateOf(0) }
 
-    // Netflix-style Next Episode Countdown
+    // Next Episode support for BOTH M3U Series (episodeQueue) and VOD Add-on Series (nextVodEpisode)
     val nextEpisodeReq = remember(request) {
         if (request.mediaType == MediaType.SERIES && request.episodeQueue.isNotEmpty()) {
             val idx = request.episodeQueue.indexOfFirst { it.streamKey == request.streamKey }
             if (idx >= 0 && idx + 1 < request.episodeQueue.size) request.episodeQueue[idx + 1] else null
         } else null
     }
+    val nextVodEp = request.nextVodEpisode
+    val vodMeta = request.vodSeriesMeta
+    val hasAnyNextEpisode = nextEpisodeReq != null || (nextVodEp != null && vodMeta != null)
+    val nextEpShortTag = when {
+        nextVodEp != null -> "S${nextVodEp.season}E${nextVodEp.episode}"
+        nextEpisodeReq != null && nextEpisodeReq.seasonNumber > 0 ->
+            "S${nextEpisodeReq.seasonNumber}E${nextEpisodeReq.episodeNumber}"
+        else -> "Episodio"
+    }
+    val nextEpTitleText = when {
+        nextVodEp != null -> nextVodEp.title
+        nextEpisodeReq != null -> nextEpisodeReq.title
+        else -> ""
+    }
+
+    var showNextEpPrompt by remember(request.streamKey) { mutableStateOf(false) }
     var nextEpCountdown by remember(request.streamKey) { mutableStateOf<Int?>(null) }
     var nextEpCancelled by remember(request.streamKey) { mutableStateOf(false) }
 
-    // Primary & Secondary ExoPlayers
-    val primaryPlayer = remember(request.streamKey, request.streamUrl) {
-        createConfiguredExoPlayer(context, request)
+    fun triggerPlayNextEpisode() {
+        when {
+            nextVodEp != null && vodMeta != null -> onPlayNextVodEpisode(vodMeta, nextVodEp)
+            nextEpisodeReq != null -> onSwitchRequest(nextEpisodeReq)
+        }
     }
-    val secondaryPlayer = remember(isMultiview, secondChannelReq?.streamKey) {
+
+    // Primary & Secondary ExoPlayers
+    val primaryPlayer = remember(request.streamKey, request.streamUrl, bufferProfile) {
+        createConfiguredExoPlayer(context, request, bufferProfile)
+    }
+    val secondaryPlayer = remember(isMultiview, secondChannelReq?.streamKey, bufferProfile) {
         val sec = secondChannelReq
-        if (isMultiview && sec != null) createConfiguredExoPlayer(context, sec) else null
+        if (isMultiview && sec != null) createConfiguredExoPlayer(context, sec, bufferProfile) else null
     }
 
     // Real Immersive Fullscreen Mode + Keep Screen On + Orientation Restore
@@ -407,8 +496,9 @@ fun ProPlayerScreen(
                 }
                 if (playbackState == Player.STATE_ENDED) {
                     onSaveProgress(request, primaryPlayer.currentPosition, primaryPlayer.duration, true)
-                    if (nextEpisodeReq != null && !nextEpCancelled && nextEpCountdown == null) {
-                        nextEpCountdown = 5
+                    if (hasAnyNextEpisode && !nextEpCancelled) {
+                        showNextEpPrompt = true
+                        if (nextEpCountdown == null) nextEpCountdown = 5
                     }
                 }
             }
@@ -454,20 +544,22 @@ fun ProPlayerScreen(
         }
     }
 
-    // Periodic Position Poll + Save + Next Episode Detection
-    LaunchedEffect(primaryPlayer, nextEpisodeReq, nextEpCancelled) {
+    // Periodic Position Poll + Save + Final 30s "Siguiente: SxEy" Prompt Detection
+    LaunchedEffect(primaryPlayer, hasAnyNextEpisode, nextEpCancelled) {
         var ticks = 0
         while (true) {
             currentPosMs = primaryPlayer.currentPosition.coerceAtLeast(0L)
             durationMs = primaryPlayer.duration.coerceAtLeast(0L)
 
-            if (nextEpisodeReq != null &&
+            if (hasAnyNextEpisode &&
                 !nextEpCancelled &&
-                nextEpCountdown == null &&
-                durationMs > 60_000L &&
-                durationMs - currentPosMs in 1L..14_000L
+                durationMs > 45_000L &&
+                durationMs - currentPosMs in 1L..30_000L
             ) {
-                nextEpCountdown = 5
+                showNextEpPrompt = true
+                if (durationMs - currentPosMs <= 8_000L && nextEpCountdown == null) {
+                    nextEpCountdown = 5
+                }
             }
 
             ticks++
@@ -478,11 +570,11 @@ fun ProPlayerScreen(
         }
     }
 
-    // Netflix-style Next Episode Countdown
+    // Auto-advance Next Episode Countdown in final seconds / ended
     LaunchedEffect(nextEpCountdown) {
         val currentCount = nextEpCountdown ?: return@LaunchedEffect
         if (currentCount <= 0) {
-            nextEpisodeReq?.let { onSwitchRequest(it) }
+            triggerPlayNextEpisode()
         } else {
             delay(1_000L)
             if (nextEpCountdown != null && !nextEpCancelled) {
@@ -538,13 +630,17 @@ fun ProPlayerScreen(
         }
     }
 
-    // Keep D-Pad focus deterministic across fullscreen player, channel zapping, HUD, and Channel Drawer
-    LaunchedEffect(request.streamKey, hudVisible, showChannelDrawer) {
+    // Keep D-Pad focus deterministic across fullscreen player, Next Episode card, HUD, and Channel Drawer
+    LaunchedEffect(request.streamKey, hudVisible, showChannelDrawer, showNextEpPrompt, nextEpCancelled) {
         when {
             showChannelDrawer -> Unit // Drawer focuses active channel itself
             hudVisible && isTv -> {
                 delay(60L)
                 runCatching { hudPrimaryFocusRequester.requestFocus() }
+            }
+            showNextEpPrompt && !nextEpCancelled && !hudVisible && isTv -> {
+                delay(60L)
+                runCatching { nextEpFocusRequester.requestFocus() }
             }
             else -> {
                 delay(40L)
@@ -684,8 +780,10 @@ fun ProPlayerScreen(
                             true
                         } else if (fullscreenIdle && request.mediaType != MediaType.LIVE) {
                             if (isKeyUp) {
-                                primaryPlayer.seekTo((primaryPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                                gestureOverlayText = "⏪ -10s"
+                                val target = (primaryPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                                primaryPlayer.seekTo(target)
+                                currentPosMs = target
+                                gestureOverlayText = "⏪ -10s  •  ${formatDurationMs(target)}"
                                 gestureOverlayTick++
                             }
                             true
@@ -707,8 +805,36 @@ fun ProPlayerScreen(
                             true
                         } else if (fullscreenIdle && request.mediaType != MediaType.LIVE) {
                             if (isKeyUp) {
-                                primaryPlayer.seekTo(primaryPlayer.currentPosition + 10_000L)
-                                gestureOverlayText = "⏩ +10s"
+                                val maxDur = durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+                                val target = (primaryPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
+                                primaryPlayer.seekTo(target)
+                                currentPosMs = target
+                                gestureOverlayText = "⏩ +10s  •  ${formatDurationMs(target)}"
+                                gestureOverlayTick++
+                            }
+                            true
+                        } else false
+                    }
+                    Key.MediaRewind -> {
+                        if (request.mediaType != MediaType.LIVE) {
+                            if (isKeyUp) {
+                                val target = (primaryPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                                primaryPlayer.seekTo(target)
+                                currentPosMs = target
+                                gestureOverlayText = "⏪ -10s  •  ${formatDurationMs(target)}"
+                                gestureOverlayTick++
+                            }
+                            true
+                        } else false
+                    }
+                    Key.MediaFastForward -> {
+                        if (request.mediaType != MediaType.LIVE) {
+                            if (isKeyUp) {
+                                val maxDur = durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+                                val target = (primaryPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
+                                primaryPlayer.seekTo(target)
+                                currentPosMs = target
+                                gestureOverlayText = "⏩ +10s  •  ${formatDurationMs(target)}"
                                 gestureOverlayTick++
                             }
                             true
@@ -729,7 +855,7 @@ fun ProPlayerScreen(
                         true
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
-                        if (fullscreenIdle) {
+                        if (fullscreenIdle && !(showNextEpPrompt && !nextEpCancelled && isTv)) {
                             if (isKeyUp) {
                                 if (request.mediaType == MediaType.LIVE && request.liveChannelQueue.isNotEmpty() && !isMultiview) {
                                     showChannelDrawer = true
@@ -824,6 +950,9 @@ fun ProPlayerScreen(
             ExoSurfaceBox(
                 player = primaryPlayer,
                 aspectMode = aspectMode,
+                subtitleSize = subtitleSize,
+                subtitleColor = subtitleColor,
+                subtitleBg = subtitleBg,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -1062,41 +1191,49 @@ fun ProPlayerScreen(
             }
         }
 
-        // --- Netflix-style "Siguiente episodio en 5s" Floating Card ---
-        if (!isInPipMode && !isTouchLocked && nextEpCountdown != null && nextEpisodeReq != null && !nextEpCancelled) {
+        // --- Floating "Siguiente: SxEy" Liquid Glass Card (Final 30s or Ended) ---
+        if (!isInPipMode && !isTouchLocked && showNextEpPrompt && hasAnyNextEpisode && !nextEpCancelled) {
             GlassPanel(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 24.dp, bottom = if (hudVisible) 144.dp else 28.dp)
-                    .width(340.dp),
-                extraOpacityBoost = 0.45f
+                    .width(356.dp),
+                extraOpacityBoost = 0.48f
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = "Siguiente episodio en ${nextEpCountdown}s",
+                        text = if (nextEpCountdown != null) {
+                            "Siguiente: $nextEpShortTag en ${nextEpCountdown}s"
+                        } else {
+                            "Siguiente: $nextEpShortTag"
+                        },
                         color = ZuekoCyan,
-                        fontWeight = FontWeight.Bold,
+                        fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.sp
                     )
-                    Spacer(Modifier.height(4.dp))
-                    Text(
-                        text = nextEpisodeReq.title,
-                        color = Color.White,
-                        fontSize = 13.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    if (nextEpTitleText.isNotBlank()) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = nextEpTitleText,
+                            color = Color.White,
+                            fontSize = 13.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassButton(
-                            text = "Reproducir ahora",
+                            text = "Siguiente: $nextEpShortTag",
                             accent = true,
-                            onClick = { onSwitchRequest(nextEpisodeReq) }
+                            modifier = Modifier.focusRequester(nextEpFocusRequester),
+                            onClick = { triggerPlayNextEpisode() }
                         )
                         GlassButton(
-                            text = "Cancelar",
+                            text = "Ocultar",
                             onClick = {
                                 nextEpCancelled = true
+                                showNextEpPrompt = false
                                 nextEpCountdown = null
                             }
                         )
@@ -1307,11 +1444,11 @@ fun ProPlayerScreen(
                                 )
                             }
 
-                            if (nextEpisodeReq != null) {
+                            if (hasAnyNextEpisode) {
                                 GlassButton(
-                                    text = "Sig. Episodio",
+                                    text = "Siguiente: $nextEpShortTag",
                                     icon = ZuekoIcons.Series,
-                                    onClick = { onSwitchRequest(nextEpisodeReq) }
+                                    onClick = { triggerPlayNextEpisode() }
                                 )
                             }
 
@@ -1450,6 +1587,10 @@ fun ProPlayerScreen(
     if (showTracksDialog) {
         TrackSelectorDialog(
             player = primaryPlayer,
+            subtitleSize = subtitleSize,
+            subtitleColor = subtitleColor,
+            subtitleBg = subtitleBg,
+            onUpdateSubtitleStyle = onUpdateSubtitleStyle,
             onDismiss = { showTracksDialog = false }
         )
     }
@@ -1616,6 +1757,9 @@ private fun VisualZappingSideDrawer(
 private fun ExoSurfaceBox(
     player: ExoPlayer,
     aspectMode: AspectRatioMode,
+    subtitleSize: SubtitleSizeOption = SubtitleSizeOption.NORMAL,
+    subtitleColor: SubtitleColorOption = SubtitleColorOption.WHITE,
+    subtitleBg: SubtitleBgOption = SubtitleBgOption.DARK,
     modifier: Modifier = Modifier
 ) {
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
@@ -1627,7 +1771,7 @@ private fun ExoSurfaceBox(
 
         AndroidView(
             factory = { ctx ->
-                PlayerView(ctx).apply {
+                (LayoutInflater.from(ctx).inflate(R.layout.zueko_exoplayer_surface, null) as PlayerView).apply {
                     useController = false
                     keepScreenOn = true
                     isFocusable = false
@@ -1641,6 +1785,29 @@ private fun ExoSurfaceBox(
                     AspectRatioMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                     AspectRatioMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                     AspectRatioMode.RATIO_16_9, AspectRatioMode.RATIO_4_3 -> AspectRatioFrameLayout.RESIZE_MODE_FILL
+                }
+                view.subtitleView?.apply {
+                    val fgColor = if (subtitleColor == SubtitleColorOption.YELLOW) {
+                        android.graphics.Color.YELLOW
+                    } else {
+                        android.graphics.Color.WHITE
+                    }
+                    val bgColor = if (subtitleBg == SubtitleBgOption.DARK) {
+                        android.graphics.Color.argb(185, 0, 0, 0)
+                    } else {
+                        android.graphics.Color.TRANSPARENT
+                    }
+                    setStyle(
+                        CaptionStyleCompat(
+                            fgColor,
+                            bgColor,
+                            android.graphics.Color.TRANSPARENT,
+                            CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
+                            android.graphics.Color.BLACK,
+                            Typeface.DEFAULT_BOLD
+                        )
+                    )
+                    setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSize.sizeSp)
                 }
             },
             modifier = frameModifier
@@ -1718,10 +1885,15 @@ private fun MultiviewSlot(
     }
 }
 
+@kotlin.OptIn(ExperimentalLayoutApi::class)
 @OptIn(UnstableApi::class)
 @Composable
 private fun TrackSelectorDialog(
     player: ExoPlayer,
+    subtitleSize: SubtitleSizeOption,
+    subtitleColor: SubtitleColorOption,
+    subtitleBg: SubtitleBgOption,
+    onUpdateSubtitleStyle: (SubtitleSizeOption?, SubtitleColorOption?, SubtitleBgOption?) -> Unit,
     onDismiss: () -> Unit
 ) {
     val tracks: Tracks = player.currentTracks
@@ -1729,11 +1901,47 @@ private fun TrackSelectorDialog(
     val textChoices = remember(tracks) { extractTrackChoices(tracks, C.TRACK_TYPE_TEXT) }
 
     Dialog(onDismissRequest = onDismiss) {
-        GlassPanel(extraOpacityBoost = 0.55f, modifier = Modifier.fillMaxWidth()) {
-            Column(modifier = Modifier.padding(20.dp)) {
+        GlassPanel(extraOpacityBoost = 0.60f, modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .padding(20.dp)
+                    .heightIn(max = 500.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
                 Text("Pistas de Audio y Subtítulos", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color.White)
-                Spacer(Modifier.height(14.dp))
+                Spacer(Modifier.height(12.dp))
 
+                // Quick Subtitle Style Customization (Size, Color, Background)
+                Text("Estilo de subtítulos", color = ZuekoCyan, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SubtitleSizeOption.entries.forEach { opt ->
+                        GlassFilterChip(
+                            label = opt.label,
+                            selected = subtitleSize == opt,
+                            onClick = { onUpdateSubtitleStyle(opt, null, null) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SubtitleColorOption.entries.forEach { opt ->
+                        GlassFilterChip(
+                            label = "Texto ${opt.label}",
+                            selected = subtitleColor == opt,
+                            onClick = { onUpdateSubtitleStyle(null, opt, null) }
+                        )
+                    }
+                    SubtitleBgOption.entries.forEach { opt ->
+                        GlassFilterChip(
+                            label = "Fondo ${opt.label}",
+                            selected = subtitleBg == opt,
+                            onClick = { onUpdateSubtitleStyle(null, null, opt) }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
                 Text("Audio", color = ZuekoCyan, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Spacer(Modifier.height(6.dp))
                 if (audioChoices.isEmpty()) {
@@ -1757,7 +1965,7 @@ private fun TrackSelectorDialog(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                Text("Subtítulos", color = ZuekoCyan, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text("Subtítulos (Internos y de Add-ons VOD)", color = ZuekoCyan, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Spacer(Modifier.height(6.dp))
                 GlassFocusableCard(
                     onClick = {

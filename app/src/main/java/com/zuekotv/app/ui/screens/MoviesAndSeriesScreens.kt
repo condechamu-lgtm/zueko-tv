@@ -4,6 +4,8 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -22,9 +25,15 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -40,7 +49,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zuekotv.app.data.local.MediaItemEntity
 import com.zuekotv.app.data.local.SeriesGroupSummary
+import com.zuekotv.app.data.local.VodWatchlistEntity
 import com.zuekotv.app.data.local.WatchProgressEntity
+import com.zuekotv.app.data.model.VodCatalogCardItem
+import com.zuekotv.app.data.model.VodCatalogRow
+import com.zuekotv.app.data.model.VodSectionFilter
 import com.zuekotv.app.ui.components.GlassButton
 import com.zuekotv.app.ui.components.GlassFilterChip
 import com.zuekotv.app.ui.components.GlassFocusableCard
@@ -55,8 +68,19 @@ import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoTextMuted
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MoviesScreen(
+    sectionFilter: VodSectionFilter,
+    onSelectSectionFilter: (VodSectionFilter) -> Unit,
+    catalogRows: List<VodCatalogRow>,
+    isLoadingCatalog: Boolean,
+    catalogSearchQuery: String,
+    onCatalogSearchChange: (String) -> Unit,
+    catalogSearchResults: List<VodCatalogCardItem>,
+    onRefreshCatalog: () -> Unit,
+    onOpenCatalogItem: (VodCatalogCardItem) -> Unit,
+    watchlistItems: List<VodWatchlistEntity>,
     categories: List<String>,
     selectedCategory: String,
     movies: List<MediaItemEntity>,
@@ -65,80 +89,215 @@ fun MoviesScreen(
     isCategoryLocked: (String) -> Boolean
 ) {
     val isTv = LocalIsTvDevice.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 22.dp, vertical = 16.dp)
     ) {
-        Text(
-            text = "Películas (VOD)",
-            fontSize = 24.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = Color.White
-        )
-        Text(
-            text = "${movies.size} títulos desde tus listas M3U / M3U8",
-            fontSize = 12.sp,
-            color = ZuekoTextSecondary
-        )
-
-        Spacer(Modifier.height(14.dp))
-
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 14.dp)
+        // Top Header + "Actualizar cartelera" discrete button
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            item {
-                GlassFilterChip(
-                    label = "Todos los géneros",
-                    selected = selectedCategory.isEmpty(),
-                    onClick = { onSelectCategory("") }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Películas",
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White
+                )
+                Text(
+                    text = when (sectionFilter) {
+                        VodSectionFilter.CATALOG -> "Estrenos del año, tendencias y carteleras dinámicas"
+                        VodSectionFilter.MY_M3U -> "${movies.size} títulos desde tus listas M3U / M3U8"
+                        VodSectionFilter.MY_LIST -> "Tus películas guardadas en Mi Lista"
+                    },
+                    fontSize = 12.sp,
+                    color = ZuekoTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            items(categories, key = { it }) { cat ->
-                val locked = isCategoryLocked(cat)
-                GlassFilterChip(
-                    label = cat,
-                    leadingTextBadge = if (locked) "🔒" else null,
-                    selected = selectedCategory == cat,
-                    onClick = { onSelectCategory(cat) }
+
+            if (sectionFilter == VodSectionFilter.CATALOG) {
+                Spacer(Modifier.width(10.dp))
+                GlassButton(
+                    text = if (isLoadingCatalog) "Actualizando..." else "Actualizar cartelera",
+                    icon = Icons.Default.Refresh,
+                    enabled = !isLoadingCatalog,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    onClick = onRefreshCatalog
                 )
             }
         }
 
-        if (movies.isEmpty()) {
-            GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "Aún no hay películas cargadas. Agrega una lista M3U / M3U8 con contenido VOD en la pestaña 'Listas'.",
-                    color = ZuekoTextSecondary,
-                    modifier = Modifier.padding(22.dp)
+        Spacer(Modifier.height(12.dp))
+
+        // Top Mode Switcher: Catálogo | Mis M3U | Mi Lista
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            VodSectionFilter.entries.forEach { filter ->
+                val countBadge = when (filter) {
+                    VodSectionFilter.MY_M3U -> if (movies.isNotEmpty()) "${movies.size}" else null
+                    VodSectionFilter.MY_LIST -> {
+                        val total = watchlistItems.size + movies.count { it.isFavorite }
+                        if (total > 0) "$total" else null
+                    }
+                    VodSectionFilter.CATALOG -> null
+                }
+                GlassFilterChip(
+                    label = if (countBadge != null) "${filter.label} ($countBadge)" else filter.label,
+                    selected = sectionFilter == filter,
+                    onClick = { onSelectSectionFilter(filter) }
                 )
             }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = if (isTv) 164.dp else 148.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(bottom = 26.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(movies, key = { it.streamKey }) { movie ->
-                    PosterGridCard(
-                        title = movie.cleanTitle.ifBlank { movie.title },
-                        posterUrl = movie.logoUrl,
-                        badge = movie.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
-                            ?: movie.year.takeIf { it.isNotBlank() },
-                        subtitle = movie.genre.ifBlank { movie.category },
-                        onClick = { onOpenMovieDetail(movie) }
-                    )
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        when (sectionFilter) {
+            VodSectionFilter.CATALOG -> {
+                StreamingCatalogRowsView(
+                    placeholder = "Buscar película por título o actor...",
+                    searchQuery = catalogSearchQuery,
+                    onSearchChange = onCatalogSearchChange,
+                    searchResults = catalogSearchResults,
+                    rows = catalogRows,
+                    isLoading = isLoadingCatalog,
+                    isTv = isTv,
+                    onOpenItem = onOpenCatalogItem
+                )
+            }
+
+            VodSectionFilter.MY_M3U -> {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 14.dp)
+                ) {
+                    item {
+                        GlassFilterChip(
+                            label = "Todos los géneros",
+                            selected = selectedCategory.isEmpty(),
+                            onClick = { onSelectCategory("") }
+                        )
+                    }
+                    items(categories, key = { it }) { cat ->
+                        val locked = isCategoryLocked(cat)
+                        GlassFilterChip(
+                            label = cat,
+                            leadingTextBadge = if (locked) "🔒" else null,
+                            selected = selectedCategory == cat,
+                            onClick = { onSelectCategory(cat) }
+                        )
+                    }
+                }
+
+                if (movies.isEmpty()) {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Aún no hay películas cargadas en Mis M3U. Explora la pestaña 'Catálogo' arriba o agrega una lista M3U en 'Listas'.",
+                            color = ZuekoTextSecondary,
+                            modifier = Modifier.padding(22.dp)
+                        )
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = if (isTv) 164.dp else 148.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(bottom = 26.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(movies, key = { it.streamKey }) { movie ->
+                            PosterGridCard(
+                                title = movie.cleanTitle.ifBlank { movie.title },
+                                posterUrl = movie.logoUrl,
+                                badge = movie.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
+                                    ?: movie.year.takeIf { it.isNotBlank() },
+                                subtitle = movie.genre.ifBlank { movie.category },
+                                onClick = { onOpenMovieDetail(movie) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            VodSectionFilter.MY_LIST -> {
+                val m3uFavMovies = remember(movies) { movies.filter { it.isFavorite } }
+                if (watchlistItems.isEmpty() && m3uFavMovies.isEmpty()) {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Tu lista de películas está vacía. Abre cualquier película del Catálogo y pulsa '+ Mi Lista' para guardarla aquí.",
+                            color = ZuekoTextSecondary,
+                            modifier = Modifier.padding(22.dp)
+                        )
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = if (isTv) 164.dp else 148.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(bottom = 26.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(watchlistItems, key = { "wl_${it.imdbId}" }) { wl ->
+                            PosterGridCard(
+                                title = wl.title,
+                                posterUrl = wl.posterUrl,
+                                badge = wl.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
+                                    ?: wl.year.takeIf { it.isNotBlank() },
+                                subtitle = wl.genre.ifBlank { "Catálogo VOD" },
+                                onClick = {
+                                    onOpenCatalogItem(
+                                        VodCatalogCardItem(
+                                            id = wl.imdbId,
+                                            imdbId = wl.imdbId,
+                                            mediaType = wl.mediaType,
+                                            title = wl.title,
+                                            posterUrl = wl.posterUrl,
+                                            backdropUrl = wl.backdropUrl,
+                                            year = wl.year,
+                                            rating = wl.rating,
+                                            genre = wl.genre,
+                                            synopsis = wl.synopsis
+                                        )
+                                    )
+                                }
+                            )
+                        }
+                        items(m3uFavMovies, key = { "m3u_${it.streamKey}" }) { movie ->
+                            PosterGridCard(
+                                title = movie.cleanTitle.ifBlank { movie.title },
+                                posterUrl = movie.logoUrl,
+                                badge = movie.year.takeIf { it.isNotBlank() } ?: "M3U",
+                                subtitle = movie.category,
+                                onClick = { onOpenMovieDetail(movie) }
+                            )
+                        }
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SeriesScreen(
+    sectionFilter: VodSectionFilter,
+    onSelectSectionFilter: (VodSectionFilter) -> Unit,
+    catalogRows: List<VodCatalogRow>,
+    isLoadingCatalog: Boolean,
+    catalogSearchQuery: String,
+    onCatalogSearchChange: (String) -> Unit,
+    catalogSearchResults: List<VodCatalogCardItem>,
+    onRefreshCatalog: () -> Unit,
+    onOpenCatalogItem: (VodCatalogCardItem) -> Unit,
+    watchlistItems: List<VodWatchlistEntity>,
     categories: List<String>,
     selectedCategory: String,
     seriesGroups: List<SeriesGroupSummary>,
@@ -152,7 +311,7 @@ fun SeriesScreen(
     onToggleEpisodeWatched: (MediaItemEntity, Boolean) -> Unit,
     isCategoryLocked: (String) -> Boolean
 ) {
-    if (activeGroup != null) {
+    if (sectionFilter == VodSectionFilter.MY_M3U && activeGroup != null) {
         SeriesDetailView(
             group = activeGroup,
             localEpisodes = episodes,
@@ -164,77 +323,387 @@ fun SeriesScreen(
         return
     }
 
+    val isTv = LocalIsTvDevice.current
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 22.dp, vertical = 16.dp)
     ) {
-        Text(
-            text = "Series",
-            fontSize = 24.sp,
-            fontWeight = FontWeight.ExtraBold,
-            color = Color.White
-        )
-        Text(
-            text = "${seriesGroups.size} series agrupadas automáticamente por Serie → Temporada → Episodio (M3U)",
-            fontSize = 12.sp,
-            color = ZuekoTextSecondary
-        )
-
-        Spacer(Modifier.height(14.dp))
-
-        LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            contentPadding = PaddingValues(bottom = 14.dp)
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            item {
-                GlassFilterChip(
-                    label = "Todas",
-                    selected = selectedCategory.isEmpty(),
-                    onClick = { onSelectCategory("") }
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Series",
+                    fontSize = 24.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White
+                )
+                Text(
+                    text = when (sectionFilter) {
+                        VodSectionFilter.CATALOG -> "Series en tendencia, estrenos del año y temporadas completas"
+                        VodSectionFilter.MY_M3U -> "${seriesGroups.size} series agrupadas desde tus listas M3U"
+                        VodSectionFilter.MY_LIST -> "Tus series guardadas en Mi Lista"
+                    },
+                    fontSize = 12.sp,
+                    color = ZuekoTextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
-            items(categories, key = { it }) { cat ->
-                val locked = isCategoryLocked(cat)
-                GlassFilterChip(
-                    label = cat,
-                    leadingTextBadge = if (locked) "🔒" else null,
-                    selected = selectedCategory == cat,
-                    onClick = { onSelectCategory(cat) }
+
+            if (sectionFilter == VodSectionFilter.CATALOG) {
+                Spacer(Modifier.width(10.dp))
+                GlassButton(
+                    text = if (isLoadingCatalog) "Actualizando..." else "Actualizar cartelera",
+                    icon = Icons.Default.Refresh,
+                    enabled = !isLoadingCatalog,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    onClick = onRefreshCatalog
                 )
             }
         }
 
-        if (seriesGroups.isEmpty()) {
-            GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                Text(
-                    text = "Aún no hay series cargadas. El motor auto-detecta episodios S01E02, T1E2 y 1x02 desde tus listas M3U / M3U8.",
-                    color = ZuekoTextSecondary,
-                    modifier = Modifier.padding(22.dp)
+        Spacer(Modifier.height(12.dp))
+
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            VodSectionFilter.entries.forEach { filter ->
+                val countBadge = when (filter) {
+                    VodSectionFilter.MY_M3U -> if (seriesGroups.isNotEmpty()) "${seriesGroups.size}" else null
+                    VodSectionFilter.MY_LIST -> if (watchlistItems.isNotEmpty()) "${watchlistItems.size}" else null
+                    VodSectionFilter.CATALOG -> null
+                }
+                GlassFilterChip(
+                    label = if (countBadge != null) "${filter.label} ($countBadge)" else filter.label,
+                    selected = sectionFilter == filter,
+                    onClick = { onSelectSectionFilter(filter) }
                 )
             }
-        } else {
-            LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 148.dp),
-                horizontalArrangement = Arrangement.spacedBy(14.dp),
-                verticalArrangement = Arrangement.spacedBy(14.dp),
-                contentPadding = PaddingValues(bottom = 26.dp),
-                modifier = Modifier.fillMaxSize()
-            ) {
-                items(seriesGroups, key = { it.representativeKey }) { grp ->
-                    val badge = when {
-                        grp.rating.isNotBlank() -> "★ ${grp.rating}"
-                        grp.episodeCount > 1 -> "${grp.episodeCount} eps"
-                        else -> "Serie"
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        when (sectionFilter) {
+            VodSectionFilter.CATALOG -> {
+                StreamingCatalogRowsView(
+                    placeholder = "Buscar serie por título...",
+                    searchQuery = catalogSearchQuery,
+                    onSearchChange = onCatalogSearchChange,
+                    searchResults = catalogSearchResults,
+                    rows = catalogRows,
+                    isLoading = isLoadingCatalog,
+                    isTv = isTv,
+                    onOpenItem = onOpenCatalogItem
+                )
+            }
+
+            VodSectionFilter.MY_M3U -> {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    contentPadding = PaddingValues(bottom = 14.dp)
+                ) {
+                    item {
+                        GlassFilterChip(
+                            label = "Todas",
+                            selected = selectedCategory.isEmpty(),
+                            onClick = { onSelectCategory("") }
+                        )
                     }
-                    PosterGridCard(
-                        title = grp.seriesName,
-                        posterUrl = grp.posterUrl,
-                        badge = badge,
-                        subtitle = grp.genre.ifBlank { grp.category },
-                        onClick = { onOpenSeriesGroup(grp) }
-                    )
+                    items(categories, key = { it }) { cat ->
+                        val locked = isCategoryLocked(cat)
+                        GlassFilterChip(
+                            label = cat,
+                            leadingTextBadge = if (locked) "🔒" else null,
+                            selected = selectedCategory == cat,
+                            onClick = { onSelectCategory(cat) }
+                        )
+                    }
                 }
+
+                if (seriesGroups.isEmpty()) {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Aún no hay series cargadas en Mis M3U. Explora 'Catálogo' arriba o carga una lista M3U con series (S01E02, T1E2, 1x02).",
+                            color = ZuekoTextSecondary,
+                            modifier = Modifier.padding(22.dp)
+                        )
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = if (isTv) 164.dp else 148.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(bottom = 26.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(seriesGroups, key = { it.representativeKey }) { grp ->
+                            val badge = when {
+                                grp.rating.isNotBlank() -> "★ ${grp.rating}"
+                                grp.episodeCount > 1 -> "${grp.episodeCount} eps"
+                                else -> "Serie"
+                            }
+                            PosterGridCard(
+                                title = grp.seriesName,
+                                posterUrl = grp.posterUrl,
+                                badge = badge,
+                                subtitle = grp.genre.ifBlank { grp.category },
+                                onClick = { onOpenSeriesGroup(grp) }
+                            )
+                        }
+                    }
+                }
+            }
+
+            VodSectionFilter.MY_LIST -> {
+                if (watchlistItems.isEmpty()) {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Tu lista de series está vacía. Abre cualquier serie del Catálogo y pulsa '+ Mi Lista' para guardarla aquí.",
+                            color = ZuekoTextSecondary,
+                            modifier = Modifier.padding(22.dp)
+                        )
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Adaptive(minSize = if (isTv) 164.dp else 148.dp),
+                        horizontalArrangement = Arrangement.spacedBy(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp),
+                        contentPadding = PaddingValues(bottom = 26.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(watchlistItems, key = { "wl_${it.imdbId}" }) { wl ->
+                            PosterGridCard(
+                                title = wl.title,
+                                posterUrl = wl.posterUrl,
+                                badge = wl.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
+                                    ?: wl.year.takeIf { it.isNotBlank() },
+                                subtitle = wl.genre.ifBlank { "Serie VOD" },
+                                onClick = {
+                                    onOpenCatalogItem(
+                                        VodCatalogCardItem(
+                                            id = wl.imdbId,
+                                            imdbId = wl.imdbId,
+                                            mediaType = wl.mediaType,
+                                            title = wl.title,
+                                            posterUrl = wl.posterUrl,
+                                            backdropUrl = wl.backdropUrl,
+                                            year = wl.year,
+                                            rating = wl.rating,
+                                            genre = wl.genre,
+                                            synopsis = wl.synopsis
+                                        )
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StreamingCatalogRowsView(
+    placeholder: String,
+    searchQuery: String,
+    onSearchChange: (String) -> Unit,
+    searchResults: List<VodCatalogCardItem>,
+    rows: List<VodCatalogRow>,
+    isLoading: Boolean,
+    isTv: Boolean,
+    onOpenItem: (VodCatalogCardItem) -> Unit
+) {
+    val cardWidth = if (isTv) 160.dp else 144.dp
+    val posterHeight = if (isTv) 224.dp else 204.dp
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(20.dp),
+        contentPadding = PaddingValues(bottom = 28.dp)
+    ) {
+        // Catalog Search Bar
+        item {
+            GlassPanel(shape = RoundedCornerShape(16.dp)) {
+                OutlinedTextField(
+                    value = searchQuery,
+                    onValueChange = onSearchChange,
+                    placeholder = { Text(placeholder, color = ZuekoTextMuted, fontSize = 13.sp) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = ZuekoCyan) },
+                    trailingIcon = {
+                        if (searchQuery.isNotEmpty()) {
+                            GlassIconButton(
+                                icon = Icons.Default.Close,
+                                contentDescription = "Limpiar",
+                                onClick = { onSearchChange("") }
+                            )
+                        }
+                    },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = ZuekoCyan,
+                        unfocusedBorderColor = Color.Transparent,
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        cursorColor = ZuekoCyan
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        }
+
+        if (searchQuery.trim().length >= 2) {
+            item {
+                Text(
+                    text = "Resultados en Catálogo (${searchResults.size})",
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 17.sp
+                )
+            }
+            if (searchResults.isEmpty()) {
+                item {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "No se encontraron títulos para \"$searchQuery\".",
+                            color = ZuekoTextSecondary,
+                            modifier = Modifier.padding(18.dp)
+                        )
+                    }
+                }
+            } else {
+                item {
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                        items(searchResults, key = { it.id }) { item ->
+                            CatalogRowPosterCard(
+                                item = item,
+                                cardWidth = cardWidth,
+                                posterHeight = posterHeight,
+                                onClick = { onOpenItem(item) }
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            if (isLoading && rows.isEmpty()) {
+                item {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.padding(24.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            CircularProgressIndicator(color = ZuekoCyan, modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                            Text("Cargando estrenos y tendencias...", color = Color.White, fontSize = 14.sp)
+                        }
+                    }
+                }
+            } else if (rows.isEmpty()) {
+                item {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Sin conexión al catálogo en este momento. Revisa tu red o pulsa 'Actualizar cartelera'.",
+                            color = ZuekoTextSecondary,
+                            modifier = Modifier.padding(22.dp)
+                        )
+                    }
+                }
+            } else {
+                items(rows, key = { it.rowId }) { row ->
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = row.title,
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = if (isTv) 19.sp else 17.sp
+                        )
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
+                            contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp)
+                        ) {
+                            items(row.items, key = { "${row.rowId}_${it.id}" }) { item ->
+                                CatalogRowPosterCard(
+                                    item = item,
+                                    cardWidth = cardWidth,
+                                    posterHeight = posterHeight,
+                                    onClick = { onOpenItem(item) }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun CatalogRowPosterCard(
+    item: VodCatalogCardItem,
+    cardWidth: androidx.compose.ui.unit.Dp,
+    posterHeight: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit
+) {
+    val badge = item.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
+        ?: item.year.takeIf { it.isNotBlank() }
+
+    GlassFocusableCard(
+        onClick = onClick,
+        modifier = Modifier.width(cardWidth)
+    ) {
+        Column {
+            Box(modifier = Modifier.fillMaxWidth().height(posterHeight)) {
+                MediaArtwork(
+                    imageUrl = item.posterUrl,
+                    title = item.title,
+                    maxWidthPx = 300,
+                    maxHeightPx = 450,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (!badge.isNullOrBlank()) {
+                    GlassPanel(
+                        shape = RoundedCornerShape(8.dp),
+                        extraOpacityBoost = 0.48f,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(7.dp)
+                    ) {
+                        Text(
+                            text = badge,
+                            color = ZuekoAmber,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+            Column(modifier = Modifier.padding(10.dp)) {
+                Text(
+                    text = item.title,
+                    color = Color.White,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = listOfNotNull(
+                        item.year.takeIf { it.isNotBlank() },
+                        item.genre.takeIf { it.isNotBlank() }
+                    ).joinToString(" • ").ifBlank { item.mediaType.label },
+                    color = ZuekoSky,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
         }
     }
@@ -427,6 +896,8 @@ private fun PosterGridCard(
                 MediaArtwork(
                     imageUrl = posterUrl,
                     title = title,
+                    maxWidthPx = 300,
+                    maxHeightPx = 450,
                     modifier = Modifier.fillMaxSize()
                 )
                 if (!badge.isNullOrBlank()) {

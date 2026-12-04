@@ -44,6 +44,47 @@ interface ZuekoDao {
         deleteSourceById(sourceId)
     }
 
+    // --- VOD Add-ons (Open HTTP/JSON Protocol) ---
+    @Query("SELECT * FROM vod_addons ORDER BY installedAt ASC")
+    fun observeVodAddons(): Flow<List<VodAddonEntity>>
+
+    @Query("SELECT * FROM vod_addons ORDER BY installedAt ASC")
+    suspend fun getAllVodAddons(): List<VodAddonEntity>
+
+    @Query("SELECT * FROM vod_addons WHERE isEnabled = 1 ORDER BY installedAt ASC")
+    suspend fun getEnabledVodAddons(): List<VodAddonEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertVodAddon(addon: VodAddonEntity): Long
+
+    @Query("UPDATE vod_addons SET isEnabled = :enabled WHERE id = :addonRowId")
+    suspend fun setVodAddonEnabled(addonRowId: Long, enabled: Boolean)
+
+    @Query("DELETE FROM vod_addons WHERE id = :addonRowId")
+    suspend fun deleteVodAddon(addonRowId: Long)
+
+    // --- VOD Watchlist ("Mi Lista") ---
+    @Query("SELECT * FROM vod_watchlist ORDER BY addedAt DESC")
+    fun observeVodWatchlist(): Flow<List<VodWatchlistEntity>>
+
+    @Query("SELECT * FROM vod_watchlist WHERE mediaType = :type ORDER BY addedAt DESC")
+    fun observeVodWatchlistByType(type: MediaType): Flow<List<VodWatchlistEntity>>
+
+    @Query("SELECT * FROM vod_watchlist ORDER BY addedAt DESC")
+    suspend fun getAllVodWatchlist(): List<VodWatchlistEntity>
+
+    @Query("SELECT EXISTS(SELECT 1 FROM vod_watchlist WHERE imdbId = :imdbId)")
+    suspend fun isInVodWatchlist(imdbId: String): Boolean
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertVodWatchlist(item: VodWatchlistEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertVodWatchlistList(items: List<VodWatchlistEntity>)
+
+    @Query("DELETE FROM vod_watchlist WHERE imdbId = :imdbId")
+    suspend fun removeFromVodWatchlist(imdbId: String)
+
     // --- Media Items (High-Speed Streaming Batch Sync Preserving Favorites & Dead Flags) ---
     @Query("SELECT streamKey FROM media_items WHERE isFavorite = 1")
     suspend fun getFavoriteStreamKeys(): List<String>
@@ -69,8 +110,8 @@ interface ZuekoDao {
         """
         SELECT * FROM media_items
         WHERE mediaType = 'LIVE'
-          AND isDeadSignal = :showDeadOnly
-          AND (:category = '' OR category = :category)
+            AND isDeadSignal = :showDeadOnly
+            AND (:category = '' OR category = :category)
         ORDER BY isFavorite DESC, title ASC
         LIMIT 3000
         """
@@ -88,8 +129,8 @@ interface ZuekoDao {
         """
         SELECT * FROM media_items
         WHERE mediaType = 'MOVIE'
-          AND isDeadSignal = 0
-          AND (:category = '' OR category = :category OR genre LIKE '%' || :category || '%')
+            AND isDeadSignal = 0
+            AND (:category = '' OR category = :category OR genre LIKE '%' || :category || '%')
         ORDER BY isFavorite DESC, cleanTitle ASC
         LIMIT 2500
         """
@@ -111,8 +152,8 @@ interface ZuekoDao {
             MIN(streamKey) AS representativeKey
         FROM media_items
         WHERE mediaType = 'SERIES'
-          AND isDeadSignal = 0
-          AND (:category = '' OR category = :category OR genre LIKE '%' || :category || '%')
+            AND isDeadSignal = 0
+            AND (:category = '' OR category = :category OR genre LIKE '%' || :category || '%')
         GROUP BY CASE WHEN seriesName != '' THEN seriesName ELSE cleanTitle END
         ORDER BY seriesName ASC
         LIMIT 2500
@@ -124,7 +165,7 @@ interface ZuekoDao {
         """
         SELECT * FROM media_items
         WHERE mediaType = 'SERIES'
-          AND (seriesName = :seriesName OR cleanTitle = :seriesName)
+            AND (seriesName = :seriesName OR cleanTitle = :seriesName)
         ORDER BY seasonNumber ASC, episodeNumber ASC, title ASC
         """
     )
@@ -160,7 +201,7 @@ interface ZuekoDao {
         """
         SELECT * FROM media_items
         WHERE isDeadSignal = 0
-          AND (title LIKE '%' || :query || '%' OR category LIKE '%' || :query || '%' OR seriesName LIKE '%' || :query || '%')
+            AND (title LIKE '%' || :query || '%' OR category LIKE '%' || :query || '%' OR seriesName LIKE '%' || :query || '%')
         ORDER BY isFavorite DESC, title ASC
         LIMIT 150
         """
@@ -180,11 +221,11 @@ interface ZuekoDao {
     @Query("UPDATE media_items SET synopsis = :synopsis WHERE streamKey = :streamKey")
     suspend fun updateSynopsis(streamKey: String, synopsis: String)
 
-    // --- Watch Progress & Episode Watched State ---
+    // --- Watch Progress & Episode Watched / Next-Up State ---
     @Query(
         """
         SELECT * FROM watch_progress
-        WHERE isCompleted = 0 AND positionMs > 5000
+        WHERE isCompleted = 0 AND (positionMs > 5000 OR isNextUp = 1)
         ORDER BY updatedAt DESC
         LIMIT 30
         """
@@ -208,6 +249,12 @@ interface ZuekoDao {
 
     @Query("DELETE FROM watch_progress WHERE streamKey = :streamKey")
     suspend fun deleteWatchProgress(streamKey: String)
+
+    @Query("DELETE FROM watch_progress WHERE imdbId = :imdbId AND isCompleted = 0 AND streamKey != :keepKey")
+    suspend fun clearOtherActiveEpisodesForImdb(imdbId: String, keepKey: String)
+
+    @Query("DELETE FROM watch_progress WHERE seriesName = :seriesName AND seriesName != '' AND isCompleted = 0 AND streamKey != :keepKey")
+    suspend fun clearOtherActiveEpisodesForSeriesName(seriesName: String, keepKey: String)
 
     // --- EPG ---
     @Insert(onConflict = OnConflictStrategy.REPLACE)

@@ -720,8 +720,11 @@ fun MediaArtwork(
     imageUrl: String,
     title: String,
     modifier: Modifier = Modifier,
-    contentScale: ContentScale = ContentScale.Crop
+    contentScale: ContentScale = ContentScale.Crop,
+    maxWidthPx: Int = 300,
+    maxHeightPx: Int = 450
 ) {
+    val context = LocalContext.current
     val initials = remember(title) {
         title.trim()
             .split(" ")
@@ -729,6 +732,17 @@ fun MediaArtwork(
             .take(2)
             .joinToString("") { it.first().uppercaseChar().toString() }
             .ifBlank { "TV" }
+    }
+
+    val imageReq = remember(imageUrl, maxWidthPx, maxHeightPx) {
+        if (imageUrl.isNotBlank()) {
+            ImageRequest.Builder(context)
+                .data(imageUrl)
+                .size(maxWidthPx, maxHeightPx)
+                .precision(coil.size.Precision.INEXACT)
+                .crossfade(false)
+                .build()
+        } else null
     }
 
     Box(
@@ -745,9 +759,9 @@ fun MediaArtwork(
             fontWeight = FontWeight.ExtraBold,
             fontSize = 20.sp
         )
-        if (imageUrl.isNotBlank()) {
+        if (imageReq != null) {
             AsyncImage(
-                model = imageUrl,
+                model = imageReq,
                 contentDescription = title,
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize()

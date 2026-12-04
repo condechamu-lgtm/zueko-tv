@@ -74,7 +74,46 @@ data class WatchProgressEntity(
     val positionMs: Long,
     val durationMs: Long,
     val isCompleted: Boolean = false,
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val imdbId: String = "",
+    val backdropUrl: String = "",
+    val addonName: String = "",
+    val headersJson: String = "",
+    val isNextUp: Boolean = false
+)
+
+@Entity(
+    tableName = "vod_addons",
+    indices = [Index(value = ["manifestUrl"], unique = true)]
+)
+data class VodAddonEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val addonId: String,
+    val name: String,
+    val description: String = "",
+    val logoUrl: String = "",
+    val manifestUrl: String,
+    val baseUrl: String,
+    val supportsStream: Boolean = true,
+    val supportsSubtitles: Boolean = false,
+    val supportsCatalog: Boolean = false,
+    val catalogSpecsJson: String = "[]",
+    val isEnabled: Boolean = true,
+    val installedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "vod_watchlist")
+data class VodWatchlistEntity(
+    @PrimaryKey val imdbId: String,
+    val mediaType: MediaType,
+    val title: String,
+    val posterUrl: String = "",
+    val backdropUrl: String = "",
+    val year: String = "",
+    val rating: String = "",
+    val genre: String = "",
+    val synopsis: String = "",
+    val addedAt: Long = System.currentTimeMillis()
 )
 
 @Entity(tableName = "category_prefs")

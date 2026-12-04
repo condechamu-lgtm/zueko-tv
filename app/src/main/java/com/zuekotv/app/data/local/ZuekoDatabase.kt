@@ -40,10 +40,12 @@ class ZuekoTypeConverters {
         PlaylistSourceEntity::class,
         MediaItemEntity::class,
         WatchProgressEntity::class,
+        VodAddonEntity::class,
+        VodWatchlistEntity::class,
         CategoryPrefEntity::class,
         EpgProgramEntity::class
     ],
-    version = 2,
+    version = 3,
     exportSchema = false
 )
 @TypeConverters(ZuekoTypeConverters::class)
@@ -147,6 +149,55 @@ abstract class ZuekoDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `watch_progress` ADD COLUMN `imdbId` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `watch_progress` ADD COLUMN `backdropUrl` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `watch_progress` ADD COLUMN `addonName` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `watch_progress` ADD COLUMN `headersJson` TEXT NOT NULL DEFAULT ''")
+                db.execSQL("ALTER TABLE `watch_progress` ADD COLUMN `isNextUp` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vod_addons` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `addonId` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `description` TEXT NOT NULL,
+                        `logoUrl` TEXT NOT NULL,
+                        `manifestUrl` TEXT NOT NULL,
+                        `baseUrl` TEXT NOT NULL,
+                        `supportsStream` INTEGER NOT NULL,
+                        `supportsSubtitles` INTEGER NOT NULL,
+                        `supportsCatalog` INTEGER NOT NULL,
+                        `catalogSpecsJson` TEXT NOT NULL,
+                        `isEnabled` INTEGER NOT NULL,
+                        `installedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL("CREATE UNIQUE INDEX IF NOT EXISTS `index_vod_addons_manifestUrl` ON `vod_addons` (`manifestUrl`)")
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `vod_watchlist` (
+                        `imdbId` TEXT NOT NULL,
+                        `mediaType` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `posterUrl` TEXT NOT NULL,
+                        `backdropUrl` TEXT NOT NULL,
+                        `year` TEXT NOT NULL,
+                        `rating` TEXT NOT NULL,
+                        `genre` TEXT NOT NULL,
+                        `synopsis` TEXT NOT NULL,
+                        `addedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`imdbId`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): ZuekoDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -154,7 +205,7 @@ abstract class ZuekoDatabase : RoomDatabase() {
                     ZuekoDatabase::class.java,
                     "zueko_tv.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

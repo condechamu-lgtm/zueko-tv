@@ -9,6 +9,8 @@ import com.zuekotv.app.data.local.EpgProgramEntity
 import com.zuekotv.app.data.local.MediaItemEntity
 import com.zuekotv.app.data.local.PlaylistSourceEntity
 import com.zuekotv.app.data.local.SeriesGroupSummary
+import com.zuekotv.app.data.local.VodAddonEntity
+import com.zuekotv.app.data.local.VodWatchlistEntity
 import com.zuekotv.app.data.local.WatchProgressEntity
 import com.zuekotv.app.data.local.ZuekoDatabase
 import com.zuekotv.app.data.model.AiRecommendation
@@ -19,6 +21,7 @@ import com.zuekotv.app.data.model.UserAgentPreset
 import com.zuekotv.app.data.parser.M3uStreamingParser
 import com.zuekotv.app.data.parser.XmlTvParser
 import com.zuekotv.app.data.prefs.AppSettingsRepository
+import com.zuekotv.app.data.stremio.VodCatalogAddonEngine
 import com.zuekotv.app.data.updater.AppUpdater
 import com.zuekotv.app.data.weather.WeatherService
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +46,7 @@ class ZuekoRepository(private val context: Context) {
     val dao = db.dao()
 
     val settingsRepo = AppSettingsRepository(context)
+    val vodEngine = VodCatalogAddonEngine(context, httpClient)
     val groqAiService = GroqAiService(httpClient)
     val appUpdater = AppUpdater(context, httpClient)
     val weatherService = WeatherService(httpClient)
@@ -50,6 +54,8 @@ class ZuekoRepository(private val context: Context) {
 
     // --- Reactive Flows ---
     val sourcesFlow: Flow<List<PlaylistSourceEntity>> = dao.observeSources()
+    val vodAddonsFlow: Flow<List<VodAddonEntity>> = dao.observeVodAddons()
+    val vodWatchlistFlow: Flow<List<VodWatchlistEntity>> = dao.observeVodWatchlist()
     val favoritesFlow: Flow<List<MediaItemEntity>> = dao.observeFavorites()
     val continueWatchingFlow: Flow<List<WatchProgressEntity>> = dao.observeContinueWatching()
     val allWatchProgressFlow: Flow<List<WatchProgressEntity>> = dao.observeAllWatchProgress()
@@ -282,6 +288,33 @@ class ZuekoRepository(private val context: Context) {
 
     suspend fun saveCategoryPref(pref: CategoryPrefEntity) {
         dao.upsertCategoryPref(pref)
+    }
+
+    // --- VOD Add-ons & Watchlist ("Mi Lista") ---
+    suspend fun installVodAddon(rawManifestUrl: String): Result<VodAddonEntity> = withContext(Dispatchers.IO) {
+        vodEngine.validateAndBuildAddon(rawManifestUrl).mapCatching { validated ->
+            val id = dao.upsertVodAddon(validated)
+            validated.copy(id = id)
+        }
+    }
+
+    suspend fun setVodAddonEnabled(addonRowId: Long, enabled: Boolean) = withContext(Dispatchers.IO) {
+        dao.setVodAddonEnabled(addonRowId, enabled)
+    }
+
+    suspend fun removeVodAddon(addonRowId: Long) = withContext(Dispatchers.IO) {
+        dao.deleteVodAddon(addonRowId)
+    }
+
+    suspend fun toggleVodWatchlist(item: VodWatchlistEntity): Boolean = withContext(Dispatchers.IO) {
+        val exists = dao.isInVodWatchlist(item.imdbId)
+        if (exists) {
+            dao.removeFromVodWatchlist(item.imdbId)
+            false
+        } else {
+            dao.upsertVodWatchlist(item)
+            true
+        }
     }
 
     // --- Groq AI & Updater ---

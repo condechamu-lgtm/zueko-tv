@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Star
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
@@ -52,7 +53,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zuekotv.app.R
 import com.zuekotv.app.data.local.MediaItemEntity
+import com.zuekotv.app.data.local.VodWatchlistEntity
 import com.zuekotv.app.data.local.WatchProgressEntity
+import com.zuekotv.app.data.model.MediaType
+import com.zuekotv.app.data.model.VodCatalogCardItem
 import com.zuekotv.app.data.model.WeatherConditionKind
 import com.zuekotv.app.data.model.WeatherInfo
 import com.zuekotv.app.ui.components.GlassButton
@@ -65,6 +69,7 @@ import com.zuekotv.app.ui.player.formatDurationMs
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoAmber
 import com.zuekotv.app.ui.theme.ZuekoCyan
+import com.zuekotv.app.ui.theme.ZuekoEmerald
 import com.zuekotv.app.ui.theme.ZuekoRose
 import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoTextMuted
@@ -79,10 +84,13 @@ import java.util.Locale
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
+    cineOnlyMode: Boolean,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     searchResults: List<MediaItemEntity>,
+    vodCatalogSearchResults: List<VodCatalogCardItem>,
     continueWatching: List<WatchProgressEntity>,
+    vodWatchlist: List<VodWatchlistEntity>,
     favorites: List<MediaItemEntity>,
     liveCount: Int,
     movieCount: Int,
@@ -92,6 +100,7 @@ fun HomeScreen(
     onNavigate: (AppDestination) -> Unit,
     onPlayItem: (MediaItemEntity) -> Unit,
     onOpenDetail: (MediaItemEntity) -> Unit,
+    onOpenVodCatalogItem: (VodCatalogCardItem) -> Unit,
     onResumeProgress: (WatchProgressEntity) -> Unit,
     onRemoveProgress: (String) -> Unit,
     onOpenQrMagic: () -> Unit,
@@ -102,6 +111,10 @@ fun HomeScreen(
     val isTv = LocalIsTvDevice.current
     val isPortrait = !isTv && config.screenWidthDp < 600 && config.screenHeightDp > config.screenWidthDp
     val isWideHeader = isTv || config.screenWidthDp >= 860
+    val headerSubtitle = if (cineOnlyMode) "Cine • Series • VOD" else "IPTV • VOD • Series (M3U)"
+    val vodFavoritesM3u = remember(favorites) { favorites.filter { it.mediaType != MediaType.LIVE } }
+    val liveFavorites = remember(favorites) { favorites.filter { it.mediaType == MediaType.LIVE } }
+    val totalMyListCount = vodWatchlist.size + vodFavoritesM3u.size
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -127,7 +140,7 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.height(2.dp))
                         Text(
-                            text = "IPTV • VOD • Series (M3U)",
+                            text = headerSubtitle,
                             fontSize = 12.sp,
                             color = ZuekoCyan,
                             fontWeight = FontWeight.Medium,
@@ -179,7 +192,7 @@ fun HomeScreen(
                                     .widthIn(max = if (isTv) 185.dp else 170.dp)
                             )
                             Text(
-                                text = "IPTV • VOD • Series (M3U)",
+                                text = headerSubtitle,
                                 fontSize = 11.sp,
                                 color = ZuekoCyan,
                                 fontWeight = FontWeight.SemiBold,
@@ -230,7 +243,7 @@ fun HomeScreen(
                                     .widthIn(max = 175.dp)
                             )
                             Text(
-                                text = "IPTV • VOD • Series (M3U)",
+                                text = headerSubtitle,
                                 fontSize = 11.sp,
                                 color = ZuekoCyan,
                                 fontWeight = FontWeight.Medium
@@ -256,7 +269,7 @@ fun HomeScreen(
             }
         }
 
-        // 2. Instant Global Search Bar
+        // 2. Instant Global Search Bar (searches VOD Catalog + M3U simultaneously)
         item {
             GlassPanel(shape = RoundedCornerShape(18.dp)) {
                 OutlinedTextField(
@@ -264,7 +277,8 @@ fun HomeScreen(
                     onValueChange = onSearchQueryChange,
                     placeholder = {
                         Text(
-                            "Buscar canales en vivo, películas, series o categorías...",
+                            if (cineOnlyMode) "Buscar películas o series en el catálogo y en tus listas..."
+                            else "Buscar películas, series, canales en vivo o categorías...",
                             color = ZuekoTextMuted,
                             fontSize = 14.sp
                         )
@@ -294,37 +308,59 @@ fun HomeScreen(
             }
         }
 
-        // 3. Instant Search Results (if typing)
+        // 3. Instant Search Results (VOD Catalog + M3U)
         if (searchQuery.trim().length >= 2) {
+            val filteredM3u = if (cineOnlyMode) {
+                searchResults.filter { it.mediaType != MediaType.LIVE }
+            } else {
+                searchResults
+            }
+            val totalHits = vodCatalogSearchResults.size + filteredM3u.size
+
             item {
                 Text(
-                    text = "Resultados instantáneos (${searchResults.size})",
+                    text = "Resultados para \"$searchQuery\" ($totalHits)",
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp,
                     color = Color.White
                 )
             }
-            if (searchResults.isEmpty()) {
+            if (totalHits == 0) {
                 item {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "No se encontraron coincidencias para \"$searchQuery\".",
+                            text = "Buscando o sin coincidencias para \"$searchQuery\".",
                             color = ZuekoTextSecondary,
                             modifier = Modifier.padding(18.dp)
                         )
                     }
                 }
             } else {
-                item {
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(searchResults, key = { it.streamKey }) { item ->
-                            CompactMediaCard(
-                                item = item,
-                                isTv = isTv,
-                                onClick = {
-                                    if (item.streamUrl.isBlank()) onOpenDetail(item) else onPlayItem(item)
-                                }
-                            )
+                if (vodCatalogSearchResults.isNotEmpty()) {
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            items(vodCatalogSearchResults, key = { "cat_${it.mediaType}_${it.effectiveId}" }) { card ->
+                                CompactVodCatalogCard(
+                                    card = card,
+                                    isTv = isTv,
+                                    onClick = { onOpenVodCatalogItem(card) }
+                                )
+                            }
+                        }
+                    }
+                }
+                if (filteredM3u.isNotEmpty()) {
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                            items(filteredM3u, key = { it.streamKey }) { item ->
+                                CompactMediaCard(
+                                    item = item,
+                                    isTv = isTv,
+                                    onClick = {
+                                        if (item.streamUrl.isBlank()) onOpenDetail(item) else onPlayItem(item)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -332,7 +368,7 @@ fun HomeScreen(
         }
 
         // 4. Empty State Onboarding if no playlists added yet
-        if (sourceCount == 0 && liveCount == 0 && movieCount == 0 && seriesCount == 0) {
+        if (sourceCount == 0 && liveCount == 0 && movieCount == 0 && seriesCount == 0 && continueWatching.isEmpty()) {
             item {
                 GlassPanel(
                     modifier = Modifier.fillMaxWidth(),
@@ -347,7 +383,7 @@ fun HomeScreen(
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Agrega tus listas M3U / M3U8 por URL o archivo local. En Google TV y Android TV puedes enviarlas sin escribir escaneando el botón 'QR Celular'.",
+                            text = "Explora estrenos y tendencias en Películas y Series, o envía tus listas M3U / M3U8 y Extensiones VOD sin escribir desde tu teléfono con 'QR Celular'.",
                             color = ZuekoTextSecondary,
                             fontSize = 14.sp
                         )
@@ -357,9 +393,14 @@ fun HomeScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             GlassButton(
+                                text = "Explorar Películas",
+                                icon = ZuekoIcons.Movie,
+                                accent = true,
+                                onClick = { onNavigate(AppDestination.MOVIES) }
+                            )
+                            GlassButton(
                                 text = "QR Celular",
                                 icon = ZuekoIcons.QrCode,
-                                accent = true,
                                 onClick = onOpenQrMagic
                             )
                             GlassButton(
@@ -367,18 +408,20 @@ fun HomeScreen(
                                 icon = ZuekoIcons.Playlists,
                                 onClick = { onNavigate(AppDestination.SOURCES) }
                             )
-                            GlassButton(
-                                text = "Cargar Canales Abiertos Demo",
-                                icon = Icons.Default.PlayArrow,
-                                onClick = onLoadDemoCatalog
-                            )
+                            if (!cineOnlyMode) {
+                                GlassButton(
+                                    text = "Cargar Canales Abiertos Demo",
+                                    icon = Icons.Default.PlayArrow,
+                                    onClick = onLoadDemoCatalog
+                                )
+                            }
                         }
                     }
                 }
             }
         }
 
-        // 5. "Seguir viendo" (Continue Watching with exact minute)
+        // 5. "Seguir viendo" (Unified VOD Movies + VOD Series + Next Episode + M3U VOD)
         if (continueWatching.isNotEmpty()) {
             item {
                 Text(
@@ -401,7 +444,58 @@ fun HomeScreen(
             }
         }
 
-        // 6. Quick Access Hero Cards
+        // 6. "Mi Lista" (Saved Movies & Series for instant access)
+        if (totalMyListCount > 0) {
+            item {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Star, contentDescription = null, tint = ZuekoCyan, modifier = Modifier.size(20.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Mi Lista ($totalMyListCount)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 18.sp,
+                        color = Color.White
+                    )
+                }
+            }
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    items(vodWatchlist, key = { "wl_${it.imdbId}" }) { wl ->
+                        VodWatchlistHomeCard(
+                            item = wl,
+                            isTv = isTv,
+                            onClick = {
+                                onOpenVodCatalogItem(
+                                    VodCatalogCardItem(
+                                        id = wl.imdbId,
+                                        imdbId = wl.imdbId,
+                                        mediaType = wl.mediaType,
+                                        title = wl.title,
+                                        posterUrl = wl.posterUrl,
+                                        backdropUrl = wl.backdropUrl,
+                                        year = wl.year,
+                                        rating = wl.rating,
+                                        genre = wl.genre,
+                                        synopsis = wl.synopsis
+                                    )
+                                )
+                            }
+                        )
+                    }
+                    items(vodFavoritesM3u, key = { "m3u_${it.streamKey}" }) { fav ->
+                        CompactMediaCard(
+                            item = fav,
+                            isTv = isTv,
+                            onClick = {
+                                if (fav.streamUrl.isBlank()) onOpenDetail(fav) else onPlayItem(fav)
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 7. Quick Access Hero Cards
         item {
             Text(
                 text = "Accesos rápidos",
@@ -417,17 +511,19 @@ fun HomeScreen(
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                QuickAccessGlassTile(
-                    title = "TV en Vivo",
-                    subtitle = "$liveCount canales activos",
-                    accentColor = ZuekoCyan,
-                    icon = ZuekoIcons.LiveTv,
-                    onClick = { onNavigate(AppDestination.LIVE_TV) },
-                    modifier = Modifier.width(tileWidth)
-                )
+                if (!cineOnlyMode) {
+                    QuickAccessGlassTile(
+                        title = "TV en Vivo",
+                        subtitle = "$liveCount canales activos",
+                        accentColor = ZuekoCyan,
+                        icon = ZuekoIcons.LiveTv,
+                        onClick = { onNavigate(AppDestination.LIVE_TV) },
+                        modifier = Modifier.width(tileWidth)
+                    )
+                }
                 QuickAccessGlassTile(
                     title = "Películas (VOD)",
-                    subtitle = "$movieCount títulos",
+                    subtitle = if (movieCount > 0) "Catálogo + $movieCount M3U" else "Estrenos y Tendencias",
                     accentColor = ZuekoSky,
                     icon = ZuekoIcons.Movie,
                     onClick = { onNavigate(AppDestination.MOVIES) },
@@ -435,7 +531,7 @@ fun HomeScreen(
                 )
                 QuickAccessGlassTile(
                     title = "Series",
-                    subtitle = "$seriesCount episodios/series",
+                    subtitle = if (seriesCount > 0) "Catálogo + $seriesCount M3U" else "Temporadas y Estrenos",
                     accentColor = ZuekoViolet,
                     icon = ZuekoIcons.Series,
                     onClick = { onNavigate(AppDestination.SERIES) },
@@ -452,14 +548,14 @@ fun HomeScreen(
             }
         }
 
-        // 7. Favoritos Row
-        if (favorites.isNotEmpty()) {
+        // 8. Favorite Live Channels Row (when Live TV is enabled)
+        if (!cineOnlyMode && liveFavorites.isNotEmpty()) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Favorite, contentDescription = null, tint = ZuekoRose, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = "Mis Favoritos (${favorites.size})",
+                        text = "Canales Favoritos (${liveFavorites.size})",
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp,
                         color = Color.White
@@ -468,13 +564,11 @@ fun HomeScreen(
             }
             item {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(favorites, key = { it.streamKey }) { fav ->
+                    items(liveFavorites, key = { it.streamKey }) { fav ->
                         CompactMediaCard(
                             item = fav,
                             isTv = isTv,
-                            onClick = {
-                                if (fav.streamUrl.isBlank()) onOpenDetail(fav) else onPlayItem(fav)
-                            }
+                            onClick = { onPlayItem(fav) }
                         )
                     }
                 }
@@ -614,21 +708,52 @@ private fun ContinueWatchingCard(
     onResume: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    val fraction = if (wp.durationMs > 0) {
-        (wp.positionMs.toFloat() / wp.durationMs.toFloat()).coerceIn(0.03f, 0.98f)
-    } else 0.35f
+    val fraction = when {
+        wp.isNextUp -> 0.0f
+        wp.durationMs > 0 -> (wp.positionMs.toFloat() / wp.durationMs.toFloat()).coerceIn(0.03f, 0.98f)
+        else -> 0.35f
+    }
+
+    val statusLine = remember(wp.isNextUp, wp.seasonNumber, wp.episodeNumber, wp.positionMs, wp.durationMs, wp.addonName) {
+        val base = if (wp.isNextUp && wp.seasonNumber > 0) {
+            "Siguiente: S${wp.seasonNumber}E${wp.episodeNumber}"
+        } else {
+            "Minuto ${formatDurationMs(wp.positionMs)}" +
+                if (wp.durationMs > 0) " / ${formatDurationMs(wp.durationMs)}" else ""
+        }
+        if (wp.addonName.isNotBlank()) "$base • ${wp.addonName}" else base
+    }
 
     GlassFocusableCard(
         onClick = onResume,
-        modifier = Modifier.width(250.dp)
+        modifier = Modifier.width(256.dp)
     ) {
         Column {
-            Box(modifier = Modifier.fillMaxWidth().height(126.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().height(130.dp)) {
                 MediaArtwork(
-                    imageUrl = wp.logoUrl,
+                    imageUrl = wp.backdropUrl.ifBlank { wp.logoUrl },
                     title = wp.title,
+                    maxWidthPx = 420,
+                    maxHeightPx = 240,
                     modifier = Modifier.fillMaxSize()
                 )
+                if (wp.isNextUp) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(50))
+                            .background(ZuekoEmerald.copy(alpha = 0.92f))
+                            .padding(horizontal = 8.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = "SIGUIENTE",
+                            color = Color(0xFF020617),
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 10.sp
+                        )
+                    }
+                }
                 GlassIconButton(
                     icon = Icons.Default.Close,
                     contentDescription = "Quitar",
@@ -639,19 +764,21 @@ private fun ContinueWatchingCard(
                         .align(Alignment.TopEnd)
                         .padding(6.dp)
                 )
-                LinearProgressIndicator(
-                    progress = { fraction },
-                    color = ZuekoCyan,
-                    trackColor = Color.Black.copy(alpha = 0.6f),
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .height(4.dp)
-                )
+                if (!wp.isNextUp) {
+                    LinearProgressIndicator(
+                        progress = { fraction },
+                        color = ZuekoCyan,
+                        trackColor = Color.Black.copy(alpha = 0.6f),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(4.dp)
+                    )
+                }
             }
             Column(modifier = Modifier.padding(12.dp)) {
                 Text(
-                    text = wp.title,
+                    text = wp.seriesName.takeIf { it.isNotBlank() && wp.isNextUp } ?: wp.title,
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
@@ -660,11 +787,117 @@ private fun ContinueWatchingCard(
                 )
                 Spacer(Modifier.height(2.dp))
                 Text(
-                    text = "Minuto ${formatDurationMs(wp.positionMs)}" +
-                        if (wp.durationMs > 0) " / ${formatDurationMs(wp.durationMs)}" else "",
-                    color = ZuekoCyan,
+                    text = statusLine,
+                    color = if (wp.isNextUp) ZuekoEmerald else ZuekoCyan,
                     fontSize = 12.sp,
-                    fontWeight = FontWeight.Medium
+                    fontWeight = FontWeight.Medium,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun VodWatchlistHomeCard(
+    item: VodWatchlistEntity,
+    isTv: Boolean,
+    onClick: () -> Unit
+) {
+    GlassFocusableCard(
+        onClick = onClick,
+        modifier = Modifier.width(if (isTv) 170.dp else 156.dp)
+    ) {
+        Column {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (isTv) 216.dp else 200.dp)
+            ) {
+                MediaArtwork(
+                    imageUrl = item.posterUrl,
+                    title = item.title,
+                    modifier = Modifier.fillMaxSize()
+                )
+                val badge = item.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
+                    ?: item.year.takeIf { it.isNotBlank() }
+                if (badge != null) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(Color.Black.copy(alpha = 0.78f))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = badge,
+                            color = ZuekoAmber,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+            Column(modifier = Modifier.padding(10.dp)) {
+                Text(
+                    text = item.title,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = if (isTv) 14.sp else 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "${item.mediaType.label} • ${item.year.ifBlank { "Catálogo" }}",
+                    color = ZuekoTextSecondary,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun CompactVodCatalogCard(
+    card: VodCatalogCardItem,
+    isTv: Boolean,
+    onClick: () -> Unit
+) {
+    GlassFocusableCard(
+        onClick = onClick,
+        modifier = Modifier.width(if (isTv) 170.dp else 156.dp)
+    ) {
+        Column {
+            MediaArtwork(
+                imageUrl = card.posterUrl,
+                title = card.title,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (isTv) 216.dp else 200.dp)
+            )
+            Column(modifier = Modifier.padding(10.dp)) {
+                Text(
+                    text = card.title,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = if (isTv) 14.sp else 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = listOfNotNull(
+                        card.mediaType.label,
+                        card.year.takeIf { it.isNotBlank() },
+                        card.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
+                    ).joinToString(" • "),
+                    color = ZuekoCyan,
+                    fontSize = 11.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
         }

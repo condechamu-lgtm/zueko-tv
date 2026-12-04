@@ -11,9 +11,13 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.zuekotv.app.data.ai.GroqAiService
+import com.zuekotv.app.data.model.BufferProfile
 import com.zuekotv.app.data.model.BundledWallpaper
 import com.zuekotv.app.data.model.DeviceUiMode
 import com.zuekotv.app.data.model.PresetWallpaper
+import com.zuekotv.app.data.model.SubtitleBgOption
+import com.zuekotv.app.data.model.SubtitleColorOption
+import com.zuekotv.app.data.model.SubtitleSizeOption
 import com.zuekotv.app.data.model.WeatherConditionKind
 import com.zuekotv.app.data.model.WeatherInfo
 import kotlinx.coroutines.flow.Flow
@@ -25,6 +29,12 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 data class AppSettingsState(
     val isLoaded: Boolean = false,
     val deviceUiMode: DeviceUiMode = DeviceUiMode.UNSET,
+    val cineOnlyMode: Boolean = false,
+    val bufferProfile: BufferProfile = BufferProfile.BALANCED,
+    val subtitleSize: SubtitleSizeOption = SubtitleSizeOption.NORMAL,
+    val subtitleColor: SubtitleColorOption = SubtitleColorOption.WHITE,
+    val subtitleBg: SubtitleBgOption = SubtitleBgOption.DARK,
+    val tmdbApiKey: String = "",
     val glassOpacity: Float = 0.18f,
     val backgroundDim: Float = 0.56f,
     val backgroundBlur: Float = 0.0f, // 0% sharp by default!
@@ -66,6 +76,12 @@ class AppSettingsRepository(private val context: Context) {
 
     private object Keys {
         val DEVICE_UI_MODE = stringPreferencesKey("device_ui_mode")
+        val CINE_ONLY_MODE = booleanPreferencesKey("cine_only_mode")
+        val BUFFER_PROFILE = stringPreferencesKey("buffer_profile")
+        val SUBTITLE_SIZE = stringPreferencesKey("subtitle_size")
+        val SUBTITLE_COLOR = stringPreferencesKey("subtitle_color")
+        val SUBTITLE_BG = stringPreferencesKey("subtitle_bg")
+        val TMDB_API_KEY = stringPreferencesKey("tmdb_api_key")
         val GLASS_OPACITY = floatPreferencesKey("glass_opacity")
         val BACKGROUND_DIM = floatPreferencesKey("background_dim")
         val BACKGROUND_BLUR = floatPreferencesKey("background_blur")
@@ -94,6 +110,22 @@ class AppSettingsRepository(private val context: Context) {
         val uiMode = runCatching { DeviceUiMode.valueOf(modeName) }
             .getOrDefault(DeviceUiMode.UNSET)
 
+        val bufName = prefs[Keys.BUFFER_PROFILE] ?: BufferProfile.BALANCED.name
+        val bufProfile = runCatching { BufferProfile.valueOf(bufName) }
+            .getOrDefault(BufferProfile.BALANCED)
+
+        val subSizeName = prefs[Keys.SUBTITLE_SIZE] ?: SubtitleSizeOption.NORMAL.name
+        val subSize = runCatching { SubtitleSizeOption.valueOf(subSizeName) }
+            .getOrDefault(SubtitleSizeOption.NORMAL)
+
+        val subColorName = prefs[Keys.SUBTITLE_COLOR] ?: SubtitleColorOption.WHITE.name
+        val subColor = runCatching { SubtitleColorOption.valueOf(subColorName) }
+            .getOrDefault(SubtitleColorOption.WHITE)
+
+        val subBgName = prefs[Keys.SUBTITLE_BG] ?: SubtitleBgOption.DARK.name
+        val subBg = runCatching { SubtitleBgOption.valueOf(subBgName) }
+            .getOrDefault(SubtitleBgOption.DARK)
+
         val presetName = prefs[Keys.PRESET_WALLPAPER] ?: PresetWallpaper.COSMIC_NEBULA.name
         val preset = runCatching { PresetWallpaper.valueOf(presetName) }
             .getOrDefault(PresetWallpaper.COSMIC_NEBULA)
@@ -120,6 +152,12 @@ class AppSettingsRepository(private val context: Context) {
         AppSettingsState(
             isLoaded = true,
             deviceUiMode = uiMode,
+            cineOnlyMode = prefs[Keys.CINE_ONLY_MODE] ?: false,
+            bufferProfile = bufProfile,
+            subtitleSize = subSize,
+            subtitleColor = subColor,
+            subtitleBg = subBg,
+            tmdbApiKey = prefs[Keys.TMDB_API_KEY] ?: "",
             glassOpacity = (prefs[Keys.GLASS_OPACITY] ?: 0.18f).coerceIn(0.06f, 0.55f),
             backgroundDim = (prefs[Keys.BACKGROUND_DIM] ?: 0.56f).coerceIn(0.05f, 0.94f),
             backgroundBlur = (prefs[Keys.BACKGROUND_BLUR] ?: 0.0f).coerceIn(0.0f, 1.0f),
@@ -146,6 +184,30 @@ class AppSettingsRepository(private val context: Context) {
 
     suspend fun setDeviceUiMode(mode: DeviceUiMode) {
         context.dataStore.edit { it[Keys.DEVICE_UI_MODE] = mode.name }
+    }
+
+    suspend fun setCineOnlyMode(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.CINE_ONLY_MODE] = enabled }
+    }
+
+    suspend fun setBufferProfile(profile: BufferProfile) {
+        context.dataStore.edit { it[Keys.BUFFER_PROFILE] = profile.name }
+    }
+
+    suspend fun setSubtitleStyle(
+        size: SubtitleSizeOption? = null,
+        color: SubtitleColorOption? = null,
+        bg: SubtitleBgOption? = null
+    ) {
+        context.dataStore.edit { prefs ->
+            size?.let { prefs[Keys.SUBTITLE_SIZE] = it.name }
+            color?.let { prefs[Keys.SUBTITLE_COLOR] = it.name }
+            bg?.let { prefs[Keys.SUBTITLE_BG] = it.name }
+        }
+    }
+
+    suspend fun setTmdbApiKey(apiKey: String) {
+        context.dataStore.edit { it[Keys.TMDB_API_KEY] = apiKey.trim() }
     }
 
     suspend fun saveCachedWeather(info: WeatherInfo) {
@@ -245,6 +307,12 @@ class AppSettingsRepository(private val context: Context) {
 
     suspend fun restoreFromBackup(
         deviceUiMode: String = "",
+        cineOnlyMode: Boolean = false,
+        bufferProfile: String = "",
+        subtitleSize: String = "",
+        subtitleColor: String = "",
+        subtitleBg: String = "",
+        tmdbApiKey: String = "",
         glassOpacity: Float,
         backgroundDim: Float,
         backgroundBlur: Float,
@@ -261,6 +329,30 @@ class AppSettingsRepository(private val context: Context) {
                         prefs[Keys.DEVICE_UI_MODE] = mode.name
                     }
                 }
+            }
+            prefs[Keys.CINE_ONLY_MODE] = cineOnlyMode
+            if (bufferProfile.isNotBlank()) {
+                runCatching { BufferProfile.valueOf(bufferProfile) }.getOrNull()?.let {
+                    prefs[Keys.BUFFER_PROFILE] = it.name
+                }
+            }
+            if (subtitleSize.isNotBlank()) {
+                runCatching { SubtitleSizeOption.valueOf(subtitleSize) }.getOrNull()?.let {
+                    prefs[Keys.SUBTITLE_SIZE] = it.name
+                }
+            }
+            if (subtitleColor.isNotBlank()) {
+                runCatching { SubtitleColorOption.valueOf(subtitleColor) }.getOrNull()?.let {
+                    prefs[Keys.SUBTITLE_COLOR] = it.name
+                }
+            }
+            if (subtitleBg.isNotBlank()) {
+                runCatching { SubtitleBgOption.valueOf(subtitleBg) }.getOrNull()?.let {
+                    prefs[Keys.SUBTITLE_BG] = it.name
+                }
+            }
+            if (tmdbApiKey.isNotBlank()) {
+                prefs[Keys.TMDB_API_KEY] = tmdbApiKey.trim()
             }
             prefs[Keys.GLASS_OPACITY] = glassOpacity.coerceIn(0.06f, 0.55f)
             prefs[Keys.BACKGROUND_DIM] = backgroundDim.coerceIn(0.05f, 0.94f)

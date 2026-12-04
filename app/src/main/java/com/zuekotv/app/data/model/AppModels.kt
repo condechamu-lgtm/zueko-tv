@@ -14,6 +14,62 @@ enum class MediaType(val label: String) {
     SERIES("Series")
 }
 
+enum class VodSectionFilter(val label: String) {
+    CATALOG("Catálogo"),
+    MY_M3U("Mis M3U"),
+    MY_LIST("Mi Lista")
+}
+
+enum class BufferProfile(
+    val label: String,
+    val shortLabel: String,
+    val minBufferMs: Int,
+    val maxBufferMs: Int,
+    val bufferForPlaybackMs: Int,
+    val bufferForPlaybackAfterRebufferMs: Int
+) {
+    LIGHT(
+        label = "Ligero (TV poca RAM)",
+        shortLabel = "Ligero",
+        minBufferMs = 10_000,
+        maxBufferMs = 25_000,
+        bufferForPlaybackMs = 1_500,
+        bufferForPlaybackAfterRebufferMs = 3_000
+    ),
+    BALANCED(
+        label = "Equilibrado (por defecto)",
+        shortLabel = "Equilibrado",
+        minBufferMs = 15_000,
+        maxBufferMs = 50_000,
+        bufferForPlaybackMs = 2_500,
+        bufferForPlaybackAfterRebufferMs = 5_000
+    ),
+    HIGH(
+        label = "Alto (Wi-Fi inestable)",
+        shortLabel = "Alto",
+        minBufferMs = 30_000,
+        maxBufferMs = 90_000,
+        bufferForPlaybackMs = 3_000,
+        bufferForPlaybackAfterRebufferMs = 6_000
+    )
+}
+
+enum class SubtitleSizeOption(val label: String, val sizeSp: Float) {
+    SMALL("Pequeño", 16f),
+    NORMAL("Normal", 22f),
+    LARGE("Grande", 29f)
+}
+
+enum class SubtitleColorOption(val label: String) {
+    WHITE("Blanco"),
+    YELLOW("Amarillo")
+}
+
+enum class SubtitleBgOption(val label: String) {
+    TRANSPARENT("Transparente"),
+    DARK("Oscuro")
+}
+
 enum class UserAgentPreset(val label: String, val agentString: String) {
     DEFAULT("Por defecto (IPTVSmartersPro)", "IPTVSmartersPro"),
     VLC("VLC Media Player", "VLC/3.0.20 LibVLC/3.0.20"),
@@ -94,6 +150,72 @@ enum class BundledWallpaper(
     WALLPAPER_15("Fondo 15", R.drawable.bg_gallery_15)
 }
 
+// --- VOD Catalog & Open Add-on Models ---
+
+data class VodCatalogCardItem(
+    val id: String, // imdbId ("tt...") or "tmdb:movie:123" resolved to imdbId on detail open
+    val imdbId: String = "",
+    val mediaType: MediaType,
+    val title: String,
+    val posterUrl: String,
+    val backdropUrl: String = "",
+    val year: String = "",
+    val rating: String = "",
+    val genre: String = "",
+    val synopsis: String = ""
+) {
+    val effectiveId: String get() = imdbId.ifBlank { id }
+}
+
+data class VodCatalogRow(
+    val rowId: String,
+    val title: String,
+    val items: List<VodCatalogCardItem>
+)
+
+data class VodEpisodeInfo(
+    val episodeId: String, // e.g. "tt0903747:1:1"
+    val season: Int,
+    val episode: Int,
+    val title: String,
+    val synopsis: String = "",
+    val thumbnailUrl: String = "",
+    val released: String = ""
+)
+
+data class VodDetailedMeta(
+    val imdbId: String,
+    val mediaType: MediaType,
+    val title: String,
+    val posterUrl: String,
+    val backdropUrl: String,
+    val year: String,
+    val rating: String,
+    val genres: String,
+    val synopsis: String,
+    val youtubeTrailerId: String = "",
+    val episodes: List<VodEpisodeInfo> = emptyList()
+)
+
+data class VodAddonStream(
+    val addonName: String,
+    val title: String,
+    val qualityBadge: String,
+    val languageBadge: String,
+    val directUrl: String = "",
+    val externalOrMagnetUri: String = "",
+    val requiresExternalApp: Boolean = false,
+    val requestHeaders: Map<String, String> = emptyMap(),
+    val videoHash: String = ""
+)
+
+data class ExternalSubtitleTrack(
+    val id: String,
+    val url: String,
+    val language: String,
+    val label: String
+)
+
 data class AiRecommendation(
     val streamKey: String,
     val title: String,
@@ -114,21 +236,28 @@ data class UpdateReleaseInfo(
 
 sealed class QrUploadEvent {
     data class M3uAdded(val name: String, val url: String) : QrUploadEvent()
+    data class AddonAdded(val name: String, val manifestUrl: String) : QrUploadEvent()
     data class WallpaperUpdated(val filePath: String) : QrUploadEvent()
 }
 
 data class PlaybackRequest(
     val streamKey: String,
+    val imdbId: String = "",
     val title: String,
     val subtitle: String = "",
     val streamUrl: String,
     val logoUrl: String = "",
+    val backdropUrl: String = "",
     val mediaType: MediaType,
+    val addonName: String = "",
     val userAgent: String = UserAgentPreset.DEFAULT.agentString,
     val extraHeaders: Map<String, String> = emptyMap(),
+    val externalSubtitles: List<ExternalSubtitleTrack> = emptyList(),
     val seriesName: String = "",
     val seasonNumber: Int = 0,
     val episodeNumber: Int = 0,
+    val nextVodEpisode: VodEpisodeInfo? = null,
+    val vodSeriesMeta: VodDetailedMeta? = null,
     val startPositionMs: Long = 0L,
     val episodeQueue: List<PlaybackRequest> = emptyList(),
     val liveChannelQueue: List<PlaybackRequest> = emptyList(),

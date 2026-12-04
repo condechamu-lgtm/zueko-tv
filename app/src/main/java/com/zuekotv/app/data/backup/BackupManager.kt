@@ -2,6 +2,8 @@ package com.zuekotv.app.data.backup
 
 import com.zuekotv.app.data.local.CategoryPrefEntity
 import com.zuekotv.app.data.local.PlaylistSourceEntity
+import com.zuekotv.app.data.local.VodAddonEntity
+import com.zuekotv.app.data.local.VodWatchlistEntity
 import com.zuekotv.app.data.local.WatchProgressEntity
 import com.zuekotv.app.data.local.ZuekoDao
 import com.zuekotv.app.data.model.MediaType
@@ -23,17 +25,25 @@ class BackupManager(
     suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
         val settings: AppSettingsState = settingsRepo.settingsFlow.first()
         val sources = dao.getAllSources()
+        val vodAddons = dao.getAllVodAddons()
+        val vodWatchlist = dao.getAllVodWatchlist()
         val favorites = dao.getFavoriteStreamKeys()
         val watchProgress = dao.getAllWatchProgress()
         val categoryPrefs = dao.getAllCategoryPrefs()
 
         val root = JSONObject()
         root.put("app", "ZUEKO TV")
-        root.put("backupVersion", 2)
+        root.put("backupVersion", 3)
         root.put("exportedAt", System.currentTimeMillis())
 
         val settingsJson = JSONObject()
             .put("deviceUiMode", settings.deviceUiMode.name)
+            .put("cineOnlyMode", settings.cineOnlyMode)
+            .put("bufferProfile", settings.bufferProfile.name)
+            .put("subtitleSize", settings.subtitleSize.name)
+            .put("subtitleColor", settings.subtitleColor.name)
+            .put("subtitleBg", settings.subtitleBg.name)
+            .put("tmdbApiKey", settings.tmdbApiKey)
             .put("glassOpacity", settings.glassOpacity.toDouble())
             .put("backgroundDim", settings.backgroundDim.toDouble())
             .put("backgroundBlur", settings.backgroundBlur.toDouble())
@@ -61,6 +71,43 @@ class BackupManager(
         }
         root.put("sources", sourcesArr)
 
+        val addonsArr = JSONArray()
+        for (a in vodAddons) {
+            addonsArr.put(
+                JSONObject()
+                    .put("addonId", a.addonId)
+                    .put("name", a.name)
+                    .put("description", a.description)
+                    .put("logoUrl", a.logoUrl)
+                    .put("manifestUrl", a.manifestUrl)
+                    .put("baseUrl", a.baseUrl)
+                    .put("supportsStream", a.supportsStream)
+                    .put("supportsSubtitles", a.supportsSubtitles)
+                    .put("supportsCatalog", a.supportsCatalog)
+                    .put("catalogSpecsJson", a.catalogSpecsJson)
+                    .put("isEnabled", a.isEnabled)
+            )
+        }
+        root.put("vodAddons", addonsArr)
+
+        val wlArr = JSONArray()
+        for (wl in vodWatchlist) {
+            wlArr.put(
+                JSONObject()
+                    .put("imdbId", wl.imdbId)
+                    .put("mediaType", wl.mediaType.name)
+                    .put("title", wl.title)
+                    .put("posterUrl", wl.posterUrl)
+                    .put("backdropUrl", wl.backdropUrl)
+                    .put("year", wl.year)
+                    .put("rating", wl.rating)
+                    .put("genre", wl.genre)
+                    .put("synopsis", wl.synopsis)
+                    .put("addedAt", wl.addedAt)
+            )
+        }
+        root.put("vodWatchlist", wlArr)
+
         val favArr = JSONArray()
         favorites.forEach { favArr.put(it) }
         root.put("favoriteStreamKeys", favArr)
@@ -70,6 +117,7 @@ class BackupManager(
             wpArr.put(
                 JSONObject()
                     .put("streamKey", wp.streamKey)
+                    .put("imdbId", wp.imdbId)
                     .put("title", wp.title)
                     .put("subtitle", wp.subtitle)
                     .put("seriesName", wp.seriesName)
@@ -78,10 +126,14 @@ class BackupManager(
                     .put("mediaType", wp.mediaType.name)
                     .put("streamUrl", wp.streamUrl)
                     .put("logoUrl", wp.logoUrl)
+                    .put("backdropUrl", wp.backdropUrl)
+                    .put("addonName", wp.addonName)
+                    .put("headersJson", wp.headersJson)
                     .put("userAgent", wp.userAgent)
                     .put("positionMs", wp.positionMs)
                     .put("durationMs", wp.durationMs)
                     .put("isCompleted", wp.isCompleted)
+                    .put("isNextUp", wp.isNextUp)
                     .put("updatedAt", wp.updatedAt)
             )
         }
@@ -111,6 +163,12 @@ class BackupManager(
             root.optJSONObject("settings")?.let { s ->
                 settingsRepo.restoreFromBackup(
                     deviceUiMode = s.optString("deviceUiMode", ""),
+                    cineOnlyMode = s.optBoolean("cineOnlyMode", false),
+                    bufferProfile = s.optString("bufferProfile", ""),
+                    subtitleSize = s.optString("subtitleSize", ""),
+                    subtitleColor = s.optString("subtitleColor", ""),
+                    subtitleBg = s.optString("subtitleBg", ""),
+                    tmdbApiKey = s.optString("tmdbApiKey", ""),
                     glassOpacity = s.optDouble("glassOpacity", 0.18).toFloat(),
                     backgroundDim = s.optDouble("backgroundDim", 0.56).toFloat(),
                     backgroundBlur = s.optDouble("backgroundBlur", 0.0).toFloat(),
@@ -151,6 +209,52 @@ class BackupManager(
                 }
             }
 
+            val addonsArr = root.optJSONArray("vodAddons") ?: JSONArray()
+            for (i in 0 until addonsArr.length()) {
+                val a = addonsArr.optJSONObject(i) ?: continue
+                val manifestUrl = a.optString("manifestUrl")
+                if (manifestUrl.isBlank()) continue
+                dao.upsertVodAddon(
+                    VodAddonEntity(
+                        addonId = a.optString("addonId", manifestUrl),
+                        name = a.optString("name", "Add-on VOD"),
+                        description = a.optString("description"),
+                        logoUrl = a.optString("logoUrl"),
+                        manifestUrl = manifestUrl,
+                        baseUrl = a.optString("baseUrl", manifestUrl.removeSuffix("/manifest.json")),
+                        supportsStream = a.optBoolean("supportsStream", true),
+                        supportsSubtitles = a.optBoolean("supportsSubtitles", false),
+                        supportsCatalog = a.optBoolean("supportsCatalog", false),
+                        catalogSpecsJson = a.optString("catalogSpecsJson", "[]"),
+                        isEnabled = a.optBoolean("isEnabled", true)
+                    )
+                )
+            }
+
+            val wlArr = root.optJSONArray("vodWatchlist") ?: JSONArray()
+            val wlList = ArrayList<VodWatchlistEntity>(wlArr.length())
+            for (i in 0 until wlArr.length()) {
+                val w = wlArr.optJSONObject(i) ?: continue
+                val imdbId = w.optString("imdbId")
+                if (imdbId.isBlank()) continue
+                wlList.add(
+                    VodWatchlistEntity(
+                        imdbId = imdbId,
+                        mediaType = runCatching { MediaType.valueOf(w.optString("mediaType")) }
+                            .getOrDefault(MediaType.MOVIE),
+                        title = w.optString("title"),
+                        posterUrl = w.optString("posterUrl"),
+                        backdropUrl = w.optString("backdropUrl"),
+                        year = w.optString("year"),
+                        rating = w.optString("rating"),
+                        genre = w.optString("genre"),
+                        synopsis = w.optString("synopsis"),
+                        addedAt = w.optLong("addedAt", System.currentTimeMillis())
+                    )
+                )
+            }
+            if (wlList.isNotEmpty()) dao.upsertVodWatchlistList(wlList)
+
             val wpArr = root.optJSONArray("watchProgress") ?: JSONArray()
             val wpList = ArrayList<WatchProgressEntity>(wpArr.length())
             for (i in 0 until wpArr.length()) {
@@ -160,6 +264,7 @@ class BackupManager(
                 wpList.add(
                     WatchProgressEntity(
                         streamKey = key,
+                        imdbId = w.optString("imdbId"),
                         title = w.optString("title"),
                         subtitle = w.optString("subtitle"),
                         seriesName = w.optString("seriesName"),
@@ -169,10 +274,14 @@ class BackupManager(
                             .getOrDefault(MediaType.MOVIE),
                         streamUrl = w.optString("streamUrl"),
                         logoUrl = w.optString("logoUrl"),
+                        backdropUrl = w.optString("backdropUrl"),
+                        addonName = w.optString("addonName"),
+                        headersJson = w.optString("headersJson"),
                         userAgent = w.optString("userAgent", UserAgentPreset.DEFAULT.agentString),
                         positionMs = w.optLong("positionMs", 0L),
                         durationMs = w.optLong("durationMs", 0L),
                         isCompleted = w.optBoolean("isCompleted", false),
+                        isNextUp = w.optBoolean("isNextUp", false),
                         updatedAt = w.optLong("updatedAt", System.currentTimeMillis())
                     )
                 )

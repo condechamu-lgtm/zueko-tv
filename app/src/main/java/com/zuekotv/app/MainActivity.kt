@@ -74,6 +74,7 @@ import com.zuekotv.app.ui.screens.QrMagicDialog
 import com.zuekotv.app.ui.screens.SeriesScreen
 import com.zuekotv.app.ui.screens.SettingsScreen
 import com.zuekotv.app.ui.screens.SourcesScreen
+import com.zuekotv.app.ui.screens.VodDetailScreenModal
 import com.zuekotv.app.ui.screens.WhatToWatchAiDialog
 import com.zuekotv.app.ui.splash.CometSplashScreen
 import com.zuekotv.app.ui.splash.DeviceModeSetupScreen
@@ -153,36 +154,16 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val activePlayback by viewModel.activePlayback.collectAsStateWithLifecycle()
     val isInPipMode by viewModel.isInPipMode.collectAsStateWithLifecycle()
-    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
-    val weatherInfo by viewModel.weatherInfo.collectAsStateWithLifecycle()
 
-    val sources by viewModel.sources.collectAsStateWithLifecycle()
-    val liveCount by viewModel.liveCount.collectAsStateWithLifecycle()
-    val movieCount by viewModel.movieCount.collectAsStateWithLifecycle()
-    val seriesCount by viewModel.seriesCount.collectAsStateWithLifecycle()
-    val deadCount by viewModel.deadChannelCount.collectAsStateWithLifecycle()
-
-    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
-    val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
-    val favorites by viewModel.favorites.collectAsStateWithLifecycle()
+    val vodAddons by viewModel.vodAddons.collectAsStateWithLifecycle()
+    val vodWatchlist by viewModel.vodWatchlist.collectAsStateWithLifecycle()
     val watchProgressMap by viewModel.watchProgressMap.collectAsStateWithLifecycle()
 
-    val liveCategories by viewModel.liveCategories.collectAsStateWithLifecycle()
-    val selectedLiveCat by viewModel.selectedLiveCategory.collectAsStateWithLifecycle()
-    val viewingDeadFolder by viewModel.viewingDeadFolder.collectAsStateWithLifecycle()
-    val liveChannels by viewModel.liveChannels.collectAsStateWithLifecycle()
-    val epgMap by viewModel.epgMap.collectAsStateWithLifecycle()
-
-    val movieCategories by viewModel.movieCategories.collectAsStateWithLifecycle()
-    val selectedMovieCat by viewModel.selectedMovieCategory.collectAsStateWithLifecycle()
-    val movies by viewModel.movies.collectAsStateWithLifecycle()
-
-    val seriesCategories by viewModel.seriesCategories.collectAsStateWithLifecycle()
-    val selectedSeriesCat by viewModel.selectedSeriesCategory.collectAsStateWithLifecycle()
-    val seriesGroups by viewModel.seriesGroups.collectAsStateWithLifecycle()
-    val activeSeriesGroup by viewModel.activeSeriesGroup.collectAsStateWithLifecycle()
-    val activeSeriesEpisodes by viewModel.activeSeriesEpisodes.collectAsStateWithLifecycle()
+    val activeVodDetail by viewModel.activeVodDetail.collectAsStateWithLifecycle()
+    val isLoadingVodMeta by viewModel.isLoadingVodMeta.collectAsStateWithLifecycle()
+    val selectedVodEpisode by viewModel.selectedVodEpisode.collectAsStateWithLifecycle()
+    val activeVodStreams by viewModel.activeVodStreams.collectAsStateWithLifecycle()
+    val isLoadingVodStreams by viewModel.isLoadingVodStreams.collectAsStateWithLifecycle()
 
     val detailItem by viewModel.selectedDetailItem.collectAsStateWithLifecycle()
 
@@ -197,7 +178,6 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val aiError by viewModel.aiError.collectAsStateWithLifecycle()
 
     val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
-    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
     val apkDownloadPct by viewModel.apkDownloadProgress.collectAsStateWithLifecycle()
 
     var toastMessage by remember { mutableStateOf<String?>(null) }
@@ -232,14 +212,20 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
         return
     }
 
-    // 3. Fullscreen Pro Player when active
+    // 3. Fullscreen Pro Player when active (unmounts background & grids completely for 100% GPU/RAM focus)
     val currentPlay = activePlayback
     if (currentPlay != null) {
         ProPlayerScreen(
             request = currentPlay,
+            bufferProfile = settings.bufferProfile,
+            subtitleSize = settings.subtitleSize,
+            subtitleColor = settings.subtitleColor,
+            subtitleBg = settings.subtitleBg,
+            onUpdateSubtitleStyle = { sz, col, bg -> viewModel.updateSubtitleStyle(sz, col, bg) },
             isInPipMode = isInPipMode,
             onClose = { viewModel.closePlayer() },
             onSwitchRequest = { viewModel.switchPlaybackRequest(it) },
+            onPlayNextVodEpisode = { meta, ep -> viewModel.playNextVodEpisodeFromPlayer(meta, ep) },
             onRecallLastChannel = { viewModel.recallPreviousLiveChannel() },
             onMarkDeadChannel = { key -> viewModel.markChannelDeadSignal(key, true) },
             onSaveProgress = { req, pos, dur, done ->
@@ -252,7 +238,11 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val isTv = LocalIsTvDevice.current
     val config = LocalConfiguration.current
     val useSideRail = isTv || config.screenWidthDp >= 700
+    val visibleDestinations = remember(settings.cineOnlyMode) {
+        AppDestination.entries.filter { !(settings.cineOnlyMode && it == AppDestination.LIVE_TV) }
+    }
 
+    val showVodDetailModal = isLoadingVodMeta || activeVodDetail != null
     val hasActiveModal = detailItem != null || qrUrl.isNotBlank() || showPinDialog || showAiDialog || availableUpdate != null
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -267,40 +257,14 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                         .windowInsetsPadding(WindowInsets.systemBars)
                 ) {
                     LiquidSideNavigation(
+                        destinations = visibleDestinations,
                         selected = destination,
                         onSelect = { viewModel.navigateTo(it) }
                     )
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         DestinationHost(
                             destination = destination,
-                            viewModel = viewModel,
-                            settings = settings,
-                            weatherInfo = weatherInfo,
-                            sources = sources,
-                            isSyncing = isSyncing,
-                            liveCount = liveCount,
-                            movieCount = movieCount,
-                            seriesCount = seriesCount,
-                            deadCount = deadCount,
-                            searchQuery = searchQuery,
-                            searchResults = searchResults,
-                            continueWatching = continueWatching,
-                            favorites = favorites,
-                            watchProgressMap = watchProgressMap,
-                            liveCategories = liveCategories,
-                            selectedLiveCat = selectedLiveCat,
-                            viewingDeadFolder = viewingDeadFolder,
-                            liveChannels = liveChannels,
-                            epgMap = epgMap,
-                            movieCategories = movieCategories,
-                            selectedMovieCat = selectedMovieCat,
-                            movies = movies,
-                            seriesCategories = seriesCategories,
-                            selectedSeriesCat = selectedSeriesCat,
-                            seriesGroups = seriesGroups,
-                            activeSeriesGroup = activeSeriesGroup,
-                            activeSeriesEpisodes = activeSeriesEpisodes,
-                            isCheckingUpdate = isCheckingUpdate
+                            viewModel = viewModel
                         )
                     }
                 }
@@ -314,37 +278,11 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                     Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                         DestinationHost(
                             destination = destination,
-                            viewModel = viewModel,
-                            settings = settings,
-                            weatherInfo = weatherInfo,
-                            sources = sources,
-                            isSyncing = isSyncing,
-                            liveCount = liveCount,
-                            movieCount = movieCount,
-                            seriesCount = seriesCount,
-                            deadCount = deadCount,
-                            searchQuery = searchQuery,
-                            searchResults = searchResults,
-                            continueWatching = continueWatching,
-                            favorites = favorites,
-                            watchProgressMap = watchProgressMap,
-                            liveCategories = liveCategories,
-                            selectedLiveCat = selectedLiveCat,
-                            viewingDeadFolder = viewingDeadFolder,
-                            liveChannels = liveChannels,
-                            epgMap = epgMap,
-                            movieCategories = movieCategories,
-                            selectedMovieCat = selectedMovieCat,
-                            movies = movies,
-                            seriesCategories = seriesCategories,
-                            selectedSeriesCat = selectedSeriesCat,
-                            seriesGroups = seriesGroups,
-                            activeSeriesGroup = activeSeriesGroup,
-                            activeSeriesEpisodes = activeSeriesEpisodes,
-                            isCheckingUpdate = isCheckingUpdate
+                            viewModel = viewModel
                         )
                     }
                     LiquidBottomNavigation(
+                        destinations = visibleDestinations,
                         selected = destination,
                         onSelect = { viewModel.navigateTo(it) }
                     )
@@ -352,12 +290,48 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             }
         }
 
-        // 5. Modals & Dialogs
+        // 5. Fullscreen VOD Detail Modal (Liquid Glass + D-Pad + Seasons/Episodes + Parallel Add-on Streams)
+        if (showVodDetailModal) {
+            val enabledStreamAddonCount = remember(vodAddons) {
+                vodAddons.count { it.isEnabled && it.supportsStream }
+            }
+            val inWatchlist = remember(activeVodDetail?.imdbId, vodWatchlist) {
+                val id = activeVodDetail?.imdbId.orEmpty()
+                id.isNotBlank() && vodWatchlist.any { it.imdbId == id }
+            }
+            VodDetailScreenModal(
+                meta = activeVodDetail,
+                isLoadingMeta = isLoadingVodMeta,
+                selectedEpisode = selectedVodEpisode,
+                streams = activeVodStreams,
+                isLoadingStreams = isLoadingVodStreams,
+                installedAddonCount = enabledStreamAddonCount,
+                isInWatchlist = inWatchlist,
+                watchProgressMap = watchProgressMap,
+                onSelectEpisode = { viewModel.selectVodEpisode(it) },
+                onPlayStream = { stream, fromStart -> viewModel.playVodStream(stream, forceFromStart = fromStart) },
+                onResumeQuick = { fromStart -> viewModel.resumeCurrentVodDetail(forceFromStart = fromStart) },
+                onToggleWatchlist = { viewModel.toggleActiveVodWatchlist() },
+                onToggleEpisodeWatched = { ep, watched -> viewModel.toggleVodEpisodeWatched(ep, watched) },
+                onRefreshStreams = { viewModel.refreshActiveVodStreams() },
+                onGoToAddonSettings = { viewModel.navigateToVodAddonSettings() },
+                onShowToast = { viewModel.emitToast(it) },
+                onDismiss = { viewModel.closeVodDetail() }
+            )
+        }
+
+        // 6. M3U Detail & Utility Dialogs
         detailItem?.let { item ->
+            val savedPos = watchProgressMap[item.streamKey]
+                ?.takeIf { !it.isCompleted }
+                ?.positionMs ?: 0L
+
             MediaDetailDialog(
                 item = item,
                 hasGroqKey = settings.groqApiKey.isNotBlank(),
-                onPlayDirect = { viewModel.playMediaItem(item) },
+                savedProgressMs = savedPos,
+                onPlayDirect = { viewModel.playMediaItem(item, forceFromStart = false) },
+                onPlayFromStart = { viewModel.playMediaItem(item, forceFromStart = true) },
                 onToggleFavorite = { viewModel.toggleFavorite(item) },
                 onGenerateAiSynopsis = { viewModel.generateMissingSynopsisForSelected() },
                 onDismiss = { viewModel.closeItemDetail() }
@@ -400,7 +374,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
-        // 6. Floating Liquid Glass Toast Notification
+        // 7. Floating Liquid Glass Toast Notification
         AnimatedVisibility(
             visible = toastMessage != null,
             enter = fadeIn(),
@@ -425,41 +399,68 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
 @Composable
 private fun DestinationHost(
     destination: AppDestination,
-    viewModel: MainViewModel,
-    settings: com.zuekotv.app.data.prefs.AppSettingsState,
-    weatherInfo: com.zuekotv.app.data.model.WeatherInfo?,
-    sources: List<com.zuekotv.app.data.local.PlaylistSourceEntity>,
-    isSyncing: Boolean,
-    liveCount: Int,
-    movieCount: Int,
-    seriesCount: Int,
-    deadCount: Int,
-    searchQuery: String,
-    searchResults: List<com.zuekotv.app.data.local.MediaItemEntity>,
-    continueWatching: List<com.zuekotv.app.data.local.WatchProgressEntity>,
-    favorites: List<com.zuekotv.app.data.local.MediaItemEntity>,
-    watchProgressMap: Map<String, com.zuekotv.app.data.local.WatchProgressEntity>,
-    liveCategories: List<String>,
-    selectedLiveCat: String,
-    viewingDeadFolder: Boolean,
-    liveChannels: List<com.zuekotv.app.data.local.MediaItemEntity>,
-    epgMap: Map<String, com.zuekotv.app.ui.viewmodel.ChannelEpgNowNext>,
-    movieCategories: List<String>,
-    selectedMovieCat: String,
-    movies: List<com.zuekotv.app.data.local.MediaItemEntity>,
-    seriesCategories: List<String>,
-    selectedSeriesCat: String,
-    seriesGroups: List<com.zuekotv.app.data.local.SeriesGroupSummary>,
-    activeSeriesGroup: com.zuekotv.app.data.local.SeriesGroupSummary?,
-    activeSeriesEpisodes: List<com.zuekotv.app.data.local.MediaItemEntity>,
-    isCheckingUpdate: Boolean
+    viewModel: MainViewModel
 ) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val weatherInfo by viewModel.weatherInfo.collectAsStateWithLifecycle()
+    val sources by viewModel.sources.collectAsStateWithLifecycle()
+    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+
+    val liveCount by viewModel.liveCount.collectAsStateWithLifecycle()
+    val movieCount by viewModel.movieCount.collectAsStateWithLifecycle()
+    val seriesCount by viewModel.seriesCount.collectAsStateWithLifecycle()
+    val deadCount by viewModel.deadChannelCount.collectAsStateWithLifecycle()
+
+    val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
+    val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
+    val homeVodSearchResults by viewModel.homeVodSearchResults.collectAsStateWithLifecycle()
+    val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
+    val vodWatchlist by viewModel.vodWatchlist.collectAsStateWithLifecycle()
+    val movieWatchlist by viewModel.movieWatchlist.collectAsStateWithLifecycle()
+    val seriesWatchlist by viewModel.seriesWatchlist.collectAsStateWithLifecycle()
+    val favorites by viewModel.favorites.collectAsStateWithLifecycle()
+    val watchProgressMap by viewModel.watchProgressMap.collectAsStateWithLifecycle()
+
+    val liveCategories by viewModel.liveCategories.collectAsStateWithLifecycle()
+    val selectedLiveCat by viewModel.selectedLiveCategory.collectAsStateWithLifecycle()
+    val viewingDeadFolder by viewModel.viewingDeadFolder.collectAsStateWithLifecycle()
+    val liveChannels by viewModel.liveChannels.collectAsStateWithLifecycle()
+    val epgMap by viewModel.epgMap.collectAsStateWithLifecycle()
+
+    val movieSectionFilter by viewModel.movieSectionFilter.collectAsStateWithLifecycle()
+    val movieCatalogRows by viewModel.movieCatalogRows.collectAsStateWithLifecycle()
+    val isLoadingMovieCatalog by viewModel.isLoadingMovieCatalog.collectAsStateWithLifecycle()
+    val movieCatalogSearch by viewModel.movieCatalogSearch.collectAsStateWithLifecycle()
+    val movieCatalogSearchResults by viewModel.movieCatalogSearchResults.collectAsStateWithLifecycle()
+    val movieCategories by viewModel.movieCategories.collectAsStateWithLifecycle()
+    val selectedMovieCat by viewModel.selectedMovieCategory.collectAsStateWithLifecycle()
+    val movies by viewModel.movies.collectAsStateWithLifecycle()
+
+    val seriesSectionFilter by viewModel.seriesSectionFilter.collectAsStateWithLifecycle()
+    val seriesCatalogRows by viewModel.seriesCatalogRows.collectAsStateWithLifecycle()
+    val isLoadingSeriesCatalog by viewModel.isLoadingSeriesCatalog.collectAsStateWithLifecycle()
+    val seriesCatalogSearch by viewModel.seriesCatalogSearch.collectAsStateWithLifecycle()
+    val seriesCatalogSearchResults by viewModel.seriesCatalogSearchResults.collectAsStateWithLifecycle()
+    val seriesCategories by viewModel.seriesCategories.collectAsStateWithLifecycle()
+    val selectedSeriesCat by viewModel.selectedSeriesCategory.collectAsStateWithLifecycle()
+    val seriesGroups by viewModel.seriesGroups.collectAsStateWithLifecycle()
+    val activeSeriesGroup by viewModel.activeSeriesGroup.collectAsStateWithLifecycle()
+    val activeSeriesEpisodes by viewModel.activeSeriesEpisodes.collectAsStateWithLifecycle()
+
+    val vodAddons by viewModel.vodAddons.collectAsStateWithLifecycle()
+    val isInstallingAddon by viewModel.isInstallingAddon.collectAsStateWithLifecycle()
+    val focusAddonsTick by viewModel.focusAddonsInSettingsTick.collectAsStateWithLifecycle()
+    val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
+
     when (destination) {
         AppDestination.HOME -> HomeScreen(
+            cineOnlyMode = settings.cineOnlyMode,
             searchQuery = searchQuery,
             onSearchQueryChange = { viewModel.setSearchQuery(it) },
             searchResults = searchResults,
+            vodCatalogSearchResults = homeVodSearchResults,
             continueWatching = continueWatching,
+            vodWatchlist = vodWatchlist,
             favorites = favorites,
             liveCount = liveCount,
             movieCount = movieCount,
@@ -469,6 +470,7 @@ private fun DestinationHost(
             onNavigate = { viewModel.navigateTo(it) },
             onPlayItem = { viewModel.playMediaItem(it) },
             onOpenDetail = { viewModel.openItemDetail(it) },
+            onOpenVodCatalogItem = { viewModel.openVodCatalogItem(it) },
             onResumeProgress = { viewModel.playFromWatchProgress(it) },
             onRemoveProgress = { viewModel.removeFromContinueWatching(it) },
             onOpenQrMagic = { viewModel.startQrMagicServer() },
@@ -496,6 +498,16 @@ private fun DestinationHost(
         )
 
         AppDestination.MOVIES -> MoviesScreen(
+            sectionFilter = movieSectionFilter,
+            onSelectSectionFilter = { viewModel.selectMovieSectionFilter(it) },
+            catalogRows = movieCatalogRows,
+            isLoadingCatalog = isLoadingMovieCatalog,
+            catalogSearchQuery = movieCatalogSearch,
+            onCatalogSearchChange = { viewModel.setMovieCatalogSearch(it) },
+            catalogSearchResults = movieCatalogSearchResults,
+            onRefreshCatalog = { viewModel.refreshCatalog(MediaType.MOVIE, force = true) },
+            onOpenCatalogItem = { viewModel.openVodCatalogItem(it) },
+            watchlistItems = movieWatchlist,
             categories = movieCategories,
             selectedCategory = selectedMovieCat,
             movies = movies,
@@ -505,6 +517,16 @@ private fun DestinationHost(
         )
 
         AppDestination.SERIES -> SeriesScreen(
+            sectionFilter = seriesSectionFilter,
+            onSelectSectionFilter = { viewModel.selectSeriesSectionFilter(it) },
+            catalogRows = seriesCatalogRows,
+            isLoadingCatalog = isLoadingSeriesCatalog,
+            catalogSearchQuery = seriesCatalogSearch,
+            onCatalogSearchChange = { viewModel.setSeriesCatalogSearch(it) },
+            catalogSearchResults = seriesCatalogSearchResults,
+            onRefreshCatalog = { viewModel.refreshCatalog(MediaType.SERIES, force = true) },
+            onOpenCatalogItem = { viewModel.openVodCatalogItem(it) },
+            watchlistItems = seriesWatchlist,
             categories = seriesCategories,
             selectedCategory = selectedSeriesCat,
             seriesGroups = seriesGroups,
@@ -535,8 +557,17 @@ private fun DestinationHost(
 
         AppDestination.SETTINGS -> SettingsScreen(
             settings = settings,
+            vodAddons = vodAddons,
+            isInstallingAddon = isInstallingAddon,
+            focusVodAddonsTrigger = focusAddonsTick,
             isCheckingUpdate = isCheckingUpdate,
             onSelectDeviceUiMode = { viewModel.selectDeviceUiMode(it, showToastFeedback = true) },
+            onToggleCineOnlyMode = { viewModel.setCineOnlyMode(it) },
+            onSelectBufferProfile = { viewModel.setBufferProfile(it) },
+            onInstallVodAddon = { viewModel.installVodAddon(it) },
+            onToggleVodAddon = { id, enabled -> viewModel.toggleVodAddon(id, enabled) },
+            onDeleteVodAddon = { viewModel.deleteVodAddon(it) },
+            onSaveTmdbApiKey = { viewModel.saveTmdbApiKey(it) },
             onUpdateGlassOpacity = { viewModel.updateGlassOpacity(it) },
             onUpdateBackgroundDim = { viewModel.updateBackgroundDim(it) },
             onUpdateBackgroundBlur = { viewModel.updateBackgroundBlur(it) },
@@ -569,6 +600,7 @@ private fun iconForDestination(dest: AppDestination): ImageVector = when (dest) 
 
 @Composable
 private fun LiquidSideNavigation(
+    destinations: List<AppDestination>,
     selected: AppDestination,
     onSelect: (AppDestination) -> Unit
 ) {
@@ -597,7 +629,7 @@ private fun LiquidSideNavigation(
             )
             Spacer(Modifier.height(4.dp))
 
-            AppDestination.entries.forEach { dest ->
+            destinations.forEach { dest ->
                 val isSel = selected == dest
                 GlassFocusableCard(
                     onClick = { onSelect(dest) },
@@ -633,6 +665,7 @@ private fun LiquidSideNavigation(
 
 @Composable
 private fun LiquidBottomNavigation(
+    destinations: List<AppDestination>,
     selected: AppDestination,
     onSelect: (AppDestination) -> Unit
 ) {
@@ -650,7 +683,7 @@ private fun LiquidBottomNavigation(
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            AppDestination.entries.forEach { dest ->
+            destinations.forEach { dest ->
                 val isSel = selected == dest
                 val shortLabel = when (dest) {
                     AppDestination.LIVE_TV -> "En Vivo"

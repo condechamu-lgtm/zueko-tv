@@ -19,6 +19,7 @@ import java.net.Socket
 class QrMagicServer(
     private val onAddM3uUrl: suspend (name: String, url: String, epgUrl: String, ua: UserAgentPreset) -> Result<Int>,
     private val onAddM3uContent: suspend (name: String, content: String, ua: UserAgentPreset) -> Result<Int>,
+    private val onAddVodAddonUrl: suspend (manifestUrl: String) -> Result<String>,
     private val onUploadWallpaperBytes: suspend (bytes: ByteArray) -> Result<String>
 ) {
     private var serverSocket: ServerSocket? = null
@@ -104,7 +105,6 @@ class QrMagicServer(
                 }
             }
 
-            // Cap body at 25 MB to stay safe while allowing large local M3U files & HD wallpapers
             val safeLen = contentLength.coerceIn(0, 25 * 1024 * 1024)
             val bodyBytes = ByteArray(safeLen)
             var readTotal = 0
@@ -154,6 +154,24 @@ class QrMagicServer(
                     res.fold(
                         onSuccess = { count -> writeJson(output, 200, true, "¡Archivo \"$name\" importado ($count elementos)!") },
                         onFailure = { err -> writeJson(output, 500, false, err.message ?: "Error al importar M3U") }
+                    )
+                }
+
+                method == "POST" && path == "/api/addon" -> {
+                    val json = runCatching { JSONObject(bodyString) }.getOrDefault(JSONObject())
+                    val manifestUrl = json.optString("manifestUrl").trim()
+                    if (manifestUrl.isBlank()) {
+                        writeJson(output, 400, false, "Pega una URL manifest.json válida")
+                        return
+                    }
+                    val res = onAddVodAddonUrl(manifestUrl)
+                    res.fold(
+                        onSuccess = { addonName ->
+                            writeJson(output, 200, true, "¡Add-on VOD \"$addonName\" instalado en ZUEKO TV!")
+                        },
+                        onFailure = { err ->
+                            writeJson(output, 500, false, err.message ?: "Error validando manifest.json")
+                        }
                     )
                 }
 
@@ -256,7 +274,7 @@ class QrMagicServer(
 <div class="wrap">
   <div class="brand">
     <h1>ZUEKO TV</h1>
-    <p>Enviar Lista M3U o Fondo desde Celular &rarr; TV</p>
+    <p>Enviar M3U, Extensión VOD o Fondo desde Celular &rarr; TV</p>
   </div>
 
   <div class="card">
@@ -280,7 +298,14 @@ class QrMagicServer(
   </div>
 
   <div class="card">
-    <h2>2. Enviar Fondo Personalizado (Liquid Glass)</h2>
+    <h2>2. Enviar Extensión VOD (Add-on manifest.json)</h2>
+    <label>URL del Add-on (https://... o stremio://.../manifest.json)</label>
+    <input id="addonUrl" placeholder="https://ejemplo.com/manifest.json" />
+    <button onclick="sendAddon(this)">Instalar Add-on VOD en el TV</button>
+  </div>
+
+  <div class="card">
+    <h2>3. Enviar Fondo Personalizado (Liquid Glass)</h2>
     <label>Elige cualquier imagen de tu galería</label>
     <input type="file" id="bgFile" accept="image/*" />
     <button onclick="sendWallpaper(this)">Aplicar Fondo en el TV</button>
@@ -329,6 +354,11 @@ function sendM3uFile(btn) {
     ua: document.getElementById('m3uUa').value
   }, btn);
   reader.readAsText(f);
+}
+function sendAddon(btn) {
+  postJson('/api/addon', {
+    manifestUrl: document.getElementById('addonUrl').value
+  }, btn);
 }
 function sendWallpaper(btn) {
   const f = document.getElementById('bgFile').files[0];

@@ -82,7 +82,7 @@ fun QrMagicDialog(
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Escanea este Código QR con la cámara de tu celular (en la misma red Wi-Fi) para enviar listas M3U / M3U8 o fondos de pantalla.",
+                    text = "Escanea este Código QR con la cámara de tu celular (en la misma red Wi-Fi) para enviar listas M3U / M3U8, Extensiones VOD (manifest.json) o fondos de pantalla.",
                     color = ZuekoTextSecondary,
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center
@@ -137,7 +137,9 @@ fun QrMagicDialog(
 fun MediaDetailDialog(
     item: MediaItemEntity,
     hasGroqKey: Boolean,
+    savedProgressMs: Long = 0L,
     onPlayDirect: () -> Unit,
+    onPlayFromStart: () -> Unit = onPlayDirect,
     onToggleFavorite: () -> Unit,
     onGenerateAiSynopsis: () -> Unit,
     onDismiss: () -> Unit
@@ -211,12 +213,25 @@ fun MediaDetailDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (item.streamUrl.isNotBlank()) {
-                        GlassButton(
-                            text = "Reproducir ahora",
-                            icon = Icons.Default.PlayArrow,
-                            accent = true,
-                            onClick = onPlayDirect
-                        )
+                        if (savedProgressMs > 5_000L) {
+                            GlassButton(
+                                text = "Continuar (${com.zuekotv.app.ui.player.formatDurationMs(savedProgressMs)})",
+                                icon = Icons.Default.PlayArrow,
+                                accent = true,
+                                onClick = onPlayDirect
+                            )
+                            GlassButton(
+                                text = "Desde el inicio",
+                                onClick = onPlayFromStart
+                            )
+                        } else {
+                            GlassButton(
+                                text = "Reproducir ahora",
+                                icon = Icons.Default.PlayArrow,
+                                accent = true,
+                                onClick = onPlayDirect
+                            )
+                        }
                         GlassButton(
                             text = "Reproductor externo",
                             icon = ZuekoIcons.ExternalPlayer,
@@ -232,7 +247,7 @@ fun MediaDetailDialog(
                         )
                     }
                     GlassButton(
-                        text = if (item.isFavorite) "En Favoritos" else "Favorito",
+                        text = if (item.isFavorite) "En Mi Lista" else "+ Mi Lista",
                         icon = if (item.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                         onClick = onToggleFavorite
                     )

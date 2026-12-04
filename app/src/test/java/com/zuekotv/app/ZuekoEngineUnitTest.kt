@@ -171,4 +171,58 @@ class ZuekoEngineUnitTest {
             com.zuekotv.app.data.model.DeviceUiMode.entries
         )
     }
+
+    @Test
+    fun vodCatalogAddonEngine_normalizesStremioManifestUrls_andDetectsQualityAndLanguage() {
+        val engine = com.zuekotv.app.data.stremio.VodCatalogAddonEngine
+        assertEquals(
+            "https://v3-cinemeta.strem.io/manifest.json",
+            engine.normalizeManifestUrl("stremio://v3-cinemeta.strem.io/manifest.json")
+        )
+        assertEquals(
+            "https://addon.example.org/cfg123/manifest.json",
+            engine.normalizeManifestUrl("stremio://addon.example.org/cfg123/")
+        )
+        assertEquals(
+            "http://192.168.1.50:7000/manifest.json",
+            engine.normalizeManifestUrl("stremio://192.168.1.50:7000")
+        )
+        assertEquals(
+            java.util.Calendar.getInstance().get(java.util.Calendar.YEAR),
+            engine.currentDeviceYear()
+        )
+        assertEquals(6L * 3600_000L, engine.CATALOG_CACHE_TTL_MS)
+
+        assertEquals("4K", engine.detectQualityBadge("Pelicula [2160p UHD HDR]"))
+        assertEquals("1080p", engine.detectQualityBadge("WEB-DL 1080p x264"))
+        assertEquals("720p", engine.detectQualityBadge("HDTV 720p"))
+        assertEquals("Latino", engine.detectLanguageBadge("Audio Español Latino 🇲🇽"))
+        assertEquals("Dual / Multi", engine.detectLanguageBadge("Dual Lat/Eng"))
+    }
+
+    @Test
+    fun bufferProfilesAndWatchCompletion_matchExactGoogleTvSpecs() {
+        val light = com.zuekotv.app.data.model.BufferProfile.LIGHT
+        assertEquals(10_000, light.minBufferMs)
+        assertEquals(25_000, light.maxBufferMs)
+        assertEquals(1_500, light.bufferForPlaybackMs)
+        assertEquals(3_000, light.bufferForPlaybackAfterRebufferMs)
+
+        val balanced = com.zuekotv.app.data.model.BufferProfile.BALANCED
+        assertEquals(15_000, balanced.minBufferMs)
+        assertEquals(50_000, balanced.maxBufferMs)
+        assertEquals(2_500, balanced.bufferForPlaybackMs)
+        assertEquals(5_000, balanced.bufferForPlaybackAfterRebufferMs)
+
+        val high = com.zuekotv.app.data.model.BufferProfile.HIGH
+        assertEquals(30_000, high.minBufferMs)
+        assertEquals(90_000, high.maxBufferMs)
+        assertEquals(3_000, high.bufferForPlaybackMs)
+        assertEquals(6_000, high.bufferForPlaybackAfterRebufferMs)
+
+        // >= 90% auto-complete rule
+        assertTrue(!com.zuekotv.app.ui.viewmodel.MainViewModel.shouldMarkAsCompleted(89_000L, 100_000L))
+        assertTrue(com.zuekotv.app.ui.viewmodel.MainViewModel.shouldMarkAsCompleted(90_000L, 100_000L))
+        assertTrue(com.zuekotv.app.ui.viewmodel.MainViewModel.shouldMarkAsCompleted(95_000L, 100_000L))
+    }
 }

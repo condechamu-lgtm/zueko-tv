@@ -11,23 +11,40 @@ import com.zuekotv.app.data.local.EpgProgramEntity
 import com.zuekotv.app.data.local.MediaItemEntity
 import com.zuekotv.app.data.local.PlaylistSourceEntity
 import com.zuekotv.app.data.local.SeriesGroupSummary
+import com.zuekotv.app.data.local.VodAddonEntity
+import com.zuekotv.app.data.local.VodWatchlistEntity
 import com.zuekotv.app.data.local.WatchProgressEntity
 import com.zuekotv.app.data.model.AiRecommendation
+import com.zuekotv.app.data.model.BufferProfile
 import com.zuekotv.app.data.model.BundledWallpaper
 import com.zuekotv.app.data.model.DeviceUiMode
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.PlaybackRequest
 import com.zuekotv.app.data.model.PresetWallpaper
+import com.zuekotv.app.data.model.SubtitleBgOption
+import com.zuekotv.app.data.model.SubtitleColorOption
+import com.zuekotv.app.data.model.SubtitleSizeOption
 import com.zuekotv.app.data.model.UpdateReleaseInfo
 import com.zuekotv.app.data.model.UserAgentPreset
+import com.zuekotv.app.data.model.VodAddonStream
+import com.zuekotv.app.data.model.VodCatalogCardItem
+import com.zuekotv.app.data.model.VodCatalogRow
+import com.zuekotv.app.data.model.VodDetailedMeta
+import com.zuekotv.app.data.model.VodEpisodeInfo
+import com.zuekotv.app.data.model.VodSectionFilter
 import com.zuekotv.app.data.model.WeatherInfo
 import com.zuekotv.app.data.prefs.AppSettingsState
 import com.zuekotv.app.data.qrserver.QrMagicServer
+import com.zuekotv.app.data.stremio.VodCatalogAddonEngine
 import com.zuekotv.app.data.weather.WeatherService
 import com.zuekotv.app.util.QrCodeGenerator
 import com.zuekotv.app.util.WallpaperCacheManager
 import com.zuekotv.app.worker.PlaylistSyncWorker
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.FlowPreview
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -36,6 +53,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flow
@@ -43,6 +62,7 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 enum class AppDestination(val label: String) {
     HOME("Inicio"),
@@ -64,7 +84,7 @@ data class ChannelEpgNowNext(
     }
 }
 
-@OptIn(ExperimentalCoroutinesApi::class)
+@OptIn(ExperimentalCoroutinesApi::class, FlowPreview::class)
 class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private val repo = (application as ZuekoApplication).repository
@@ -83,12 +103,32 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
-    // --- Settings & Counts ---
+    // --- Settings, Sources, Add-ons & Watchlist ---
     val settings: StateFlow<AppSettingsState> = repo.settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettingsState())
 
     val sources: StateFlow<List<PlaylistSourceEntity>> = repo.sourcesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val vodAddons: StateFlow<List<VodAddonEntity>> = repo.vodAddonsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val vodWatchlist: StateFlow<List<VodWatchlistEntity>> = repo.vodWatchlistFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val movieWatchlist: StateFlow<List<VodWatchlistEntity>> = vodWatchlist
+        .map { list -> list.filter { it.mediaType == MediaType.MOVIE } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val seriesWatchlist: StateFlow<List<VodWatchlistEntity>> = vodWatchlist
+        .map { list -> list.filter { it.mediaType == MediaType.SERIES } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _isInstallingAddon = MutableStateFlow(false)
+    val isInstallingAddon: StateFlow<Boolean> = _isInstallingAddon.asStateFlow()
+
+    private val _focusAddonsInSettingsTick = MutableStateFlow(0)
+    val focusAddonsInSettingsTick: StateFlow<Int> = _focusAddonsInSettingsTick.asStateFlow()
 
     val liveCount = repo.observeCountByType(MediaType.LIVE)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
@@ -112,7 +152,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val categoryPrefs: StateFlow<List<CategoryPrefEntity>> = repo.categoryPrefsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // --- Search ---
+    // --- Global Search (M3U + Debounced VOD Catalog) ---
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
@@ -122,6 +162,91 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else repo.observeSearchResults(q.trim())
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val homeVodSearchResults: StateFlow<List<VodCatalogCardItem>> = _searchQuery
+        .debounce(320L)
+        .map { it.trim() }
+        .distinctUntilChanged()
+        .flatMapLatest { q ->
+            if (q.length < 2) {
+                flowOf(emptyList())
+            } else {
+                flow {
+                    val tmdb = settings.value.tmdbApiKey
+                    val combined = coroutineScope {
+                        val moviesDef = async { repo.vodEngine.searchCatalog(MediaType.MOVIE, q, tmdb) }
+                        val seriesDef = async { repo.vodEngine.searchCatalog(MediaType.SERIES, q, tmdb) }
+                        (moviesDef.await().take(12) + seriesDef.await().take(12))
+                    }
+                    emit(combined)
+                }
+            }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // --- Dynamic VOD Catalogs (Movies & Series: 6h Cache + Current Year + Catalog Add-ons) ---
+    private val _movieSectionFilter = MutableStateFlow(VodSectionFilter.CATALOG)
+    val movieSectionFilter: StateFlow<VodSectionFilter> = _movieSectionFilter.asStateFlow()
+
+    private val _seriesSectionFilter = MutableStateFlow(VodSectionFilter.CATALOG)
+    val seriesSectionFilter: StateFlow<VodSectionFilter> = _seriesSectionFilter.asStateFlow()
+
+    private val _movieCatalogRows = MutableStateFlow<List<VodCatalogRow>>(emptyList())
+    val movieCatalogRows: StateFlow<List<VodCatalogRow>> = _movieCatalogRows.asStateFlow()
+
+    private val _seriesCatalogRows = MutableStateFlow<List<VodCatalogRow>>(emptyList())
+    val seriesCatalogRows: StateFlow<List<VodCatalogRow>> = _seriesCatalogRows.asStateFlow()
+
+    private val _isLoadingMovieCatalog = MutableStateFlow(false)
+    val isLoadingMovieCatalog: StateFlow<Boolean> = _isLoadingMovieCatalog.asStateFlow()
+
+    private val _isLoadingSeriesCatalog = MutableStateFlow(false)
+    val isLoadingSeriesCatalog: StateFlow<Boolean> = _isLoadingSeriesCatalog.asStateFlow()
+
+    private val _movieCatalogSearch = MutableStateFlow("")
+    val movieCatalogSearch: StateFlow<String> = _movieCatalogSearch.asStateFlow()
+
+    val movieCatalogSearchResults: StateFlow<List<VodCatalogCardItem>> = _movieCatalogSearch
+        .debounce(320L)
+        .map { it.trim() }
+        .distinctUntilChanged()
+        .flatMapLatest { q ->
+            if (q.length < 2) flowOf(emptyList())
+            else flow { emit(repo.vodEngine.searchCatalog(MediaType.MOVIE, q, settings.value.tmdbApiKey)) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _seriesCatalogSearch = MutableStateFlow("")
+    val seriesCatalogSearch: StateFlow<String> = _seriesCatalogSearch.asStateFlow()
+
+    val seriesCatalogSearchResults: StateFlow<List<VodCatalogCardItem>> = _seriesCatalogSearch
+        .debounce(320L)
+        .map { it.trim() }
+        .distinctUntilChanged()
+        .flatMapLatest { q ->
+            if (q.length < 2) flowOf(emptyList())
+            else flow { emit(repo.vodEngine.searchCatalog(MediaType.SERIES, q, settings.value.tmdbApiKey)) }
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    // --- VOD Detail Screen Modal State ---
+    private val _activeVodDetail = MutableStateFlow<VodDetailedMeta?>(null)
+    val activeVodDetail: StateFlow<VodDetailedMeta?> = _activeVodDetail.asStateFlow()
+
+    private val _isLoadingVodMeta = MutableStateFlow(false)
+    val isLoadingVodMeta: StateFlow<Boolean> = _isLoadingVodMeta.asStateFlow()
+
+    private val _selectedVodEpisode = MutableStateFlow<VodEpisodeInfo?>(null)
+    val selectedVodEpisode: StateFlow<VodEpisodeInfo?> = _selectedVodEpisode.asStateFlow()
+
+    private val _activeVodStreams = MutableStateFlow<List<VodAddonStream>>(emptyList())
+    val activeVodStreams: StateFlow<List<VodAddonStream>> = _activeVodStreams.asStateFlow()
+
+    private val _isLoadingVodStreams = MutableStateFlow(false)
+    val isLoadingVodStreams: StateFlow<Boolean> = _isLoadingVodStreams.asStateFlow()
+
+    private var vodMetaJob: Job? = null
+    private var vodStreamsJob: Job? = null
 
     // --- Live TV Filtering + EPG ---
     private val _selectedLiveCategory = MutableStateFlow("")
@@ -164,7 +289,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
-    // --- Movies Filtering ---
+    // --- M3U Movies Filtering ---
     private val _selectedMovieCategory = MutableStateFlow("")
     val selectedMovieCategory: StateFlow<String> = _selectedMovieCategory.asStateFlow()
 
@@ -175,7 +300,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .flatMapLatest { cat -> repo.observeMovies(cat) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // --- Series Filtering & Detail ---
+    // --- M3U Series Filtering & Detail ---
     private val _selectedSeriesCategory = MutableStateFlow("")
     val selectedSeriesCategory: StateFlow<String> = _selectedSeriesCategory.asStateFlow()
 
@@ -196,7 +321,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // --- Movie / Stream Detail Modal ---
+    // --- M3U Movie / Stream Detail Modal ---
     private val _selectedDetailItem = MutableStateFlow<MediaItemEntity?>(null)
     val selectedDetailItem: StateFlow<MediaItemEntity?> = _selectedDetailItem.asStateFlow()
 
@@ -259,6 +384,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { repo.dao.restoreAllHiddenCategories() }
             repo.syncDueSources(onStartup = true)
         }
+        // Auto-load & auto-refresh VOD Catalogs whenever TMDB key or enabled catalog add-ons change
+        viewModelScope.launch {
+            combine(
+                repo.settingsRepo.settingsFlow.map { it.tmdbApiKey }.distinctUntilChanged(),
+                repo.vodAddonsFlow.map { list ->
+                    list.filter { it.isEnabled && it.supportsCatalog }
+                        .joinToString("|") { "${it.id}:${it.manifestUrl}" }
+                }.distinctUntilChanged()
+            ) { tmdbKey, _ -> tmdbKey }
+                .collect {
+                    loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = false)
+                    loadVodCatalogInternal(MediaType.SERIES, forceRefresh = false)
+                }
+        }
         viewModelScope.launch {
             val initialSettings = repo.settingsRepo.settingsFlow.first()
             val cached = initialSettings.persistedWeatherInfo
@@ -294,7 +433,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun navigateTo(dest: AppDestination) {
         _activeSeriesGroup.value = null
-        _currentDestination.value = dest
+        if (dest == AppDestination.LIVE_TV && settings.value.cineOnlyMode) {
+            _currentDestination.value = AppDestination.HOME
+        } else {
+            _currentDestination.value = dest
+        }
     }
 
     fun setSearchQuery(q: String) {
@@ -303,6 +446,460 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setPipMode(inPip: Boolean) {
         _isInPipMode.value = inPip
+    }
+
+    // --- VOD Catalog Section Filters, Search & Refresh ---
+    fun selectMovieSectionFilter(filter: VodSectionFilter) {
+        _movieSectionFilter.value = filter
+    }
+
+    fun selectSeriesSectionFilter(filter: VodSectionFilter) {
+        _seriesSectionFilter.value = filter
+    }
+
+    fun setMovieCatalogSearch(q: String) {
+        _movieCatalogSearch.value = q
+    }
+
+    fun setSeriesCatalogSearch(q: String) {
+        _seriesCatalogSearch.value = q
+    }
+
+    fun refreshCatalog(mediaType: MediaType, force: Boolean = true) {
+        viewModelScope.launch {
+            loadVodCatalogInternal(mediaType, forceRefresh = force)
+            if (force) {
+                emitToast("Cartelera de ${mediaType.label} actualizada")
+            }
+        }
+    }
+
+    private suspend fun loadVodCatalogInternal(mediaType: MediaType, forceRefresh: Boolean) {
+        if (mediaType == MediaType.MOVIE) {
+            _isLoadingMovieCatalog.value = true
+        } else {
+            _isLoadingSeriesCatalog.value = true
+        }
+        val tmdbKey = runCatching { repo.settingsRepo.settingsFlow.first().tmdbApiKey }.getOrDefault("")
+        val addons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
+        val rows = runCatching {
+            repo.vodEngine.loadCatalogRows(
+                mediaType = mediaType,
+                tmdbApiKey = tmdbKey,
+                enabledAddons = addons,
+                forceRefresh = forceRefresh
+            )
+        }.getOrDefault(emptyList())
+
+        if (mediaType == MediaType.MOVIE) {
+            _movieCatalogRows.value = rows
+            _isLoadingMovieCatalog.value = false
+        } else {
+            _seriesCatalogRows.value = rows
+            _isLoadingSeriesCatalog.value = false
+        }
+    }
+
+    // --- VOD Detail Screen Modal, Episode Selection, Add-on Streams & Watchlist ---
+    fun openVodCatalogItem(
+        card: VodCatalogCardItem,
+        preferredSeasonEpisode: Pair<Int, Int>? = null
+    ) {
+        vodMetaJob?.cancel()
+        vodStreamsJob?.cancel()
+        _isLoadingVodMeta.value = true
+        _activeVodDetail.value = null
+        _selectedVodEpisode.value = null
+        _activeVodStreams.value = emptyList()
+        _isLoadingVodStreams.value = false
+
+        vodMetaJob = viewModelScope.launch {
+            val tmdbKey = settings.value.tmdbApiKey
+            repo.vodEngine.fetchDetailedMeta(card, tmdbKey)
+                .onSuccess { meta ->
+                    _activeVodDetail.value = meta
+                    _isLoadingVodMeta.value = false
+
+                    if (meta.mediaType == MediaType.SERIES && meta.episodes.isNotEmpty()) {
+                        val wpMap = watchProgressMap.value
+                        val chosenEp = when {
+                            preferredSeasonEpisode != null -> {
+                                meta.episodes.firstOrNull {
+                                    it.season == preferredSeasonEpisode.first &&
+                                        it.episode == preferredSeasonEpisode.second
+                                } ?: meta.episodes.first()
+                            }
+                            else -> {
+                                val inProgressEpId = wpMap.values
+                                    .filter {
+                                        it.imdbId == meta.imdbId &&
+                                            !it.isCompleted &&
+                                            (it.positionMs > 5_000L || it.isNextUp)
+                                    }
+                                    .maxByOrNull { it.updatedAt }
+                                    ?.streamKey
+
+                                meta.episodes.firstOrNull { it.episodeId == inProgressEpId }
+                                    ?: meta.episodes.firstOrNull { wpMap[it.episodeId]?.isCompleted != true }
+                                    ?: meta.episodes.first()
+                            }
+                        }
+                        _selectedVodEpisode.value = chosenEp
+                        loadVodStreamsForTarget(MediaType.SERIES, chosenEp.episodeId)
+                    } else {
+                        loadVodStreamsForTarget(MediaType.MOVIE, meta.imdbId)
+                    }
+                }
+                .onFailure { err ->
+                    _isLoadingVodMeta.value = false
+                    _activeVodDetail.value = null
+                    emitToast("No se pudo abrir la ficha: ${err.message}")
+                }
+        }
+    }
+
+    fun selectVodEpisode(ep: VodEpisodeInfo) {
+        _selectedVodEpisode.value = ep
+        loadVodStreamsForTarget(MediaType.SERIES, ep.episodeId)
+    }
+
+    fun refreshActiveVodStreams() {
+        val meta = _activeVodDetail.value ?: return
+        val targetId = if (meta.mediaType == MediaType.SERIES) {
+            _selectedVodEpisode.value?.episodeId ?: return
+        } else {
+            meta.imdbId
+        }
+        loadVodStreamsForTarget(meta.mediaType, targetId)
+    }
+
+    private fun loadVodStreamsForTarget(mediaType: MediaType, targetId: String) {
+        vodStreamsJob?.cancel()
+        _activeVodStreams.value = emptyList()
+        if (!targetId.startsWith("tt")) {
+            _isLoadingVodStreams.value = false
+            return
+        }
+        vodStreamsJob = viewModelScope.launch {
+            val enabledAddons = repo.dao.getEnabledVodAddons()
+            if (enabledAddons.none { it.supportsStream }) {
+                _isLoadingVodStreams.value = false
+                return@launch
+            }
+            _isLoadingVodStreams.value = true
+            val streams = runCatching {
+                repo.vodEngine.fetchStreamsForTarget(enabledAddons, mediaType, targetId)
+            }.getOrDefault(emptyList())
+            _activeVodStreams.value = streams
+            _isLoadingVodStreams.value = false
+        }
+    }
+
+    fun closeVodDetail() {
+        vodMetaJob?.cancel()
+        vodStreamsJob?.cancel()
+        _isLoadingVodMeta.value = false
+        _isLoadingVodStreams.value = false
+        _activeVodDetail.value = null
+        _selectedVodEpisode.value = null
+        _activeVodStreams.value = emptyList()
+    }
+
+    fun navigateToVodAddonSettings() {
+        closeVodDetail()
+        _currentDestination.value = AppDestination.SETTINGS
+        _focusAddonsInSettingsTick.value += 1
+    }
+
+    fun toggleActiveVodWatchlist() {
+        val meta = _activeVodDetail.value ?: return
+        viewModelScope.launch {
+            val added = repo.toggleVodWatchlist(
+                VodWatchlistEntity(
+                    imdbId = meta.imdbId,
+                    mediaType = meta.mediaType,
+                    title = meta.title,
+                    posterUrl = meta.posterUrl,
+                    backdropUrl = meta.backdropUrl,
+                    year = meta.year,
+                    rating = meta.rating,
+                    genre = meta.genres,
+                    synopsis = meta.synopsis
+                )
+            )
+            emitToast(if (added) "Guardado en Mi Lista" else "Quitado de Mi Lista")
+        }
+    }
+
+    fun toggleVodEpisodeWatched(ep: VodEpisodeInfo, watched: Boolean) {
+        val meta = _activeVodDetail.value ?: return
+        viewModelScope.launch {
+            val existing = repo.dao.getWatchProgress(ep.episodeId)
+            repo.saveWatchProgress(
+                WatchProgressEntity(
+                    streamKey = ep.episodeId,
+                    title = "${meta.title} • S${ep.season}E${ep.episode}",
+                    subtitle = ep.title.ifBlank { "Temporada ${ep.season} • Episodio ${ep.episode}" },
+                    seriesName = meta.title,
+                    seasonNumber = ep.season,
+                    episodeNumber = ep.episode,
+                    mediaType = MediaType.SERIES,
+                    streamUrl = existing?.streamUrl.orEmpty(),
+                    logoUrl = meta.posterUrl,
+                    backdropUrl = ep.thumbnailUrl.ifBlank { meta.backdropUrl },
+                    imdbId = meta.imdbId,
+                    addonName = existing?.addonName.orEmpty(),
+                    headersJson = existing?.headersJson.orEmpty(),
+                    positionMs = if (watched) 1_000L else 0L,
+                    durationMs = if (watched) 1_000L else 0L,
+                    isCompleted = watched,
+                    isNextUp = false
+                )
+            )
+        }
+    }
+
+    fun playVodStream(stream: VodAddonStream, forceFromStart: Boolean = false) {
+        val meta = _activeVodDetail.value ?: return
+        val ep = _selectedVodEpisode.value
+        if (stream.directUrl.isBlank()) {
+            emitToast("Esta fuente requiere una app externa compatible")
+            return
+        }
+
+        viewModelScope.launch {
+            val streamKey = if (meta.mediaType == MediaType.SERIES && ep != null) {
+                ep.episodeId
+            } else {
+                meta.imdbId
+            }
+            val savedEntry = watchProgressMap.value[streamKey]
+            val startPos = if (forceFromStart || savedEntry == null || savedEntry.isCompleted) {
+                0L
+            } else {
+                savedEntry.positionMs
+            }
+
+            val nextEp = if (meta.mediaType == MediaType.SERIES && ep != null) {
+                findNextVodEpisode(meta.episodes, ep)
+            } else null
+
+            val enabledAddons = repo.dao.getEnabledVodAddons()
+            val extSubs = withTimeoutOrNull(4_200L) {
+                repo.vodEngine.fetchSubtitlesForTarget(
+                    enabledAddons = enabledAddons,
+                    mediaType = meta.mediaType,
+                    targetId = streamKey,
+                    videoHash = stream.videoHash
+                )
+            }.orEmpty()
+
+            val uaFromHeaders = stream.requestHeaders.entries
+                .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+                ?.value
+                ?.takeIf { it.isNotBlank() }
+                ?: UserAgentPreset.DEFAULT.agentString
+
+            val req = PlaybackRequest(
+                streamKey = streamKey,
+                imdbId = meta.imdbId,
+                title = if (ep != null) "${meta.title} • S${ep.season}E${ep.episode}" else meta.title,
+                subtitle = if (ep != null) {
+                    ep.title.ifBlank { "Temporada ${ep.season} • Episodio ${ep.episode}" }
+                } else {
+                    listOfNotNull(
+                        meta.year.takeIf { it.isNotBlank() },
+                        meta.genres.takeIf { it.isNotBlank() }
+                    ).joinToString(" • ")
+                },
+                streamUrl = stream.directUrl,
+                logoUrl = meta.posterUrl,
+                backdropUrl = ep?.thumbnailUrl?.ifBlank { meta.backdropUrl } ?: meta.backdropUrl,
+                mediaType = meta.mediaType,
+                addonName = stream.addonName,
+                userAgent = uaFromHeaders,
+                extraHeaders = stream.requestHeaders,
+                externalSubtitles = extSubs,
+                seriesName = if (meta.mediaType == MediaType.SERIES) meta.title else "",
+                seasonNumber = ep?.season ?: 0,
+                episodeNumber = ep?.episode ?: 0,
+                nextVodEpisode = nextEp,
+                vodSeriesMeta = if (meta.mediaType == MediaType.SERIES) meta else null,
+                startPositionMs = startPos
+            )
+            closeVodDetail()
+            _activePlayback.value = req
+        }
+    }
+
+    fun resumeCurrentVodDetail(forceFromStart: Boolean) {
+        val meta = _activeVodDetail.value ?: return
+        val ep = _selectedVodEpisode.value
+        val targetKey = if (meta.mediaType == MediaType.SERIES && ep != null) ep.episodeId else meta.imdbId
+        val saved = watchProgressMap.value[targetKey]
+
+        val preferredAddon = saved?.addonName.orEmpty()
+        val directStreams = _activeVodStreams.value.filter { !it.requiresExternalApp && it.directUrl.isNotBlank() }
+        val chosenStream = directStreams.firstOrNull { it.addonName == preferredAddon }
+            ?: directStreams.firstOrNull()
+
+        if (chosenStream != null) {
+            playVodStream(chosenStream, forceFromStart = forceFromStart)
+            return
+        }
+
+        if (saved != null && saved.streamUrl.isNotBlank()) {
+            viewModelScope.launch {
+                val nextEp = if (meta.mediaType == MediaType.SERIES && ep != null) {
+                    findNextVodEpisode(meta.episodes, ep)
+                } else null
+                val enabledAddons = repo.dao.getEnabledVodAddons()
+                val extSubs = withTimeoutOrNull(3_800L) {
+                    repo.vodEngine.fetchSubtitlesForTarget(enabledAddons, meta.mediaType, targetKey)
+                }.orEmpty()
+                val headers = VodCatalogAddonEngine.jsonStringToHeaders(saved.headersJson)
+                val req = PlaybackRequest(
+                    streamKey = targetKey,
+                    imdbId = meta.imdbId,
+                    title = saved.title.ifBlank { meta.title },
+                    subtitle = saved.subtitle,
+                    streamUrl = saved.streamUrl,
+                    logoUrl = meta.posterUrl,
+                    backdropUrl = ep?.thumbnailUrl?.ifBlank { meta.backdropUrl } ?: meta.backdropUrl,
+                    mediaType = meta.mediaType,
+                    addonName = saved.addonName,
+                    userAgent = saved.userAgent,
+                    extraHeaders = headers,
+                    externalSubtitles = extSubs,
+                    seriesName = if (meta.mediaType == MediaType.SERIES) meta.title else "",
+                    seasonNumber = ep?.season ?: 0,
+                    episodeNumber = ep?.episode ?: 0,
+                    nextVodEpisode = nextEp,
+                    vodSeriesMeta = if (meta.mediaType == MediaType.SERIES) meta else null,
+                    startPositionMs = if (forceFromStart) 0L else saved.positionMs
+                )
+                closeVodDetail()
+                _activePlayback.value = req
+            }
+            return
+        }
+
+        if (_isLoadingVodStreams.value) {
+            emitToast("Consultando fuentes disponibles, intenta en un segundo...")
+        } else {
+            emitToast("Selecciona una fuente abajo o instala un Add-on VOD en Ajustes")
+        }
+    }
+
+    fun playNextVodEpisodeFromPlayer(meta: VodDetailedMeta, nextEp: VodEpisodeInfo) {
+        val preferredAddon = _activePlayback.value?.addonName.orEmpty()
+        emitToast("Cargando S${nextEp.season}E${nextEp.episode}...")
+        viewModelScope.launch {
+            val enabledAddons = repo.dao.getEnabledVodAddons()
+            val streams = runCatching {
+                repo.vodEngine.fetchStreamsForTarget(enabledAddons, MediaType.SERIES, nextEp.episodeId)
+            }.getOrDefault(emptyList())
+
+            val directStreams = streams.filter { !it.requiresExternalApp && it.directUrl.isNotBlank() }
+            val chosen = directStreams.firstOrNull { it.addonName == preferredAddon }
+                ?: directStreams.firstOrNull()
+
+            if (chosen != null) {
+                val extSubs = withTimeoutOrNull(3_800L) {
+                    repo.vodEngine.fetchSubtitlesForTarget(
+                        enabledAddons = enabledAddons,
+                        mediaType = MediaType.SERIES,
+                        targetId = nextEp.episodeId,
+                        videoHash = chosen.videoHash
+                    )
+                }.orEmpty()
+                val followingEp = findNextVodEpisode(meta.episodes, nextEp)
+                val uaFromHeaders = chosen.requestHeaders.entries
+                    .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+                    ?.value
+                    ?.takeIf { it.isNotBlank() }
+                    ?: UserAgentPreset.DEFAULT.agentString
+
+                _activePlayback.value = PlaybackRequest(
+                    streamKey = nextEp.episodeId,
+                    imdbId = meta.imdbId,
+                    title = "${meta.title} • S${nextEp.season}E${nextEp.episode}",
+                    subtitle = nextEp.title.ifBlank { "Temporada ${nextEp.season} • Episodio ${nextEp.episode}" },
+                    streamUrl = chosen.directUrl,
+                    logoUrl = meta.posterUrl,
+                    backdropUrl = nextEp.thumbnailUrl.ifBlank { meta.backdropUrl },
+                    mediaType = MediaType.SERIES,
+                    addonName = chosen.addonName,
+                    userAgent = uaFromHeaders,
+                    extraHeaders = chosen.requestHeaders,
+                    externalSubtitles = extSubs,
+                    seriesName = meta.title,
+                    seasonNumber = nextEp.season,
+                    episodeNumber = nextEp.episode,
+                    nextVodEpisode = followingEp,
+                    vodSeriesMeta = meta,
+                    startPositionMs = 0L
+                )
+            } else {
+                _activePlayback.value = null
+                _activeVodDetail.value = meta
+                _selectedVodEpisode.value = nextEp
+                _activeVodStreams.value = streams
+                emitToast("Elige una fuente para S${nextEp.season}E${nextEp.episode}")
+            }
+        }
+    }
+
+    private fun findNextVodEpisode(allEpisodes: List<VodEpisodeInfo>, current: VodEpisodeInfo): VodEpisodeInfo? {
+        val idx = allEpisodes.indexOfFirst {
+            it.episodeId == current.episodeId || (it.season == current.season && it.episode == current.episode)
+        }
+        return if (idx >= 0 && idx + 1 < allEpisodes.size) allEpisodes[idx + 1] else null
+    }
+
+    // --- VOD Add-ons Management & TMDB Key ---
+    fun installVodAddon(rawManifestUrl: String) {
+        viewModelScope.launch {
+            _isInstallingAddon.value = true
+            repo.installVodAddon(rawManifestUrl)
+                .onSuccess { addon ->
+                    emitToast("Extensión VOD instalada: ${addon.name}")
+                    if (addon.supportsCatalog) {
+                        loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
+                        loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
+                    }
+                }
+                .onFailure { err ->
+                    emitToast("Error en manifest.json: ${err.message}")
+                }
+            _isInstallingAddon.value = false
+        }
+    }
+
+    fun toggleVodAddon(addonRowId: Long, enabled: Boolean) {
+        viewModelScope.launch {
+            repo.setVodAddonEnabled(addonRowId, enabled)
+            emitToast(if (enabled) "Add-on activado" else "Add-on desactivado")
+        }
+    }
+
+    fun deleteVodAddon(addonRowId: Long) {
+        viewModelScope.launch {
+            repo.removeVodAddon(addonRowId)
+            emitToast("Add-on eliminado")
+        }
+    }
+
+    fun saveTmdbApiKey(apiKey: String) {
+        viewModelScope.launch {
+            repo.settingsRepo.setTmdbApiKey(apiKey)
+            emitToast(
+                if (apiKey.trim().isBlank()) "Catálogo configurado con Cinemeta"
+                else "TMDB API Key guardada (Español Latino es-MX activo)"
+            )
+            loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
+            loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
+        }
     }
 
     // --- Category Filtering & Parental Lock ---
@@ -365,25 +962,39 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _pendingPinCallback.value = null
     }
 
-    // --- Playback Orchestration ---
-    fun playMediaItem(item: MediaItemEntity, multiviewPartner: MediaItemEntity? = null) {
+    // --- Playback Orchestration (M3U + Resume + Next-Up) ---
+    fun playMediaItem(
+        item: MediaItemEntity,
+        multiviewPartner: MediaItemEntity? = null,
+        forceFromStart: Boolean = false
+    ) {
         val sourceLocked = sources.value.firstOrNull { it.id == item.sourceId }?.isParentalLocked == true
         val catLocked = isCategoryLocked(item.mediaType, item.category)
         if ((sourceLocked || catLocked) && settings.value.hasParentalPin && !_isParentalSessionUnlocked.value) {
-            requireParentalUnlock { playMediaItemInternal(item, multiviewPartner) }
+            requireParentalUnlock { playMediaItemInternal(item, multiviewPartner, forceFromStart) }
         } else {
-            playMediaItemInternal(item, multiviewPartner)
+            playMediaItemInternal(item, multiviewPartner, forceFromStart)
         }
     }
 
-    private fun playMediaItemInternal(item: MediaItemEntity, multiviewPartner: MediaItemEntity?) {
+    private fun playMediaItemInternal(
+        item: MediaItemEntity,
+        multiviewPartner: MediaItemEntity?,
+        forceFromStart: Boolean
+    ) {
         if (item.streamUrl.isBlank()) {
             emitToast("Este elemento no contiene un enlace directo reproducible.")
             return
         }
 
         viewModelScope.launch {
-            val savedPos = watchProgressMap.value[item.streamKey]?.positionMs ?: 0L
+            val savedEntry = watchProgressMap.value[item.streamKey]
+            val savedPos = if (forceFromStart || savedEntry == null || savedEntry.isCompleted) {
+                0L
+            } else {
+                savedEntry.positionMs
+            }
+
             val liveQueue = if (item.mediaType == MediaType.LIVE) {
                 val currentFiltered = liveChannels.value
                 val baseList = if (currentFiltered.any { it.streamKey == item.streamKey } && currentFiltered.size >= 2) {
@@ -405,7 +1016,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else emptyList()
 
             val epQueue = if (item.mediaType == MediaType.SERIES) {
-                activeSeriesEpisodes.value.filter { it.streamUrl.isNotBlank() }.map { ep ->
+                val baseEpisodes = activeSeriesEpisodes.value.ifEmpty {
+                    if (item.seriesName.isNotBlank()) {
+                        runCatching { repo.observeEpisodesForSeries(item.seriesName).first() }.getOrDefault(emptyList())
+                    } else emptyList()
+                }
+                baseEpisodes.filter { it.streamUrl.isNotBlank() }.map { ep ->
                     PlaybackRequest(
                         streamKey = ep.streamKey,
                         title = ep.title,
@@ -448,6 +1064,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 streamUrl = item.streamUrl,
                 logoUrl = item.logoUrl,
+                backdropUrl = item.backdropUrl,
                 mediaType = item.mediaType,
                 userAgent = item.userAgent,
                 seriesName = item.seriesName,
@@ -462,19 +1079,164 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun playFromWatchProgress(wp: WatchProgressEntity) {
-        _activePlayback.value = PlaybackRequest(
-            streamKey = wp.streamKey,
-            title = wp.title,
-            subtitle = wp.subtitle,
-            streamUrl = wp.streamUrl,
-            logoUrl = wp.logoUrl,
-            mediaType = wp.mediaType,
-            userAgent = wp.userAgent,
-            seriesName = wp.seriesName,
-            seasonNumber = wp.seasonNumber,
-            episodeNumber = wp.episodeNumber,
-            startPositionMs = wp.positionMs
-        )
+        viewModelScope.launch {
+            val restoredHeaders = VodCatalogAddonEngine.jsonStringToHeaders(wp.headersJson)
+
+            // Case 1: Next-up VOD episode without a cached direct URL yet -> auto-resolve from enabled add-ons
+            if (wp.streamUrl.isBlank() && wp.imdbId.startsWith("tt")) {
+                emitToast("Abriendo ${wp.seriesName.ifBlank { wp.title }}...")
+                val card = VodCatalogCardItem(
+                    id = wp.imdbId,
+                    imdbId = wp.imdbId,
+                    mediaType = wp.mediaType,
+                    title = wp.seriesName.ifBlank { wp.title },
+                    posterUrl = wp.logoUrl,
+                    backdropUrl = wp.backdropUrl
+                )
+                val meta = repo.vodEngine.fetchDetailedMeta(card, settings.value.tmdbApiKey).getOrNull()
+                val addons = repo.dao.getEnabledVodAddons()
+                val streams = repo.vodEngine.fetchStreamsForTarget(addons, wp.mediaType, wp.streamKey)
+                val direct = streams.filter { !it.requiresExternalApp && it.directUrl.isNotBlank() }
+                val chosen = direct.firstOrNull { it.addonName == wp.addonName } ?: direct.firstOrNull()
+
+                if (chosen != null) {
+                    val curEp = meta?.episodes?.firstOrNull {
+                        it.episodeId == wp.streamKey || (it.season == wp.seasonNumber && it.episode == wp.episodeNumber)
+                    }
+                    val nextEp = if (meta != null && curEp != null) findNextVodEpisode(meta.episodes, curEp) else null
+                    val extSubs = withTimeoutOrNull(3_800L) {
+                        repo.vodEngine.fetchSubtitlesForTarget(addons, wp.mediaType, wp.streamKey, chosen.videoHash)
+                    }.orEmpty()
+                    val ua = chosen.requestHeaders.entries
+                        .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+                        ?.value
+                        ?.takeIf { it.isNotBlank() }
+                        ?: UserAgentPreset.DEFAULT.agentString
+
+                    _activePlayback.value = PlaybackRequest(
+                        streamKey = wp.streamKey,
+                        imdbId = wp.imdbId,
+                        title = wp.title,
+                        subtitle = wp.subtitle,
+                        streamUrl = chosen.directUrl,
+                        logoUrl = wp.logoUrl,
+                        backdropUrl = wp.backdropUrl,
+                        mediaType = wp.mediaType,
+                        addonName = chosen.addonName,
+                        userAgent = ua,
+                        extraHeaders = chosen.requestHeaders,
+                        externalSubtitles = extSubs,
+                        seriesName = wp.seriesName,
+                        seasonNumber = wp.seasonNumber,
+                        episodeNumber = wp.episodeNumber,
+                        nextVodEpisode = nextEp,
+                        vodSeriesMeta = meta,
+                        startPositionMs = wp.positionMs
+                    )
+                } else {
+                    openVodCatalogItem(
+                        card = card,
+                        preferredSeasonEpisode = if (wp.seasonNumber > 0) wp.seasonNumber to wp.episodeNumber else null
+                    )
+                }
+                return@launch
+            }
+
+            // Case 2: VOD Movie/Episode with saved direct URL -> restore headers, external subtitles & next episode
+            if (wp.imdbId.startsWith("tt") && wp.streamUrl.isNotBlank()) {
+                val addons = repo.dao.getEnabledVodAddons()
+                val extSubs = withTimeoutOrNull(3_500L) {
+                    repo.vodEngine.fetchSubtitlesForTarget(addons, wp.mediaType, wp.streamKey)
+                }.orEmpty()
+
+                var seriesMeta: VodDetailedMeta? = null
+                var nextEp: VodEpisodeInfo? = null
+                if (wp.mediaType == MediaType.SERIES) {
+                    seriesMeta = withTimeoutOrNull(4_000L) {
+                        repo.vodEngine.fetchDetailedMeta(
+                            VodCatalogCardItem(
+                                id = wp.imdbId,
+                                imdbId = wp.imdbId,
+                                mediaType = MediaType.SERIES,
+                                title = wp.seriesName.ifBlank { wp.title },
+                                posterUrl = wp.logoUrl,
+                                backdropUrl = wp.backdropUrl
+                            ),
+                            settings.value.tmdbApiKey
+                        ).getOrNull()
+                    }
+                    if (seriesMeta != null) {
+                        val cur = seriesMeta.episodes.firstOrNull {
+                            it.episodeId == wp.streamKey ||
+                                (it.season == wp.seasonNumber && it.episode == wp.episodeNumber)
+                        }
+                        if (cur != null) {
+                            nextEp = findNextVodEpisode(seriesMeta.episodes, cur)
+                        }
+                    }
+                }
+
+                _activePlayback.value = PlaybackRequest(
+                    streamKey = wp.streamKey,
+                    imdbId = wp.imdbId,
+                    title = wp.title,
+                    subtitle = wp.subtitle,
+                    streamUrl = wp.streamUrl,
+                    logoUrl = wp.logoUrl,
+                    backdropUrl = wp.backdropUrl,
+                    mediaType = wp.mediaType,
+                    addonName = wp.addonName,
+                    userAgent = wp.userAgent,
+                    extraHeaders = restoredHeaders,
+                    externalSubtitles = extSubs,
+                    seriesName = wp.seriesName,
+                    seasonNumber = wp.seasonNumber,
+                    episodeNumber = wp.episodeNumber,
+                    nextVodEpisode = nextEp,
+                    vodSeriesMeta = seriesMeta,
+                    startPositionMs = wp.positionMs
+                )
+                return@launch
+            }
+
+            // Case 3: M3U VOD Movie or Episode
+            val epQueue = if (wp.mediaType == MediaType.SERIES && wp.seriesName.isNotBlank()) {
+                runCatching { repo.observeEpisodesForSeries(wp.seriesName).first() }
+                    .getOrDefault(emptyList())
+                    .filter { it.streamUrl.isNotBlank() }
+                    .map { ep ->
+                        PlaybackRequest(
+                            streamKey = ep.streamKey,
+                            title = ep.title,
+                            subtitle = "${ep.seriesName} • T${ep.seasonNumber} E${ep.episodeNumber}",
+                            streamUrl = ep.streamUrl,
+                            logoUrl = ep.logoUrl,
+                            mediaType = MediaType.SERIES,
+                            userAgent = ep.userAgent,
+                            seriesName = ep.seriesName,
+                            seasonNumber = ep.seasonNumber,
+                            episodeNumber = ep.episodeNumber
+                        )
+                    }
+            } else emptyList()
+
+            _activePlayback.value = PlaybackRequest(
+                streamKey = wp.streamKey,
+                title = wp.title,
+                subtitle = wp.subtitle,
+                streamUrl = wp.streamUrl,
+                logoUrl = wp.logoUrl,
+                backdropUrl = wp.backdropUrl,
+                mediaType = wp.mediaType,
+                userAgent = wp.userAgent,
+                extraHeaders = restoredHeaders,
+                seriesName = wp.seriesName,
+                seasonNumber = wp.seasonNumber,
+                episodeNumber = wp.episodeNumber,
+                episodeQueue = epQueue,
+                startPositionMs = wp.positionMs
+            )
+        }
     }
 
     fun switchPlaybackRequest(nextReq: PlaybackRequest) {
@@ -504,10 +1266,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _activePlayback.value = null
     }
 
-    fun recordPlaybackProgress(req: PlaybackRequest, positionMs: Long, durationMs: Long, completed: Boolean = false) {
+    fun recordPlaybackProgress(
+        req: PlaybackRequest,
+        positionMs: Long,
+        durationMs: Long,
+        completed: Boolean = false
+    ) {
         if (req.mediaType == MediaType.LIVE) return
-        val isDone = completed || (durationMs > 30_000L && positionMs >= (durationMs * 92L) / 100L)
+        val isDone = shouldMarkAsCompleted(positionMs, durationMs, completed)
+        val headersJson = VodCatalogAddonEngine.headersToJsonString(req.extraHeaders)
+
         viewModelScope.launch {
+            if (req.mediaType == MediaType.SERIES) {
+                if (req.imdbId.isNotBlank()) {
+                    repo.dao.clearOtherActiveEpisodesForImdb(req.imdbId, req.streamKey)
+                } else if (req.seriesName.isNotBlank()) {
+                    repo.dao.clearOtherActiveEpisodesForSeriesName(req.seriesName, req.streamKey)
+                }
+            }
+
             repo.saveWatchProgress(
                 WatchProgressEntity(
                     streamKey = req.streamKey,
@@ -519,12 +1296,78 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     mediaType = req.mediaType,
                     streamUrl = req.streamUrl,
                     logoUrl = req.logoUrl,
+                    backdropUrl = req.backdropUrl,
+                    imdbId = req.imdbId,
+                    addonName = req.addonName,
+                    headersJson = headersJson,
                     userAgent = req.userAgent,
                     positionMs = positionMs,
                     durationMs = durationMs.coerceAtLeast(0L),
-                    isCompleted = isDone
+                    isCompleted = isDone,
+                    isNextUp = false
                 )
             )
+
+            // At >= 90% of a series episode, auto-enqueue the next episode into "Seguir viendo"
+            if (isDone && req.mediaType == MediaType.SERIES) {
+                val nextVod = req.nextVodEpisode
+                if (nextVod != null && req.imdbId.isNotBlank()) {
+                    val existingNext = repo.dao.getWatchProgress(nextVod.episodeId)
+                    if (existingNext?.isCompleted != true) {
+                        val sTitle = req.seriesName.ifBlank { req.vodSeriesMeta?.title.orEmpty() }
+                        repo.saveWatchProgress(
+                            WatchProgressEntity(
+                                streamKey = nextVod.episodeId,
+                                title = "$sTitle • S${nextVod.season}E${nextVod.episode}",
+                                subtitle = nextVod.title.ifBlank {
+                                    "Temporada ${nextVod.season} • Episodio ${nextVod.episode}"
+                                },
+                                seriesName = sTitle,
+                                seasonNumber = nextVod.season,
+                                episodeNumber = nextVod.episode,
+                                mediaType = MediaType.SERIES,
+                                streamUrl = existingNext?.streamUrl.orEmpty(),
+                                logoUrl = req.logoUrl,
+                                backdropUrl = nextVod.thumbnailUrl.ifBlank { req.backdropUrl },
+                                imdbId = req.imdbId,
+                                addonName = req.addonName,
+                                headersJson = existingNext?.headersJson.orEmpty(),
+                                userAgent = req.userAgent,
+                                positionMs = existingNext?.positionMs ?: 0L,
+                                durationMs = existingNext?.durationMs ?: 0L,
+                                isCompleted = false,
+                                isNextUp = (existingNext?.positionMs ?: 0L) <= 5_000L
+                            )
+                        )
+                    }
+                } else if (req.episodeQueue.isNotEmpty()) {
+                    val idx = req.episodeQueue.indexOfFirst { it.streamKey == req.streamKey }
+                    if (idx >= 0 && idx + 1 < req.episodeQueue.size) {
+                        val nextM3u = req.episodeQueue[idx + 1]
+                        val existingNext = repo.dao.getWatchProgress(nextM3u.streamKey)
+                        if (existingNext?.isCompleted != true) {
+                            repo.saveWatchProgress(
+                                WatchProgressEntity(
+                                    streamKey = nextM3u.streamKey,
+                                    title = nextM3u.title,
+                                    subtitle = nextM3u.subtitle,
+                                    seriesName = nextM3u.seriesName,
+                                    seasonNumber = nextM3u.seasonNumber,
+                                    episodeNumber = nextM3u.episodeNumber,
+                                    mediaType = MediaType.SERIES,
+                                    streamUrl = nextM3u.streamUrl,
+                                    logoUrl = nextM3u.logoUrl.ifBlank { req.logoUrl },
+                                    userAgent = nextM3u.userAgent,
+                                    positionMs = existingNext?.positionMs ?: 0L,
+                                    durationMs = existingNext?.durationMs ?: 0L,
+                                    isCompleted = false,
+                                    isNextUp = (existingNext?.positionMs ?: 0L) <= 5_000L
+                                )
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -544,7 +1387,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     userAgent = ep.userAgent,
                     positionMs = if (watched) 1000L else 0L,
                     durationMs = 1000L,
-                    isCompleted = watched
+                    isCompleted = watched,
+                    isNextUp = false
                 )
             )
         }
@@ -576,7 +1420,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val next = !item.isFavorite
             repo.toggleFavorite(item.streamKey, next)
-            emitToast(if (next) "Añadido a Favoritos" else "Quitado de Favoritos")
+            _selectedDetailItem.value = _selectedDetailItem.value?.let { cur ->
+                if (cur.streamKey == item.streamKey) cur.copy(isFavorite = next) else cur
+            }
+            emitToast(if (next) "Añadido a Mi Lista / Favoritos" else "Quitado de Mi Lista / Favoritos")
         }
     }
 
@@ -648,7 +1495,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- QR Magic Server (Phone -> TV: M3U & Wallpaper) ---
+    // --- QR Magic Server (Phone -> TV: M3U, VOD Add-on & Wallpaper) ---
     fun startQrMagicServer() {
         if (qrServer == null) {
             qrServer = QrMagicServer(
@@ -661,6 +1508,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val res = repo.addM3uRawContent(name, content, ua)
                     res.onSuccess { c -> appendQrLog("Archivo M3U recibido: $name ($c items)") }
                     res
+                },
+                onAddVodAddonUrl = { manifestUrl ->
+                    repo.installVodAddon(manifestUrl).map { addon ->
+                        appendQrLog("Add-on VOD instalado: ${addon.name}")
+                        if (addon.supportsCatalog) {
+                            viewModelScope.launch {
+                                loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
+                                loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
+                            }
+                        }
+                        addon.name
+                    }
                 },
                 onUploadWallpaperBytes = { bytes ->
                     runCatching {
@@ -692,13 +1551,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         emitToast(msg)
     }
 
-    // --- Settings, Device Mode, Wallpaper, Backup ---
+    // --- Settings, Device Mode, Solo Cine, Buffer, Subtitle Style, Wallpaper, Backup ---
     fun selectDeviceUiMode(mode: DeviceUiMode, showToastFeedback: Boolean = false) {
         viewModelScope.launch {
             repo.settingsRepo.setDeviceUiMode(mode)
             if (showToastFeedback) {
                 emitToast("Modo activado: ${mode.label}")
             }
+        }
+    }
+
+    fun setCineOnlyMode(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.settingsRepo.setCineOnlyMode(enabled)
+            if (enabled && _currentDestination.value == AppDestination.LIVE_TV) {
+                _currentDestination.value = AppDestination.HOME
+            }
+            emitToast(if (enabled) "Modo Solo Cine y Series activado" else "TV en Vivo visible nuevamente")
+        }
+    }
+
+    fun setBufferProfile(profile: BufferProfile) {
+        viewModelScope.launch {
+            repo.settingsRepo.setBufferProfile(profile)
+            emitToast("Búfer: ${profile.label}")
+        }
+    }
+
+    fun updateSubtitleStyle(
+        size: SubtitleSizeOption? = null,
+        color: SubtitleColorOption? = null,
+        bg: SubtitleBgOption? = null
+    ) {
+        viewModelScope.launch {
+            repo.settingsRepo.setSubtitleStyle(size = size, color = color, bg = bg)
         }
     }
 
@@ -842,6 +1728,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _showAiDialog.value = false
                 if (item.mediaType == MediaType.SERIES && item.streamUrl.isBlank()) {
                     _currentDestination.value = AppDestination.SERIES
+                    _seriesSectionFilter.value = VodSectionFilter.MY_M3U
                     val grp = seriesGroups.value.firstOrNull {
                         it.seriesName.equals(item.seriesName, ignoreCase = true) ||
                             it.representativeKey == item.streamKey
@@ -922,5 +1809,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         qrServer?.stop()
+    }
+
+    companion object {
+        fun shouldMarkAsCompleted(positionMs: Long, durationMs: Long, explicitCompleted: Boolean = false): Boolean {
+            return explicitCompleted || (durationMs > 30_000L && positionMs >= (durationMs * 90L) / 100L)
+        }
     }
 }

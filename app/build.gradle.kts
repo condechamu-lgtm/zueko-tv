@@ -13,7 +13,7 @@ android {
         applicationId = "com.zuekotv.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 7
+        versionCode = 8
         versionName = "1.0.6"
 
         vectorDrawables {

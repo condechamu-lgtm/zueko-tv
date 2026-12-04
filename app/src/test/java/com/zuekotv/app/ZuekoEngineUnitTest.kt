@@ -8,6 +8,8 @@ import com.zuekotv.app.data.model.SourceType
 import com.zuekotv.app.data.parser.M3uStreamingParser
 import com.zuekotv.app.data.prefs.AppSettingsRepository
 import kotlinx.coroutines.runBlocking
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.ResponseBody.Companion.toResponseBody
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -343,6 +345,108 @@ class ZuekoEngineUnitTest {
 
         assertTrue(GroqAiService.isDescriptiveVoiceOrSearchQuery("películas de viajes en el tiempo con buen final"))
         assertFalse(GroqAiService.isDescriptiveVoiceOrSearchQuery("Interstellar"))
+    }
+
+    @Test
+    fun groqModelCatalog_andHttp404AutomaticFallback_selectsFirstActiveChatModelAndRetriesWithoutError() = runBlocking {
+        assertEquals("openai/gpt-oss-120b", GroqAiService.MODEL_GPT_OSS_120B)
+        assertEquals("openai/gpt-oss-20b", GroqAiService.MODEL_GPT_OSS_20B)
+        assertEquals("whisper-large-v3-turbo", GroqAiService.WHISPER_MODEL)
+        assertEquals("openai/gpt-oss-120b", com.zuekotv.app.data.prefs.AppSettingsState.DEFAULT_GROQ_MODEL)
+        assertEquals(
+            listOf("openai/gpt-oss-120b", "openai/gpt-oss-20b"),
+            GroqAiService.AVAILABLE_CHAT_MODELS.map { it.first }
+        )
+        assertEquals(
+            "openai/gpt-oss-120b",
+            GroqAiService.normalizeConfiguredChatModel("llama-3.3-70b-versatile")
+        )
+
+        val attemptedChatModels = ArrayList<String>()
+        var modelsEndpointQueried = 0
+
+        val mockGroqClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                val jsonMedia = "application/json; charset=utf-8".toMediaType()
+
+                when {
+                    url == "https://api.groq.com/openai/v1/models" -> {
+                        modelsEndpointQueried++
+                        val body = """
+                            {
+                              "data": [
+                                { "id": "whisper-large-v3-turbo", "active": true },
+                                { "id": "openai/gpt-oss-safeguard-20b", "active": true },
+                                { "id": "inactive-chat-model", "active": false },
+                                { "id": "qwen/qwen3-32b", "active": true },
+                                { "id": "openai/gpt-oss-20b", "active": true }
+                              ]
+                            }
+                        """.trimIndent()
+                        okhttp3.Response.Builder()
+                            .request(req)
+                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(body.toResponseBody(jsonMedia))
+                            .build()
+                    }
+
+                    url == "https://api.groq.com/openai/v1/chat/completions" -> {
+                        val buf = okio.Buffer()
+                        req.body?.writeTo(buf)
+                        val sentJson = org.json.JSONObject(buf.readUtf8())
+                        val requestedModel = sentJson.getString("model")
+                        attemptedChatModels.add(requestedModel)
+
+                        if (requestedModel == "openai/gpt-oss-120b") {
+                            val errBody = """
+                                {
+                                  "error": {
+                                    "message": "The model `openai/gpt-oss-120b` does not exist or you do not have access to it.",
+                                    "code": "model_not_found"
+                                  }
+                                }
+                            """.trimIndent()
+                            okhttp3.Response.Builder()
+                                .request(req)
+                                .protocol(okhttp3.Protocol.HTTP_1_1)
+                                .code(404)
+                                .message("Not Found")
+                                .body(errBody.toResponseBody(jsonMedia))
+                                .build()
+                        } else {
+                            val okBody = """
+                                {
+                                  "choices": [
+                                    { "message": { "role": "assistant", "content": "Sinopsis traducida sin errores." } }
+                                  ]
+                                }
+                            """.trimIndent()
+                            okhttp3.Response.Builder()
+                                .request(req)
+                                .protocol(okhttp3.Protocol.HTTP_1_1)
+                                .code(200)
+                                .message("OK")
+                                .body(okBody.toResponseBody(jsonMedia))
+                                .build()
+                        }
+                    }
+
+                    else -> error("Unexpected URL: $url")
+                }
+            }
+            .build()
+
+        val service = GroqAiService(mockGroqClient)
+        val pingRes = service.testConnection("gsk_test_dummy_key", "openai/gpt-oss-120b")
+        assertTrue(pingRes.isSuccess)
+        assertEquals(1, modelsEndpointQueried)
+        // First tried openai/gpt-oss-120b (HTTP 404), then queried GET /models, skipped whisper/safeguard/inactive, and picked first active chat model qwen/qwen3-32b!
+        assertEquals(listOf("openai/gpt-oss-120b", "qwen/qwen3-32b"), attemptedChatModels)
+        assertEquals("qwen/qwen3-32b", service.lastResolvedChatModel)
     }
 
     @Test

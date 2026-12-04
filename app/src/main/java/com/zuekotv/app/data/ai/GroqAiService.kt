@@ -24,7 +24,10 @@ import java.net.SocketTimeoutException
 import java.net.UnknownHostException
 import java.security.MessageDigest
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
+
+typealias GroqService = GroqAiService
 
 class GroqAiService(baseHttpClient: OkHttpClient) {
 
@@ -35,16 +38,28 @@ class GroqAiService(baseHttpClient: OkHttpClient) {
         .build()
 
     companion object {
-        const val MODEL_LLAMA_70B = "llama-3.3-70b-versatile"
-        const val MODEL_LLAMA_8B = "llama-3.1-8b-instant"
+        const val MODEL_GPT_OSS_120B = "openai/gpt-oss-120b"
+        const val MODEL_GPT_OSS_20B = "openai/gpt-oss-20b"
         const val WHISPER_MODEL = "whisper-large-v3-turbo"
 
         val AVAILABLE_CHAT_MODELS = listOf(
-            MODEL_LLAMA_70B to "Llama 3.3 70B Versatile (Máxima calidad)",
-            MODEL_LLAMA_8B to "Llama 3.1 8B Instant (Ultra rápido)"
+            MODEL_GPT_OSS_120B to "openai/gpt-oss-120b · Calidad (Recomendado)",
+            MODEL_GPT_OSS_20B to "openai/gpt-oss-20b · Máxima velocidad"
         )
 
-        private val EXCLUDED_MODEL_TOKENS = listOf("whisper", "orpheus", "guard", "tts", "embed", "vision-preview")
+        private val EXCLUDED_MODEL_TOKENS = listOf(
+            "whisper",
+            "orpheus",
+            "playai",
+            "guard",
+            "safeguard",
+            "tts",
+            "embed",
+            "rerank",
+            "moderation",
+            "vision-preview",
+            "audio"
+        )
 
         private val ENGLISH_STOPWORDS = setOf(
             "the", "and", "with", "from", "when", "their", "after", "into", "while",
@@ -56,12 +71,48 @@ class GroqAiService(baseHttpClient: OkHttpClient) {
         )
 
         /**
+         * Parses `GET https://api.groq.com/openai/v1/models` and returns active chat models in order,
+         * excluding Whisper/TTS/Guard/Safeguard/Embedding models and any model IDs in [exclude].
+         */
+        fun selectActiveChatModels(rawModelsJson: String, exclude: Set<String> = emptySet()): List<String> {
+            return runCatching {
+                val data = JSONObject(rawModelsJson).optJSONArray("data") ?: return emptyList()
+                val excludedLower = exclude.map { it.lowercase(Locale.ROOT) }.toHashSet()
+                val activeChatModels = ArrayList<String>()
+                for (i in 0 until data.length()) {
+                    val m = data.optJSONObject(i) ?: continue
+                    if (!m.optBoolean("active", true)) continue
+                    val id = m.optString("id").trim()
+                    if (id.isBlank()) continue
+                    val lower = id.lowercase(Locale.ROOT)
+                    if (excludedLower.contains(lower)) continue
+                    if (EXCLUDED_MODEL_TOKENS.any { lower.contains(it) }) continue
+                    if (!activeChatModels.contains(id)) {
+                        activeChatModels.add(id)
+                    }
+                }
+                activeChatModels
+            }.getOrDefault(emptyList())
+        }
+
+        /**
+         * Normalizes stored or legacy retired Llama model IDs to [MODEL_GPT_OSS_120B].
+         */
+        fun normalizeConfiguredChatModel(rawModel: String): String {
+            val clean = rawModel.trim()
+            return if (clean.isBlank() || clean.contains("llama", ignoreCase = true)) {
+                MODEL_GPT_OSS_120B
+            } else {
+                clean
+            }
+        }
+
+        /**
          * Fast local check to determine whether a synopsis is written in English and should be translated.
          */
         fun looksLikeEnglishSynopsis(text: String): Boolean {
             val clean = text.trim()
             if (clean.length < 28) return false
-            // Spanish-specific characters strongly indicate already-Spanish text
             if (clean.any { it in "áéíóúñ¿¡ÁÉÍÓÚÑ" }) {
                 val words = clean.lowercase(Locale.ROOT).split(Regex("[^a-záéíóúñ]+")).filter { it.length >= 2 }
                 val esHits = words.count { it in SPANISH_STOPWORDS }
@@ -120,7 +171,6 @@ class GroqAiService(baseHttpClient: OkHttpClient) {
                 if (arrowIdx < 0) continue
 
                 val rawTiming = lines[arrowIdx]
-                // Normalize VTT dot milliseconds (00:01:02.345 or 01:02.345) to valid SRT comma format
                 val srtTiming = normalizeTimingToSrt(rawTiming)
                 val dialogue = lines.drop(arrowIdx + 1)
                 if (dialogue.isEmpty()) continue
@@ -165,8 +215,14 @@ class GroqAiService(baseHttpClient: OkHttpClient) {
         }
     }
 
+    private val unavailableModels: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
     @Volatile
     private var discoveredFallbackModel: String? = null
+
+    @Volatile
+    var lastResolvedChatModel: String = MODEL_GPT_OSS_120B
+        private set
 
     private class GroqApiException(
         val httpCode: Int,
@@ -177,12 +233,22 @@ class GroqAiService(baseHttpClient: OkHttpClient) {
             get() {
                 val lowerMsg = message.lowercase(Locale.ROOT)
                 val lowerCode = errorCode.lowercase(Locale.ROOT)
-                return httpCode == 404 ||
-                    lowerCode.contains("model") ||
-                    lowerMsg.contains("model") ||
-                    lowerMsg.contains("decommissioned") ||
+                if (httpCode == 404) return true
+                if (lowerCode.contains("model")) return true
+                if (lowerMsg.contains("decommissioned") ||
                     lowerMsg.contains("does not exist") ||
-                    lowerMsg.contains("not found")
+                    lowerMsg.contains("do not have access") ||
+                    lowerMsg.contains("don't have access") ||
+                    lowerMsg.contains("not have access") ||
+                    lowerMsg.contains("model_not_found") ||
+                    lowerMsg.contains("model not found")
+                ) {
+                    return true
+                }
+                if ((httpCode == 400 || httpCode == 403) && lowerMsg.contains("model")) {
+                    return true
+                }
+                return false
             }
 
         val isJsonFormatIssue: Boolean
@@ -191,7 +257,8 @@ class GroqAiService(baseHttpClient: OkHttpClient) {
                 return httpCode == 400 && (
                     lowerMsg.contains("response_format") ||
                         lowerMsg.contains("json_object") ||
-                        lowerMsg.contains("json_validate_failed")
+                        lowerMsg.contains("json_validate_failed") ||
+                        lowerMsg.contains("structured")
                     )
             }
     }
@@ -221,11 +288,11 @@ class GroqAiService(baseHttpClient: OkHttpClient) {
             val startNs = System.nanoTime()
             val reply = executeResilientChat(
                 apiKey = cleanKey,
-                preferredModel = model.ifBlank { MODEL_LLAMA_70B },
+                preferredModel = model.ifBlank { MODEL_GPT_OSS_120B },
                 systemPrompt = "Responde únicamente con la palabra OK.",
                 userPrompt = "Ping",
                 jsonMode = false,
-                maxTokens = 12
+                maxTokens = 256
             )
             if (reply.isBlank()) {
                 throw IllegalStateException("Respuesta vacía de Groq")
@@ -280,7 +347,7 @@ class GroqAiService(baseHttpClient: OkHttpClient) {
         }.recoverCatching { throw mapFriendlyError(it) }
     }
 
-    // --- 3. Semantic / Conversational Search ("Preguntar a IA") ---
+    // --- 3. Semantic / Conversational Search ("Preguntar a IA" -> `openai/gpt-oss-120b`) ---
 
     suspend fun semanticSearchTitles(
         apiKey: String,
@@ -301,11 +368,11 @@ Usa "MOVIE" o "SERIES" en el campo "type".
 
             val raw = executeResilientChat(
                 apiKey = cleanKey,
-                preferredModel = model,
+                preferredModel = model.ifBlank { MODEL_GPT_OSS_120B },
                 systemPrompt = systemPrompt,
                 userPrompt = "Búsqueda del usuario: ${userQuery.trim()}",
                 jsonMode = true,
-                maxTokens = 750
+                maxTokens = 1400
             )
 
             val arr = extractJsonObject(raw).optJSONArray("results") ?: JSONArray()
@@ -334,7 +401,7 @@ Usa "MOVIE" o "SERIES" en el campo "type".
         }.recoverCatching { throw mapFriendlyError(it) }
     }
 
-    // --- 4. Groq-Powered "¿Qué veo hoy?" Personalized Mood Roulette ---
+    // --- 4. Groq-Powered "¿Qué veo hoy?" Personalized Mood Roulette (`openai/gpt-oss-120b`) ---
 
     suspend fun recommendMoodRoulette(
         apiKey: String,
@@ -369,12 +436,12 @@ Si el humor es "Corta (<95 min)" elige sí o sí una película de menos de 95 mi
 
             val raw = executeResilientChat(
                 apiKey = cleanKey,
-                preferredModel = model,
+                preferredModel = model.ifBlank { MODEL_GPT_OSS_120B },
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
                 jsonMode = true,
                 temperature = 0.75,
-                maxTokens = 350
+                maxTokens = 900
             )
             val obj = extractJsonObject(raw)
             val title = obj.optString("title").trim()
@@ -394,7 +461,7 @@ Si el humor es "Corta (<95 min)" elige sí o sí una película de menos de 95 mi
         }.recoverCatching { throw mapFriendlyError(it) }
     }
 
-    // --- 5. Fast English -> Spanish Synopsis Auto-Translation (`llama-3.1-8b-instant`) ---
+    // --- 5. Fast English -> Spanish Synopsis Auto-Translation (`openai/gpt-oss-20b`) ---
 
     suspend fun translateSynopsisToSpanish(
         apiKey: String,
@@ -415,12 +482,12 @@ Devuelve únicamente la traducción en texto plano, sin comillas ni notas adicio
             }
             executeResilientChat(
                 apiKey = cleanKey,
-                preferredModel = MODEL_LLAMA_8B,
+                preferredModel = MODEL_GPT_OSS_20B,
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
                 jsonMode = false,
                 temperature = 0.25,
-                maxTokens = 380
+                maxTokens = 900
             ).trim().removeSurrounding("\"")
         }.recoverCatching { throw mapFriendlyError(it) }
     }
@@ -456,11 +523,11 @@ Sinopsis base: $synopsis
 
             val raw = executeResilientChat(
                 apiKey = cleanKey,
-                preferredModel = model,
+                preferredModel = model.ifBlank { MODEL_GPT_OSS_120B },
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
                 jsonMode = true,
-                maxTokens = 600
+                maxTokens = 1200
             )
             val obj = extractJsonObject(raw)
             val premise = obj.optString("premise").trim()
@@ -499,7 +566,7 @@ Sinopsis base: $synopsis
         }.recoverCatching { throw mapFriendlyError(it) }
     }
 
-    // --- 7. External Subtitle Translator (.srt / .vtt -> Spanish .srt in Batches of 45 Cues) ---
+    // --- 7. External Subtitle Translator (.srt / .vtt -> Spanish .srt via `openai/gpt-oss-20b`) ---
 
     suspend fun translateSubtitleUrlToSpanishFile(
         apiKey: String,
@@ -563,12 +630,12 @@ No omitas ningún índice "i".
 
                 val rawReply = executeResilientChat(
                     apiKey = cleanKey,
-                    preferredModel = MODEL_LLAMA_8B,
+                    preferredModel = MODEL_GPT_OSS_20B,
                     systemPrompt = systemPrompt,
                     userPrompt = inputArr.toString(),
                     jsonMode = true,
                     temperature = 0.2,
-                    maxTokens = 2600
+                    maxTokens = 4096
                 )
 
                 val itemsArr = runCatching { extractJsonObject(rawReply).optJSONArray("items") }.getOrNull()
@@ -592,7 +659,7 @@ No omitas ningún índice "i".
         }.recoverCatching { throw mapFriendlyError(it) }
     }
 
-    // --- 8. Smart Stream Assistant ("Elegir mejor para mi TV (IA)") ---
+    // --- 8. Smart Stream Assistant ("Elegir mejor para mi TV (IA)" -> `openai/gpt-oss-120b`) ---
 
     suspend fun pickBestStreamForDevice(
         apiKey: String,
@@ -631,12 +698,12 @@ Devuelve EXCLUSIVAMENTE un objeto JSON válido:
 
             val raw = executeResilientChat(
                 apiKey = cleanKey,
-                preferredModel = model,
+                preferredModel = model.ifBlank { MODEL_GPT_OSS_120B },
                 systemPrompt = systemPrompt,
                 userPrompt = "Dispositivo: $deviceDesc\nFuentes:\n$streamSummary",
                 jsonMode = true,
                 temperature = 0.2,
-                maxTokens = 220
+                maxTokens = 700
             )
             val obj = extractJsonObject(raw)
             val chosen = obj.optInt("index", 0).coerceIn(0, playable.lastIndex)
@@ -646,7 +713,7 @@ Devuelve EXCLUSIVAMENTE un objeto JSON válido:
         }.recoverCatching { throw mapFriendlyError(it) }
     }
 
-    // --- 9. Technical Error Explainer ("Explicar con IA") ---
+    // --- 9. Technical Error Explainer ("Explicar con IA" -> `openai/gpt-oss-20b`) ---
 
     suspend fun explainTechnicalError(
         apiKey: String,
@@ -665,12 +732,12 @@ Eres soporte técnico amigable de ZUEKO TV. Explica en español sencillo (máxim
             val userPrompt = "Contexto: $contextTitle\nError técnico: $rawTechnicalError"
             executeResilientChat(
                 apiKey = cleanKey,
-                preferredModel = MODEL_LLAMA_8B,
+                preferredModel = MODEL_GPT_OSS_20B,
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
                 jsonMode = false,
                 temperature = 0.3,
-                maxTokens = 220
+                maxTokens = 700
             ).trim()
         }.recoverCatching { throw mapFriendlyError(it) }
     }
@@ -712,10 +779,11 @@ $catalogLines
 
             val rawReply = executeResilientChat(
                 apiKey = apiKey,
-                preferredModel = model,
+                preferredModel = model.ifBlank { MODEL_GPT_OSS_120B },
                 systemPrompt = systemPrompt,
                 userPrompt = userContent,
-                jsonMode = true
+                jsonMode = true,
+                maxTokens = 1200
             )
 
             val jsonObj = extractJsonObject(rawReply)
@@ -767,15 +835,16 @@ $catalogLines
 
             executeResilientChat(
                 apiKey = apiKey,
-                preferredModel = model,
+                preferredModel = MODEL_GPT_OSS_20B,
                 systemPrompt = system,
                 userPrompt = user,
-                jsonMode = false
+                jsonMode = false,
+                maxTokens = 800
             ).trim()
         }.recoverCatching { throw mapFriendlyError(it) }
     }
 
-    // --- Resilient OpenAI-Compatible Groq Chat Client ---
+    // --- Resilient OpenAI-Compatible Groq Chat Client (Auto HTTP 404 -> GET /openai/v1/models Fallback) ---
 
     private fun executeResilientChat(
         apiKey: String,
@@ -784,36 +853,68 @@ $catalogLines
         userPrompt: String,
         jsonMode: Boolean,
         temperature: Double = 0.45,
-        maxTokens: Int = 900
+        maxTokens: Int = 1200
     ): String {
-        val cleanPreferred = preferredModel.trim().takeUnless {
-            it.isEmpty() || it.startsWith("openai/gpt-oss", ignoreCase = true)
-        } ?: MODEL_LLAMA_70B
+        val cleanPreferred = normalizeConfiguredChatModel(preferredModel)
 
-        val candidateModels = linkedSetOf(
-            cleanPreferred,
-            MODEL_LLAMA_70B,
-            MODEL_LLAMA_8B
-        )
-        discoveredFallbackModel?.let { candidateModels.add(it) }
+        // 1. Try the requested model first (or cached working fallback if preferred already returned 404)
+        val initialModel = if (unavailableModels.contains(cleanPreferred)) {
+            discoveredFallbackModel?.takeUnless { unavailableModels.contains(it) } ?: cleanPreferred
+        } else {
+            cleanPreferred
+        }
 
         var lastError: Throwable? = null
-        for (mdl in candidateModels) {
+        try {
+            val reply = callChatWithJsonFallback(
+                apiKey = apiKey,
+                model = initialModel,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                jsonMode = jsonMode,
+                temperature = temperature,
+                maxTokens = maxTokens
+            )
+            lastResolvedChatModel = initialModel
+            return reply
+        } catch (e: GroqApiException) {
+            lastError = e
+            if (!e.isModelIssue) throw e
+            unavailableModels.add(initialModel)
+        }
+
+        // 2. Model returned HTTP 404 / does not exist / no access -> query GET /openai/v1/models
+        //    and retry transparently with the first active chat model available.
+        val liveActiveModels = fetchActiveChatModels(apiKey, exclude = unavailableModels)
+        val fallbackQueue = LinkedHashSet<String>()
+        liveActiveModels.forEach { fallbackQueue.add(it) }
+        // Also keep sibling gpt-oss model as a safety net if /models couldn't be listed
+        if (!unavailableModels.contains(MODEL_GPT_OSS_120B)) fallbackQueue.add(MODEL_GPT_OSS_120B)
+        if (!unavailableModels.contains(MODEL_GPT_OSS_20B)) fallbackQueue.add(MODEL_GPT_OSS_20B)
+
+        for (candidate in fallbackQueue) {
+            if (unavailableModels.contains(candidate)) continue
             try {
-                return callChatWithJsonFallback(apiKey, mdl, systemPrompt, userPrompt, jsonMode, temperature, maxTokens)
+                val reply = callChatWithJsonFallback(
+                    apiKey = apiKey,
+                    model = candidate,
+                    systemPrompt = systemPrompt,
+                    userPrompt = userPrompt,
+                    jsonMode = jsonMode,
+                    temperature = temperature,
+                    maxTokens = maxTokens
+                )
+                discoveredFallbackModel = candidate
+                lastResolvedChatModel = candidate
+                return reply
             } catch (e: GroqApiException) {
                 lastError = e
                 if (!e.isModelIssue) throw e
+                unavailableModels.add(candidate)
             }
         }
 
-        val dynamicModel = fetchFirstActiveChatModel(apiKey, exclude = candidateModels)
-        if (dynamicModel != null) {
-            discoveredFallbackModel = dynamicModel
-            return callChatWithJsonFallback(apiKey, dynamicModel, systemPrompt, userPrompt, jsonMode, temperature, maxTokens)
-        }
-
-        throw (lastError ?: IllegalStateException("No se encontró un modelo de chat activo en Groq."))
+        throw (lastError ?: IllegalStateException("No se encontró ningún modelo de chat activo disponible en Groq."))
     }
 
     private fun callChatWithJsonFallback(
@@ -836,7 +937,7 @@ $catalogLines
         }
     }
 
-    private fun fetchFirstActiveChatModel(apiKey: String, exclude: Set<String>): String? {
+    private fun fetchActiveChatModels(apiKey: String, exclude: Set<String>): List<String> {
         val req = Request.Builder()
             .url("https://api.groq.com/openai/v1/models")
             .header("Authorization", "Bearer ${apiKey.trim()}")
@@ -845,24 +946,11 @@ $catalogLines
 
         return runCatching {
             groqClient.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@use null
+                if (!resp.isSuccessful) return@use emptyList()
                 val body = resp.body?.string().orEmpty()
-                val data = JSONObject(body).optJSONArray("data") ?: return@use null
-                val validIds = ArrayList<String>()
-                for (i in 0 until data.length()) {
-                    val m = data.optJSONObject(i) ?: continue
-                    if (!m.optBoolean("active", true)) continue
-                    val id = m.optString("id").trim()
-                    if (id.isBlank() || exclude.contains(id)) continue
-                    val lower = id.lowercase(Locale.ROOT)
-                    if (EXCLUDED_MODEL_TOKENS.any { lower.contains(it) }) continue
-                    validIds.add(id)
-                }
-                validIds.firstOrNull { it.contains("llama", ignoreCase = true) }
-                    ?: validIds.firstOrNull { it.contains("versatile", ignoreCase = true) || it.contains("instant", ignoreCase = true) }
-                    ?: validIds.firstOrNull()
+                selectActiveChatModels(body, exclude = exclude)
             }
-        }.getOrNull()
+        }.getOrDefault(emptyList())
     }
 
     private fun callChatCompletions(

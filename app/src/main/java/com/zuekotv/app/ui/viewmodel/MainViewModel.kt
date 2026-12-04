@@ -2886,7 +2886,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repo.settingsRepo.setGroqConfig(apiKey, model)
             repo.groqAiService.testConnection(apiKey, model)
                 .onSuccess { ms ->
-                    val msg = "✓ Conexión exitosa con Groq ($model) en ${ms} ms"
+                    val activeMdl = repo.groqAiService.lastResolvedChatModel
+                    val msg = "✓ Conexión exitosa con Groq ($activeMdl) en ${ms} ms"
                     _groqConnectionStatus.value = msg
                     emitToast(msg)
                 }

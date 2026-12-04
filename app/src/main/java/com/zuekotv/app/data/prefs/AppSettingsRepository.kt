@@ -73,7 +73,7 @@ data class AppSettingsState(
     val cachedWeatherFetchedAtMs: Long = 0L
 ) {
     companion object {
-        const val DEFAULT_GROQ_MODEL = "llama-3.3-70b-versatile"
+        const val DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
     }
 
     val hasParentalPin: Boolean get() = parentalPinHash.isNotBlank()
@@ -185,7 +185,7 @@ class AppSettingsRepository(private val context: Context) {
 
         val storedGroqModel = prefs[Keys.GROQ_MODEL]?.trim().orEmpty()
         val effectiveGroqModel = when {
-            storedGroqModel.isBlank() || storedGroqModel.startsWith("openai/gpt-oss", ignoreCase = true) ->
+            storedGroqModel.isBlank() || storedGroqModel.contains("llama", ignoreCase = true) ->
                 AppSettingsState.DEFAULT_GROQ_MODEL
             else -> storedGroqModel
         }

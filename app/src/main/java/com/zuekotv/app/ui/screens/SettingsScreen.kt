@@ -561,7 +561,7 @@ fun SettingsScreen(
                     )
 
                     Text(
-                        text = "Modelo principal de razonamiento:",
+                        text = "Modelo de chat (Groq):",
                         color = Color.White,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 13.sp
@@ -578,6 +578,11 @@ fun SettingsScreen(
                             )
                         }
                     }
+                    Text(
+                        text = "openai/gpt-oss-120b: calidad (búsqueda inteligente, recomendaciones y asistente de fuentes) • openai/gpt-oss-20b: máxima velocidad (traducción automática de sinopsis, subtítulos y respuestas rápidas) • Respaldo automático vía /models ante HTTP 404.",
+                        color = ZuekoTextMuted,
+                        fontSize = 11.sp
+                    )
 
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),

@@ -13,6 +13,7 @@ import com.zuekotv.app.data.local.VodAddonEntity
 import com.zuekotv.app.data.local.VodWatchlistEntity
 import com.zuekotv.app.data.local.WatchProgressEntity
 import com.zuekotv.app.data.local.ZuekoDatabase
+import com.zuekotv.app.data.model.AddonDiagnosticResult
 import com.zuekotv.app.data.model.AiRecommendation
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.SourceType
@@ -22,6 +23,7 @@ import com.zuekotv.app.data.parser.M3uStreamingParser
 import com.zuekotv.app.data.parser.XmlTvParser
 import com.zuekotv.app.data.prefs.AppSettingsRepository
 import com.zuekotv.app.data.stremio.VodCatalogAddonEngine
+import com.zuekotv.app.data.torrent.TorrentStreamEngine
 import com.zuekotv.app.data.updater.AppUpdater
 import com.zuekotv.app.data.weather.WeatherService
 import kotlinx.coroutines.Dispatchers
@@ -47,6 +49,7 @@ class ZuekoRepository(private val context: Context) {
 
     val settingsRepo = AppSettingsRepository(context)
     val vodEngine = VodCatalogAddonEngine(context, httpClient)
+    val torrentEngine = TorrentStreamEngine(context)
     val groqAiService = GroqAiService(httpClient)
     val appUpdater = AppUpdater(context, httpClient)
     val weatherService = WeatherService(httpClient)
@@ -293,17 +296,32 @@ class ZuekoRepository(private val context: Context) {
     // --- VOD Add-ons & Watchlist ("Mi Lista") ---
     suspend fun installVodAddon(rawManifestUrl: String): Result<VodAddonEntity> = withContext(Dispatchers.IO) {
         vodEngine.validateAndBuildAddon(rawManifestUrl).mapCatching { validated ->
-            val id = dao.upsertVodAddon(validated)
-            validated.copy(id = id)
+            val existing = dao.getAllVodAddons()
+                .firstOrNull { it.manifestUrl.equals(validated.manifestUrl, ignoreCase = true) }
+            val toSave = if (existing != null) validated.copy(id = existing.id) else validated
+            val id = dao.upsertVodAddon(toSave)
+            vodEngine.clearCatalogCache()
+            toSave.copy(id = id)
         }
     }
 
     suspend fun setVodAddonEnabled(addonRowId: Long, enabled: Boolean) = withContext(Dispatchers.IO) {
         dao.setVodAddonEnabled(addonRowId, enabled)
+        vodEngine.clearCatalogCache()
     }
 
     suspend fun removeVodAddon(addonRowId: Long) = withContext(Dispatchers.IO) {
         dao.deleteVodAddon(addonRowId)
+        vodEngine.clearCatalogCache()
+    }
+
+    suspend fun testAndRefreshVodAddon(addon: VodAddonEntity): AddonDiagnosticResult = withContext(Dispatchers.IO) {
+        val (refreshed, diag) = vodEngine.testAndReloadAddon(addon)
+        if (refreshed != null) {
+            dao.upsertVodAddon(refreshed)
+        }
+        vodEngine.clearCatalogCache()
+        diag
     }
 
     suspend fun toggleVodWatchlist(item: VodWatchlistEntity): Boolean = withContext(Dispatchers.IO) {

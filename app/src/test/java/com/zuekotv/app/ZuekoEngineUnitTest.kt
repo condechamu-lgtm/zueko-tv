@@ -103,9 +103,9 @@ class ZuekoEngineUnitTest {
     }
 
     @Test
-    fun m3uFocusAndBundledWallpapers_verifyPureM3uSourcesAnd15IncludedWallpapers() {
+    fun m3uFocusAndBundledWallpapers_verifyPureM3uSourcesAnd30IncludedWallpapers() {
         assertEquals(listOf(SourceType.M3U_URL, SourceType.M3U_FILE), SourceType.entries)
-        assertEquals(15, BundledWallpaper.entries.size)
+        assertEquals(30, BundledWallpaper.entries.size)
     }
 
     @Test
@@ -173,7 +173,7 @@ class ZuekoEngineUnitTest {
     }
 
     @Test
-    fun vodCatalogAddonEngine_normalizesStremioManifestUrls_andDetectsQualityAndLanguage() {
+    fun vodCatalogAddonEngine_normalizesStremioManifestUrls_andPreservesConfigSegments() {
         val engine = com.zuekotv.app.data.stremio.VodCatalogAddonEngine
         assertEquals(
             "https://v3-cinemeta.strem.io/manifest.json",
@@ -188,6 +188,10 @@ class ZuekoEngineUnitTest {
             engine.normalizeManifestUrl("stremio://192.168.1.50:7000")
         )
         assertEquals(
+            "https://addon.example.org/eyJxhbmciOiJlcy1NWCJ9/subcfg",
+            engine.extractAddonBaseUrl("https://addon.example.org/eyJxhbmciOiJlcy1NWCJ9/subcfg/manifest.json")
+        )
+        assertEquals(
             java.util.Calendar.getInstance().get(java.util.Calendar.YEAR),
             engine.currentDeviceYear()
         )
@@ -198,6 +202,66 @@ class ZuekoEngineUnitTest {
         assertEquals("720p", engine.detectQualityBadge("HDTV 720p"))
         assertEquals("Latino", engine.detectLanguageBadge("Audio Español Latino 🇲🇽"))
         assertEquals("Dual / Multi", engine.detectLanguageBadge("Dual Lat/Eng"))
+    }
+
+    @Test
+    fun smartSortStreams_torrentMagnetResume_dedupImdb_andAspectRatioCycle() {
+        val engine = com.zuekotv.app.data.stremio.VodCatalogAddonEngine
+
+        val giantEnglishRemux = com.zuekotv.app.data.model.VodAddonStream(
+            addonName = "TorrentAddon",
+            title = "Movie 2160p REMUX BluRay",
+            qualityBadge = "4K",
+            languageBadge = "Inglés",
+            isTorrent = true,
+            infoHash = "0123456789abcdef0123456789abcdef01234567",
+            sizeGb = 38.5,
+            seeders = 45
+        )
+        val latinoTvFriendly = com.zuekotv.app.data.model.VodAddonStream(
+            addonName = "TorrentAddon",
+            title = "Movie 1080p WEB-DL Español Latino",
+            qualityBadge = "1080p",
+            languageBadge = "Latino",
+            isTorrent = true,
+            infoHash = "abcdef0123456789abcdef0123456789abcdef01",
+            sizeGb = 2.6,
+            seeders = 60
+        )
+
+        val sorted = engine.smartSortAndTagStreams(listOf(giantEnglishRemux, latinoTvFriendly))
+        assertEquals("Latino", sorted.first().languageBadge)
+        assertTrue(sorted.first().isRecommendedForTv)
+
+        val magnet = com.zuekotv.app.data.torrent.TorrentStreamEngine.buildEnrichedMagnetUri(
+            magnetOrInfoHash = "abcdef0123456789abcdef0123456789abcdef01",
+            extraTrackers = listOf("tracker:udp://tracker.example.org:1337/announce"),
+            embedFileIdx = 4
+        )
+        assertTrue(magnet.startsWith("magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01"))
+        assertEquals(4, com.zuekotv.app.data.torrent.TorrentStreamEngine.extractEmbeddedFileIdx(magnet))
+
+        val dupCards = listOf(
+            com.zuekotv.app.data.model.VodCatalogCardItem(
+                id = "tt15239678",
+                imdbId = "tt15239678",
+                mediaType = MediaType.MOVIE,
+                title = "Dune: Parte Dos",
+                posterUrl = "https://img/1.jpg"
+            ),
+            com.zuekotv.app.data.model.VodCatalogCardItem(
+                id = "tmdb:693134",
+                imdbId = "tt15239678",
+                mediaType = MediaType.MOVIE,
+                title = "Dune Part Two",
+                posterUrl = "https://img/2.jpg"
+            )
+        )
+        assertEquals(1, engine.deduplicateCatalogCards(dupCards).size)
+
+        assertEquals(com.zuekotv.app.data.model.AspectRatioMode.ZOOM, com.zuekotv.app.data.model.AspectRatioMode.FIT.next())
+        assertEquals(com.zuekotv.app.data.model.AspectRatioMode.FILL, com.zuekotv.app.data.model.AspectRatioMode.ZOOM.next())
+        assertEquals(com.zuekotv.app.data.model.AspectRatioMode.FIT, com.zuekotv.app.data.model.AspectRatioMode.FILL.next())
     }
 
     @Test

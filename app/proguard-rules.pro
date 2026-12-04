@@ -14,3 +14,7 @@
 
 # Keep ZUEKO TV models used in JSON serialization
 -keep class com.zuekotv.app.data.model.** { *; }
+
+# Keep libtorrent4j JNI & SWIG classes
+-keep class org.libtorrent4j.** { *; }
+-dontwarn org.libtorrent4j.**

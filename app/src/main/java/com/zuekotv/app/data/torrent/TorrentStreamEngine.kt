@@ -1,0 +1,646 @@
+package com.zuekotv.app.data.torrent
+
+import android.content.Context
+import android.net.Uri
+import com.zuekotv.app.data.model.TorrentSessionState
+import com.zuekotv.app.data.model.TorrentStreamPhase
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.libtorrent4j.AddTorrentParams
+import org.libtorrent4j.FileStorage
+import org.libtorrent4j.Priority
+import org.libtorrent4j.SessionManager
+import org.libtorrent4j.SessionParams
+import org.libtorrent4j.SettingsPack
+import org.libtorrent4j.Sha1Hash
+import org.libtorrent4j.TorrentFlags
+import org.libtorrent4j.TorrentHandle
+import org.libtorrent4j.TorrentInfo
+import java.io.BufferedReader
+import java.io.File
+import java.io.InputStreamReader
+import java.io.RandomAccessFile
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.util.Locale
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+class TorrentStreamEngine(private val context: Context) {
+
+    private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val sessionLock = Any()
+
+    private val _sessionState = MutableStateFlow(TorrentSessionState())
+    val sessionState: StateFlow<TorrentSessionState> = _sessionState.asStateFlow()
+
+    @Volatile
+    private var activeSession: SessionManager? = null
+
+    @Volatile
+    private var activeHandle: TorrentHandle? = null
+
+    @Volatile
+    private var activeTorrentInfo: TorrentInfo? = null
+
+    @Volatile
+    private var selectedFileIndex: Int = -1
+
+    @Volatile
+    private var selectedFileOnDisk: File? = null
+
+    @Volatile
+    private var selectedFileSize: Long = 0L
+
+    @Volatile
+    private var firstPieceOfFile: Int = 0
+
+    @Volatile
+    private var lastPieceOfFile: Int = 0
+
+    private var httpServerSocket: ServerSocket? = null
+    private var httpAcceptJob: Job? = null
+    private var monitorJob: Job? = null
+    private val activeStreamGeneration = AtomicInteger(0)
+    private val serverRunning = AtomicBoolean(false)
+
+    val rootTorrentCacheDir: File
+        get() = File(context.cacheDir, CACHE_FOLDER_NAME)
+
+    init {
+        // Startup safety sweep: delete any leftover temporary chunks from prior runs
+        engineScope.launch {
+            deleteDirectoryContents(rootTorrentCacheDir)
+        }
+    }
+
+    suspend fun startStream(
+        magnetOrInfoHash: String,
+        extraTrackers: List<String> = emptyList(),
+        requestedFileIdx: Int? = null,
+        maxPeers: Int = 50
+    ) {
+        stopStream(cleanFiles = true)
+        val gen = activeStreamGeneration.incrementAndGet()
+
+        val embeddedIdx = extractEmbeddedFileIdx(magnetOrInfoHash)
+        val effectiveFileIdx = requestedFileIdx ?: embeddedIdx
+        val magnetUri = buildEnrichedMagnetUri(magnetOrInfoHash, extraTrackers)
+
+        if (magnetUri.isBlank()) {
+            _sessionState.value = TorrentSessionState(
+                phase = TorrentStreamPhase.ERROR,
+                errorMessage = "Enlace magnet o infoHash inválido"
+            )
+            return
+        }
+
+        _sessionState.value = TorrentSessionState(
+            phase = TorrentStreamPhase.CONNECTING_PEERS,
+            statusText = "Iniciando motor P2P y conectando a trackers..."
+        )
+
+        monitorJob = engineScope.launch {
+            runCatching {
+                val saveDir = File(rootTorrentCacheDir, "active_$gen").apply {
+                    deleteRecursively()
+                    mkdirs()
+                }
+
+                val clampedPeers = maxPeers.coerceIn(20, 100)
+                val pack = SettingsPack()
+                    .connectionsLimit(clampedPeers)
+                    .maxPeerlistSize(clampedPeers * 3)
+                    .activeDownloads(1)
+                    .activeSeeds(1)
+                    .activeLimit(2)
+                    .maxQueuedDiskBytes(4 * 1024 * 1024)
+                    .sendBufferWatermark(1024 * 1024)
+                    .seedingOutgoingConnections(false)
+                pack.setEnableDht(true)
+                pack.setEnableLsd(true)
+
+                val session = SessionManager()
+                synchronized(sessionLock) {
+                    if (activeStreamGeneration.get() != gen) return@launch
+                    activeSession = session
+                }
+
+                session.start(SessionParams(pack))
+
+                val parsedParams = AddTorrentParams.parseMagnetUri(magnetUri)
+                val targetSha1: Sha1Hash = parsedParams.infoHashes.best
+
+                session.download(magnetUri, saveDir, TorrentFlags.SEQUENTIAL_DOWNLOAD)
+
+                _sessionState.value = _sessionState.value.copy(
+                    phase = TorrentStreamPhase.FETCHING_METADATA,
+                    statusText = "Descargando metadatos del torrent (DHT / Trackers)..."
+                )
+
+                var handle: TorrentHandle? = null
+                var waitTicks = 0
+                while (isActive && activeStreamGeneration.get() == gen) {
+                    val found = session.find(targetSha1)
+                    if (found != null && found.isValid) {
+                        handle = found
+                        val st = found.status()
+                        _sessionState.value = _sessionState.value.copy(
+                            peers = st.numPeers(),
+                            seeds = st.numSeeds(),
+                            downloadSpeedBytesPerSec = st.downloadPayloadRate().toLong()
+                        )
+                        if (st.hasMetadata() && found.torrentFile() != null) {
+                            break
+                        }
+                    }
+                    if (waitTicks > 0 && waitTicks % 25 == 0) {
+                        runCatching {
+                            handle?.forceDHTAnnounce()
+                            handle?.forceReannounce()
+                        }
+                    }
+                    waitTicks++
+                    if (waitTicks > 150) { // ~60s without metadata
+                        throw IllegalStateException("Sin semillas disponibles para obtener metadatos (timeout)")
+                    }
+                    delay(400L)
+                }
+
+                if (!isActive || activeStreamGeneration.get() != gen) return@launch
+                val validHandle = handle ?: throw IllegalStateException("No se pudo inicializar el torrent")
+                val ti = validHandle.torrentFile() ?: throw IllegalStateException("Metadatos incompletos")
+                val files = ti.files()
+
+                val chosenIdx = pickBestVideoFileIndex(files, effectiveFileIdx)
+                if (chosenIdx < 0) {
+                    throw IllegalStateException("El torrent no contiene ningún archivo de video compatible")
+                }
+
+                val fSize = files.fileSize(chosenIdx)
+                val relPath = files.filePath(chosenIdx)
+                val fName = files.fileName(chosenIdx)
+                val diskFile = File(saveDir, relPath)
+                val fFirstPiece = files.pieceIndexAtFile(chosenIdx).coerceAtLeast(0)
+                val fLastPiece = files.lastPieceIndexAtFile(chosenIdx).coerceAtLeast(fFirstPiece)
+
+                activeHandle = validHandle
+                activeTorrentInfo = ti
+                selectedFileIndex = chosenIdx
+                selectedFileSize = fSize
+                selectedFileOnDisk = diskFile
+                firstPieceOfFile = fFirstPiece
+                lastPieceOfFile = fLastPiece
+
+                configureVideoFilePriorities(validHandle, files, chosenIdx, fFirstPiece, fLastPiece)
+
+                val localPort = startLocalRangeHttpServer(gen)
+                val streamUrl = "http://127.0.0.1:$localPort/video"
+
+                // Pre-buffer target: ~4% of file, clamped between 4 MB and 18 MB so TV starts fast without overflowing RAM/cache
+                val prebufferTarget = (fSize * 4L / 100L)
+                    .coerceIn(4L * 1024L * 1024L, 18L * 1024L * 1024L)
+                    .coerceAtMost(fSize.coerceAtLeast(1L))
+
+                var isStreamingStarted = false
+
+                while (isActive && activeStreamGeneration.get() == gen && validHandle.isValid) {
+                    val st = validHandle.status()
+                    val fileProgArr = runCatching { validHandle.fileProgress() }.getOrNull()
+                    val downloadedInFile = if (fileProgArr != null && chosenIdx < fileProgArr.size) {
+                        fileProgArr[chosenIdx].coerceAtLeast(0L)
+                    } else {
+                        st.totalWantedDone().coerceAtLeast(0L)
+                    }
+
+                    val firstReady = validHandle.havePiece(fFirstPiece) &&
+                        (fFirstPiece == fLastPiece || validHandle.havePiece((fFirstPiece + 1).coerceAtMost(fLastPiece)))
+
+                    val prebufProgress = (downloadedInFile.toFloat() / prebufferTarget.coerceAtLeast(1L).toFloat())
+                        .coerceIn(0f, 1f)
+
+                    if (!isStreamingStarted && firstReady && (downloadedInFile >= prebufferTarget || st.isFinished || st.isSeeding)) {
+                        isStreamingStarted = true
+                    }
+
+                    _sessionState.value = TorrentSessionState(
+                        phase = if (isStreamingStarted) TorrentStreamPhase.STREAMING else TorrentStreamPhase.PREBUFFERING,
+                        statusText = if (isStreamingStarted) {
+                            "Reproduciendo en vivo vía P2P secuencial"
+                        } else {
+                            "Preparando búfer inicial de video..."
+                        },
+                        peers = st.numPeers(),
+                        seeds = st.numSeeds(),
+                        downloadSpeedBytesPerSec = st.downloadPayloadRate().toLong(),
+                        bufferedBytes = downloadedInFile,
+                        targetPrebufferBytes = prebufferTarget,
+                        fileSizeBytes = fSize,
+                        progressFraction = if (isStreamingStarted) {
+                            (downloadedInFile.toFloat() / fSize.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                        } else {
+                            prebufProgress
+                        },
+                        localStreamUrl = if (isStreamingStarted) streamUrl else "",
+                        fileName = fName
+                    )
+
+                    delay(500L)
+                }
+            }.onFailure { err ->
+                if (activeStreamGeneration.get() == gen) {
+                    _sessionState.value = TorrentSessionState(
+                        phase = TorrentStreamPhase.ERROR,
+                        errorMessage = err.message ?: "Error iniciando sesión BitTorrent"
+                    )
+                }
+            }
+        }
+    }
+
+    fun stopStream(cleanFiles: Boolean = true) {
+        activeStreamGeneration.incrementAndGet()
+        monitorJob?.cancel()
+        monitorJob = null
+
+        serverRunning.set(false)
+        httpAcceptJob?.cancel()
+        httpAcceptJob = null
+        runCatching { httpServerSocket?.close() }
+        httpServerSocket = null
+
+        val sessionToStop: SessionManager?
+        synchronized(sessionLock) {
+            sessionToStop = activeSession
+            activeSession = null
+            activeHandle = null
+            activeTorrentInfo = null
+            selectedFileIndex = -1
+            selectedFileOnDisk = null
+            selectedFileSize = 0L
+        }
+
+        _sessionState.value = TorrentSessionState(phase = TorrentStreamPhase.IDLE)
+
+        engineScope.launch {
+            runCatching { sessionToStop?.stop() }
+            if (cleanFiles) {
+                deleteDirectoryContents(rootTorrentCacheDir)
+            }
+        }
+    }
+
+    suspend fun clearCacheNow(): Long = withContext(Dispatchers.IO) {
+        val beforeBytes = computeDirectoryBytes(rootTorrentCacheDir)
+        stopStream(cleanFiles = true)
+        deleteDirectoryContents(rootTorrentCacheDir)
+        beforeBytes
+    }
+
+    suspend fun getCurrentCacheBytes(): Long = withContext(Dispatchers.IO) {
+        computeDirectoryBytes(rootTorrentCacheDir)
+    }
+
+    private fun configureVideoFilePriorities(
+        handle: TorrentHandle,
+        files: FileStorage,
+        chosenFileIdx: Int,
+        firstPiece: Int,
+        lastPiece: Int
+    ) {
+        val numFiles = files.numFiles()
+        val filePrios = Array(numFiles) { idx ->
+            if (idx == chosenFileIdx) Priority.SIX else Priority.IGNORE
+        }
+        handle.prioritizeFiles(filePrios)
+        handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
+
+        // Prioritize container header pieces (first 10 pieces) + container index/trailer pieces (last 3 pieces)
+        val headerEnd = (firstPiece + 9).coerceAtMost(lastPiece)
+        for (p in firstPiece..headerEnd) {
+            handle.piecePriority(p, Priority.TOP_PRIORITY)
+            handle.setPieceDeadline(p, (p - firstPiece) * 120)
+        }
+        val tailStart = (lastPiece - 2).coerceAtLeast(firstPiece)
+        for (p in tailStart..lastPiece) {
+            handle.piecePriority(p, Priority.TOP_PRIORITY)
+            handle.setPieceDeadline(p, 900 + (lastPiece - p) * 150)
+        }
+    }
+
+    private fun prioritizeSeekWindow(handle: TorrentHandle, centerPiece: Int) {
+        runCatching {
+            val endPiece = (centerPiece + 12).coerceAtMost(lastPieceOfFile)
+            for (p in centerPiece..endPiece) {
+                if (!handle.havePiece(p)) {
+                    handle.piecePriority(p, Priority.TOP_PRIORITY)
+                    handle.setPieceDeadline(p, (p - centerPiece) * 140)
+                }
+            }
+        }
+    }
+
+    private fun startLocalRangeHttpServer(gen: Int): Int {
+        val loopback = InetAddress.getByName("127.0.0.1")
+        val server = ServerSocket(0, 16, loopback)
+        httpServerSocket = server
+        serverRunning.set(true)
+
+        httpAcceptJob = engineScope.launch {
+            while (isActive && serverRunning.get() && activeStreamGeneration.get() == gen && !server.isClosed) {
+                val client = runCatching { server.accept() }.getOrNull() ?: break
+                launch { handleRangeClient(client, gen) }
+            }
+        }
+        return server.localPort
+    }
+
+    private suspend fun handleRangeClient(socket: Socket, gen: Int) = withContext(Dispatchers.IO) {
+        socket.use { client ->
+            runCatching {
+                client.soTimeout = 30_000
+                client.tcpNoDelay = true
+                val reader = BufferedReader(InputStreamReader(client.getInputStream(), Charsets.US_ASCII))
+                val requestLine = reader.readLine() ?: return@runCatching
+                val parts = requestLine.split(" ")
+                val method = parts.getOrNull(0)?.uppercase(Locale.ROOT) ?: "GET"
+
+                var rangeHeader: String? = null
+                while (true) {
+                    val line = reader.readLine()
+                    if (line.isNullOrEmpty()) break
+                    if (line.startsWith("Range:", ignoreCase = true)) {
+                        rangeHeader = line.substringAfter(':').trim()
+                    }
+                }
+
+                val handle = activeHandle
+                val ti = activeTorrentInfo
+                val fileIdx = selectedFileIndex
+                val totalLen = selectedFileSize
+                val diskFile = selectedFileOnDisk
+
+                if (handle == null || !handle.isValid || ti == null || fileIdx < 0 || totalLen <= 0L || diskFile == null) {
+                    val out = client.getOutputStream()
+                    out.write("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n".toByteArray())
+                    out.flush()
+                    return@runCatching
+                }
+
+                val files = ti.files()
+                val mimeType = guessVideoMimeType(files.fileName(fileIdx))
+
+                var startByte = 0L
+                var endByte = totalLen - 1L
+                var isPartial = false
+
+                if (!rangeHeader.isNullOrBlank() && rangeHeader.startsWith("bytes=", ignoreCase = true)) {
+                    val spec = rangeHeader.substringAfter('=').substringBefore(',').trim()
+                    val dashIdx = spec.indexOf('-')
+                    if (dashIdx >= 0) {
+                        val startStr = spec.substring(0, dashIdx).trim()
+                        val endStr = spec.substring(dashIdx + 1).trim()
+                        if (startStr.isNotEmpty()) {
+                            startByte = startStr.toLongOrNull()?.coerceIn(0L, totalLen - 1L) ?: 0L
+                            if (endStr.isNotEmpty()) {
+                                endByte = endStr.toLongOrNull()?.coerceIn(startByte, totalLen - 1L) ?: (totalLen - 1L)
+                            }
+                            isPartial = true
+                        } else if (endStr.isNotEmpty()) {
+                            val suffixLen = endStr.toLongOrNull()?.coerceAtLeast(1L) ?: 1L
+                            startByte = (totalLen - suffixLen).coerceAtLeast(0L)
+                            endByte = totalLen - 1L
+                            isPartial = true
+                        }
+                    }
+                }
+
+                val contentLength = (endByte - startByte + 1L).coerceAtLeast(0L)
+                val out = client.getOutputStream()
+
+                val statusLine = if (isPartial) "HTTP/1.1 206 Partial Content" else "HTTP/1.1 200 OK"
+                val headers = buildString {
+                    append(statusLine).append("\r\n")
+                    append("Content-Type: ").append(mimeType).append("\r\n")
+                    append("Accept-Ranges: bytes\r\n")
+                    if (isPartial) {
+                        append("Content-Range: bytes ").append(startByte).append('-').append(endByte)
+                            .append('/').append(totalLen).append("\r\n")
+                    }
+                    append("Content-Length: ").append(contentLength).append("\r\n")
+                    append("Connection: close\r\n\r\n")
+                }
+                out.write(headers.toByteArray(Charsets.US_ASCII))
+                out.flush()
+
+                if (method == "HEAD" || contentLength == 0L) return@runCatching
+
+                // Boost download priority around requested seek offset
+                val startReq = files.mapFile(fileIdx, startByte, 1)
+                prioritizeSeekWindow(handle, startReq.piece())
+
+                var currentPos = startByte
+                val buffer = ByteArray(64 * 1024)
+                var raf: RandomAccessFile? = null
+
+                try {
+                    while (currentPos <= endByte && serverRunning.get() && activeStreamGeneration.get() == gen && !client.isClosed) {
+                        val toRead = minOf(buffer.size.toLong(), endByte - currentPos + 1L).toInt()
+                        val firstPieceNeeded = files.mapFile(fileIdx, currentPos, 1).piece()
+                        val lastPieceNeeded = files.mapFile(fileIdx, currentPos + toRead - 1L, 1).piece()
+
+                        // Wait until all pieces covering [currentPos, currentPos + toRead - 1] are verified on disk
+                        var waitPieceCount = 0
+                        while (!hasAllPieces(handle, firstPieceNeeded, lastPieceNeeded)) {
+                            if (!serverRunning.get() || activeStreamGeneration.get() != gen || !handle.isValid || client.isClosed) {
+                                return@runCatching
+                            }
+                            if (waitPieceCount % 8 == 0) {
+                                prioritizeSeekWindow(handle, firstPieceNeeded)
+                            }
+                            waitPieceCount++
+                            delay(110L)
+                        }
+
+                        if (raf == null) {
+                            // Wait briefly if libtorrent is still creating the file handle on disk
+                            var diskWait = 0
+                            while (!diskFile.exists() && diskWait < 30) {
+                                delay(80L)
+                                diskWait++
+                            }
+                            if (!diskFile.exists()) break
+                            raf = RandomAccessFile(diskFile, "r")
+                        }
+
+                        raf.seek(currentPos)
+                        val readBytes = raf.read(buffer, 0, toRead)
+                        if (readBytes <= 0) {
+                            delay(80L)
+                            continue
+                        }
+                        out.write(buffer, 0, readBytes)
+                        currentPos += readBytes
+                    }
+                    out.flush()
+                } finally {
+                    runCatching { raf?.close() }
+                }
+            }
+        }
+    }
+
+    private fun hasAllPieces(handle: TorrentHandle, startPiece: Int, endPiece: Int): Boolean {
+        for (p in startPiece..endPiece) {
+            if (!handle.havePiece(p)) return false
+        }
+        return true
+    }
+
+    companion object {
+        const val CACHE_FOLDER_NAME = "torrent_stream"
+        const val EMBEDDED_FILE_IDX_PARAM = "x-zueko-fileidx"
+
+        val DEFAULT_PUBLIC_TRACKERS = listOf(
+            "udp://tracker.opentrackr.org:1337/announce",
+            "udp://open.stealth.si:80/announce",
+            "udp://tracker.torrent.eu.org:451/announce",
+            "udp://exodus.desync.com:6969/announce",
+            "udp://tracker.openbittorrent.com:6969/announce",
+            "udp://explodie.org:6969/announce",
+            "udp://tracker.cyberia.is:6969/announce",
+            "http://tracker.openbittorrent.com:80/announce"
+        )
+
+        private val VIDEO_EXTENSIONS = setOf(
+            "mkv", "mp4", "m4v", "avi", "webm", "ts", "mov", "mpeg", "mpg"
+        )
+
+        fun pickBestVideoFileIndex(files: FileStorage, requestedFileIdx: Int?): Int {
+            val count = files.numFiles()
+            if (count <= 0) return -1
+
+            if (requestedFileIdx != null && requestedFileIdx in 0 until count) {
+                val sz = files.fileSize(requestedFileIdx)
+                if (sz > 0L && !files.padFileAt(requestedFileIdx)) {
+                    return requestedFileIdx
+                }
+            }
+
+            var bestVideoIdx = -1
+            var bestVideoSize = -1L
+            var largestAnyIdx = -1
+            var largestAnySize = -1L
+
+            for (i in 0 until count) {
+                if (files.padFileAt(i)) continue
+                val sz = files.fileSize(i)
+                val name = files.fileName(i).lowercase(Locale.ROOT)
+                val ext = name.substringAfterLast('.', "")
+                if (sz > largestAnySize) {
+                    largestAnySize = sz
+                    largestAnyIdx = i
+                }
+                if (ext in VIDEO_EXTENSIONS && !name.contains("sample") && sz > bestVideoSize) {
+                    bestVideoSize = sz
+                    bestVideoIdx = i
+                }
+            }
+            return if (bestVideoIdx >= 0) bestVideoIdx else largestAnyIdx
+        }
+
+        fun buildEnrichedMagnetUri(
+            magnetOrInfoHash: String,
+            extraTrackers: List<String> = emptyList(),
+            embedFileIdx: Int? = null
+        ): String {
+            val trimmed = magnetOrInfoHash.trim()
+            if (trimmed.isBlank()) return ""
+
+            val baseMagnet = if (trimmed.startsWith("magnet:", ignoreCase = true)) {
+                // Strip internal x-zueko-fileidx before passing to libtorrent if not embedding
+                trimmed.replace(Regex("([?&])$EMBEDDED_FILE_IDX_PARAM=\\d+"), "")
+                    .replace("?&", "?")
+                    .trimEnd('&', '?')
+            } else {
+                val cleanHash = trimmed.lowercase(Locale.ROOT)
+                if (!cleanHash.matches(Regex("^[a-f0-9]{40}$|^[a-z2-7]{32}$"))) {
+                    return ""
+                }
+                "magnet:?xt=urn:btih:$cleanHash"
+            }
+
+            val existingTrackersLower = baseMagnet.lowercase(Locale.ROOT)
+            val allTrackers = (extraTrackers + DEFAULT_PUBLIC_TRACKERS)
+                .map { it.removePrefix("tracker:").trim() }
+                .filter { it.startsWith("udp://", true) || it.startsWith("http://", true) || it.startsWith("https://", true) }
+                .distinct()
+
+            val sb = StringBuilder(baseMagnet)
+            for (tr in allTrackers) {
+                val encoded = encodeUrlComponent(tr)
+                if (!existingTrackersLower.contains(encoded.lowercase(Locale.ROOT)) &&
+                    !existingTrackersLower.contains(tr.lowercase(Locale.ROOT))
+                ) {
+                    sb.append("&tr=").append(encoded)
+                }
+            }
+            if (embedFileIdx != null && embedFileIdx >= 0) {
+                sb.append("&").append(EMBEDDED_FILE_IDX_PARAM).append("=").append(embedFileIdx)
+            }
+            return sb.toString()
+        }
+
+        fun extractEmbeddedFileIdx(magnetOrUrl: String): Int? {
+            val match = Regex("[?&]$EMBEDDED_FILE_IDX_PARAM=(\\d+)", RegexOption.IGNORE_CASE)
+                .find(magnetOrUrl)
+            return match?.groupValues?.getOrNull(1)?.toIntOrNull()
+        }
+
+        private fun encodeUrlComponent(value: String): String {
+            return runCatching {
+                java.net.URLEncoder.encode(value, "UTF-8").replace("+", "%20")
+            }.getOrElse { value.replace(" ", "%20") }
+        }
+
+        fun guessVideoMimeType(fileName: String): String {
+            val ext = fileName.substringAfterLast('.', "").lowercase(Locale.ROOT)
+            return when (ext) {
+                "mp4", "m4v" -> "video/mp4"
+                "mkv" -> "video/x-matroska"
+                "webm" -> "video/webm"
+                "ts" -> "video/mp2t"
+                "avi" -> "video/x-msvideo"
+                else -> "video/*"
+            }
+        }
+
+        private fun deleteDirectoryContents(dir: File) {
+            runCatching {
+                if (!dir.exists()) return
+                dir.listFiles()?.forEach { child ->
+                    child.deleteRecursively()
+                }
+            }
+        }
+
+        private fun computeDirectoryBytes(dir: File): Long {
+            if (!dir.exists()) return 0L
+            var sum = 0L
+            dir.walkTopDown().forEach { f ->
+                if (f.isFile) sum += f.length()
+            }
+            return sum
+        }
+    }
+}

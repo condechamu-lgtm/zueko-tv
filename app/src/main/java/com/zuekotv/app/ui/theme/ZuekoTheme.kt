@@ -3,12 +3,15 @@ package com.zuekotv.app.ui.theme
 import android.app.UiModeManager
 import android.content.Context
 import android.content.res.Configuration
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -32,6 +35,7 @@ val ZuekoRose = Color(0xFFF43F5E)
 val LocalGlassOpacity = compositionLocalOf { 0.18f }
 val LocalIsTvDevice = compositionLocalOf { false }
 val LocalEnableRealBlur = compositionLocalOf { true }
+val LocalDynamicAccentColor = compositionLocalOf { ZuekoCyan }
 
 private val DarkPalette = darkColorScheme(
     primary = ZuekoSky,
@@ -142,6 +146,7 @@ fun isRunningOnTv(context: Context): Boolean {
 fun ZuekoTheme(
     glassOpacity: Float = 0.18f,
     enableRealBlur: Boolean = true,
+    dynamicAccentColor: Color = ZuekoCyan,
     deviceUiMode: com.zuekotv.app.data.model.DeviceUiMode = com.zuekotv.app.data.model.DeviceUiMode.UNSET,
     content: @Composable () -> Unit
 ) {
@@ -153,13 +158,20 @@ fun ZuekoTheme(
         com.zuekotv.app.data.model.DeviceUiMode.UNSET -> hardwareIsTv
     }
 
+    val animatedAccent by animateColorAsState(
+        targetValue = dynamicAccentColor,
+        animationSpec = tween(durationMillis = 650),
+        label = "dynamic_accent_anim"
+    )
+
     CompositionLocalProvider(
         LocalGlassOpacity provides glassOpacity,
         LocalIsTvDevice provides effectiveIsTv,
-        LocalEnableRealBlur provides enableRealBlur
+        LocalEnableRealBlur provides enableRealBlur,
+        LocalDynamicAccentColor provides animatedAccent
     ) {
         MaterialTheme(
-            colorScheme = DarkPalette,
+            colorScheme = DarkPalette.copy(tertiary = animatedAccent),
             typography = if (effectiveIsTv) ZuekoTvTypography else ZuekoTypography,
             content = content
         )

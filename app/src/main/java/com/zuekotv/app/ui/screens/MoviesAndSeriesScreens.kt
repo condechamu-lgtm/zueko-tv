@@ -22,6 +22,8 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Check
@@ -29,6 +31,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -38,10 +41,12 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,6 +65,7 @@ import com.zuekotv.app.ui.components.GlassFocusableCard
 import com.zuekotv.app.ui.components.GlassIconButton
 import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.MediaArtwork
+import com.zuekotv.app.ui.theme.LocalDynamicAccentColor
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoAmber
 import com.zuekotv.app.ui.theme.ZuekoCyan
@@ -67,6 +73,7 @@ import com.zuekotv.app.ui.theme.ZuekoEmerald
 import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoTextMuted
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
+import com.zuekotv.app.ui.theme.ZuekoViolet
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -80,6 +87,7 @@ fun MoviesScreen(
     catalogSearchResults: List<VodCatalogCardItem>,
     onRefreshCatalog: () -> Unit,
     onOpenCatalogItem: (VodCatalogCardItem) -> Unit,
+    onGoToAddonSettings: () -> Unit = {},
     watchlistItems: List<VodWatchlistEntity>,
     categories: List<String>,
     selectedCategory: String,
@@ -89,6 +97,7 @@ fun MoviesScreen(
     isCategoryLocked: (String) -> Boolean
 ) {
     val isTv = LocalIsTvDevice.current
+    val addonRows = remember(catalogRows) { catalogRows.filter { it.isAddonRow } }
 
     Column(
         modifier = Modifier
@@ -110,7 +119,8 @@ fun MoviesScreen(
                 )
                 Text(
                     text = when (sectionFilter) {
-                        VodSectionFilter.CATALOG -> "Estrenos del año, tendencias y carteleras dinámicas"
+                        VodSectionFilter.ALL -> "Add-ons activos, estrenos del año y tendencias"
+                        VodSectionFilter.BY_ADDON -> "${addonRows.size} fila(s) desde tus Extensiones VOD"
                         VodSectionFilter.MY_M3U -> "${movies.size} títulos desde tus listas M3U / M3U8"
                         VodSectionFilter.MY_LIST -> "Tus películas guardadas en Mi Lista"
                     },
@@ -121,7 +131,7 @@ fun MoviesScreen(
                 )
             }
 
-            if (sectionFilter == VodSectionFilter.CATALOG) {
+            if (sectionFilter == VodSectionFilter.ALL || sectionFilter == VodSectionFilter.BY_ADDON) {
                 Spacer(Modifier.width(10.dp))
                 GlassButton(
                     text = if (isLoadingCatalog) "Actualizando..." else "Actualizar cartelera",
@@ -135,19 +145,20 @@ fun MoviesScreen(
 
         Spacer(Modifier.height(12.dp))
 
-        // Top Mode Switcher: Catálogo | Mis M3U | Mi Lista
+        // Top Mode Switcher: Todos | Por Add-on | Mis M3U | Mi Lista
         FlowRow(
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             VodSectionFilter.entries.forEach { filter ->
                 val countBadge = when (filter) {
+                    VodSectionFilter.ALL -> null
+                    VodSectionFilter.BY_ADDON -> if (addonRows.isNotEmpty()) "${addonRows.size}" else null
                     VodSectionFilter.MY_M3U -> if (movies.isNotEmpty()) "${movies.size}" else null
                     VodSectionFilter.MY_LIST -> {
                         val total = watchlistItems.size + movies.count { it.isFavorite }
                         if (total > 0) "$total" else null
                     }
-                    VodSectionFilter.CATALOG -> null
                 }
                 GlassFilterChip(
                     label = if (countBadge != null) "${filter.label} ($countBadge)" else filter.label,
@@ -160,16 +171,33 @@ fun MoviesScreen(
         Spacer(Modifier.height(14.dp))
 
         when (sectionFilter) {
-            VodSectionFilter.CATALOG -> {
+            VodSectionFilter.ALL -> {
                 StreamingCatalogRowsView(
-                    placeholder = "Buscar película por título o actor...",
+                    placeholder = "Buscar película en todos los catálogos y add-ons...",
                     searchQuery = catalogSearchQuery,
                     onSearchChange = onCatalogSearchChange,
                     searchResults = catalogSearchResults,
                     rows = catalogRows,
+                    onlyAddonsMode = false,
                     isLoading = isLoadingCatalog,
                     isTv = isTv,
-                    onOpenItem = onOpenCatalogItem
+                    onOpenItem = onOpenCatalogItem,
+                    onGoToAddonSettings = onGoToAddonSettings
+                )
+            }
+
+            VodSectionFilter.BY_ADDON -> {
+                StreamingCatalogRowsView(
+                    placeholder = "Buscar película en tus add-ons...",
+                    searchQuery = catalogSearchQuery,
+                    onSearchChange = onCatalogSearchChange,
+                    searchResults = catalogSearchResults,
+                    rows = addonRows,
+                    onlyAddonsMode = true,
+                    isLoading = isLoadingCatalog,
+                    isTv = isTv,
+                    onOpenItem = onOpenCatalogItem,
+                    onGoToAddonSettings = onGoToAddonSettings
                 )
             }
 
@@ -199,7 +227,7 @@ fun MoviesScreen(
                 if (movies.isEmpty()) {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "Aún no hay películas cargadas en Mis M3U. Explora la pestaña 'Catálogo' arriba o agrega una lista M3U en 'Listas'.",
+                            text = "Aún no hay películas cargadas en Mis M3U. Explora 'Todos' arriba o agrega una lista M3U en 'Listas'.",
                             color = ZuekoTextSecondary,
                             modifier = Modifier.padding(22.dp)
                         )
@@ -297,6 +325,7 @@ fun SeriesScreen(
     catalogSearchResults: List<VodCatalogCardItem>,
     onRefreshCatalog: () -> Unit,
     onOpenCatalogItem: (VodCatalogCardItem) -> Unit,
+    onGoToAddonSettings: () -> Unit = {},
     watchlistItems: List<VodWatchlistEntity>,
     categories: List<String>,
     selectedCategory: String,
@@ -324,6 +353,7 @@ fun SeriesScreen(
     }
 
     val isTv = LocalIsTvDevice.current
+    val addonRows = remember(catalogRows) { catalogRows.filter { it.isAddonRow } }
 
     Column(
         modifier = Modifier
@@ -344,7 +374,8 @@ fun SeriesScreen(
                 )
                 Text(
                     text = when (sectionFilter) {
-                        VodSectionFilter.CATALOG -> "Series en tendencia, estrenos del año y temporadas completas"
+                        VodSectionFilter.ALL -> "Add-ons activos, tendencias, anime y temporadas completas"
+                        VodSectionFilter.BY_ADDON -> "${addonRows.size} fila(s) desde tus Extensiones VOD"
                         VodSectionFilter.MY_M3U -> "${seriesGroups.size} series agrupadas desde tus listas M3U"
                         VodSectionFilter.MY_LIST -> "Tus series guardadas en Mi Lista"
                     },
@@ -355,7 +386,7 @@ fun SeriesScreen(
                 )
             }
 
-            if (sectionFilter == VodSectionFilter.CATALOG) {
+            if (sectionFilter == VodSectionFilter.ALL || sectionFilter == VodSectionFilter.BY_ADDON) {
                 Spacer(Modifier.width(10.dp))
                 GlassButton(
                     text = if (isLoadingCatalog) "Actualizando..." else "Actualizar cartelera",
@@ -375,9 +406,10 @@ fun SeriesScreen(
         ) {
             VodSectionFilter.entries.forEach { filter ->
                 val countBadge = when (filter) {
+                    VodSectionFilter.ALL -> null
+                    VodSectionFilter.BY_ADDON -> if (addonRows.isNotEmpty()) "${addonRows.size}" else null
                     VodSectionFilter.MY_M3U -> if (seriesGroups.isNotEmpty()) "${seriesGroups.size}" else null
                     VodSectionFilter.MY_LIST -> if (watchlistItems.isNotEmpty()) "${watchlistItems.size}" else null
-                    VodSectionFilter.CATALOG -> null
                 }
                 GlassFilterChip(
                     label = if (countBadge != null) "${filter.label} ($countBadge)" else filter.label,
@@ -390,16 +422,33 @@ fun SeriesScreen(
         Spacer(Modifier.height(14.dp))
 
         when (sectionFilter) {
-            VodSectionFilter.CATALOG -> {
+            VodSectionFilter.ALL -> {
                 StreamingCatalogRowsView(
-                    placeholder = "Buscar serie por título...",
+                    placeholder = "Buscar serie o anime en todos los catálogos...",
                     searchQuery = catalogSearchQuery,
                     onSearchChange = onCatalogSearchChange,
                     searchResults = catalogSearchResults,
                     rows = catalogRows,
+                    onlyAddonsMode = false,
                     isLoading = isLoadingCatalog,
                     isTv = isTv,
-                    onOpenItem = onOpenCatalogItem
+                    onOpenItem = onOpenCatalogItem,
+                    onGoToAddonSettings = onGoToAddonSettings
+                )
+            }
+
+            VodSectionFilter.BY_ADDON -> {
+                StreamingCatalogRowsView(
+                    placeholder = "Buscar serie en tus add-ons...",
+                    searchQuery = catalogSearchQuery,
+                    onSearchChange = onCatalogSearchChange,
+                    searchResults = catalogSearchResults,
+                    rows = addonRows,
+                    onlyAddonsMode = true,
+                    isLoading = isLoadingCatalog,
+                    isTv = isTv,
+                    onOpenItem = onOpenCatalogItem,
+                    onGoToAddonSettings = onGoToAddonSettings
                 )
             }
 
@@ -429,7 +478,7 @@ fun SeriesScreen(
                 if (seriesGroups.isEmpty()) {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "Aún no hay series cargadas en Mis M3U. Explora 'Catálogo' arriba o carga una lista M3U con series (S01E02, T1E2, 1x02).",
+                            text = "Aún no hay series cargadas en Mis M3U. Explora 'Todos' arriba o carga una lista M3U con series (S01E02, T1E2, 1x02).",
                             color = ZuekoTextSecondary,
                             modifier = Modifier.padding(22.dp)
                         )
@@ -483,7 +532,7 @@ fun SeriesScreen(
                                 posterUrl = wl.posterUrl,
                                 badge = wl.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
                                     ?: wl.year.takeIf { it.isNotBlank() },
-                                subtitle = wl.genre.ifBlank { "Serie VOD" },
+                                subtitle = wl.genre.ifBlank { "Catálogo VOD" },
                                 onClick = {
                                     onOpenCatalogItem(
                                         VodCatalogCardItem(
@@ -509,6 +558,7 @@ fun SeriesScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StreamingCatalogRowsView(
     placeholder: String,
@@ -516,12 +566,29 @@ private fun StreamingCatalogRowsView(
     onSearchChange: (String) -> Unit,
     searchResults: List<VodCatalogCardItem>,
     rows: List<VodCatalogRow>,
+    onlyAddonsMode: Boolean,
     isLoading: Boolean,
     isTv: Boolean,
-    onOpenItem: (VodCatalogCardItem) -> Unit
+    onOpenItem: (VodCatalogCardItem) -> Unit,
+    onGoToAddonSettings: () -> Unit
 ) {
     val cardWidth = if (isTv) 160.dp else 144.dp
     val posterHeight = if (isTv) 224.dp else 204.dp
+    val dynAccent = LocalDynamicAccentColor.current
+
+    val distinctAddonNames = remember(rows) {
+        rows.filter { it.isAddonRow && it.addonName.isNotBlank() }
+            .map { it.addonName }
+            .distinct()
+    }
+    var selectedAddonFilter by remember { mutableStateOf("") }
+    val filteredRows = remember(rows, onlyAddonsMode, selectedAddonFilter) {
+        if (onlyAddonsMode && selectedAddonFilter.isNotBlank()) {
+            rows.filter { it.addonName == selectedAddonFilter }
+        } else {
+            rows
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -535,7 +602,7 @@ private fun StreamingCatalogRowsView(
                     value = searchQuery,
                     onValueChange = onSearchChange,
                     placeholder = { Text(placeholder, color = ZuekoTextMuted, fontSize = 13.sp) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = ZuekoCyan) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = dynAccent) },
                     trailingIcon = {
                         if (searchQuery.isNotEmpty()) {
                             GlassIconButton(
@@ -547,21 +614,43 @@ private fun StreamingCatalogRowsView(
                     },
                     singleLine = true,
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = ZuekoCyan,
+                        focusedBorderColor = dynAccent,
                         unfocusedBorderColor = Color.Transparent,
                         focusedTextColor = Color.White,
                         unfocusedTextColor = Color.White,
-                        cursorColor = ZuekoCyan
+                        cursorColor = dynAccent
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
             }
         }
 
+        if (onlyAddonsMode && distinctAddonNames.size > 1 && searchQuery.trim().length < 2) {
+            item {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    GlassFilterChip(
+                        label = "Todos los Add-ons",
+                        selected = selectedAddonFilter.isEmpty(),
+                        onClick = { selectedAddonFilter = "" }
+                    )
+                    distinctAddonNames.forEach { name ->
+                        GlassFilterChip(
+                            label = name,
+                            selected = selectedAddonFilter == name,
+                            onClick = { selectedAddonFilter = name }
+                        )
+                    }
+                }
+            }
+        }
+
         if (searchQuery.trim().length >= 2) {
             item {
                 Text(
-                    text = "Resultados en Catálogo (${searchResults.size})",
+                    text = "Resultados sin duplicados (${searchResults.size})",
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
                     fontSize = 17.sp
@@ -580,7 +669,7 @@ private fun StreamingCatalogRowsView(
             } else {
                 item {
                     LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                        items(searchResults, key = { it.id }) { item ->
+                        items(searchResults, key = { it.effectiveId }) { item ->
                             CatalogRowPosterCard(
                                 item = item,
                                 cardWidth = cardWidth,
@@ -592,7 +681,7 @@ private fun StreamingCatalogRowsView(
                 }
             }
         } else {
-            if (isLoading && rows.isEmpty()) {
+            if (isLoading && filteredRows.isEmpty()) {
                 item {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
                         Row(
@@ -600,35 +689,73 @@ private fun StreamingCatalogRowsView(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(14.dp)
                         ) {
-                            CircularProgressIndicator(color = ZuekoCyan, modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
-                            Text("Cargando estrenos y tendencias...", color = Color.White, fontSize = 14.sp)
+                            CircularProgressIndicator(color = dynAccent, modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                            Text("Cargando catálogos y add-ons...", color = Color.White, fontSize = 14.sp)
                         }
                     }
                 }
-            } else if (rows.isEmpty()) {
+            } else if (filteredRows.isEmpty()) {
                 item {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "Sin conexión al catálogo en este momento. Revisa tu red o pulsa 'Actualizar cartelera'.",
-                            color = ZuekoTextSecondary,
-                            modifier = Modifier.padding(22.dp)
-                        )
+                        Column(
+                            modifier = Modifier.padding(22.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = if (onlyAddonsMode) {
+                                    "Aún no tienes filas de catálogos de Add-ons activas aquí. Instala o prueba un Add-on con recurso 'catalog' en Ajustes → Extensiones VOD."
+                                } else {
+                                    "No hay filas visibles actualmente (verifica tu conexión o si activaste 'Ocultar catálogo base')."
+                                },
+                                color = ZuekoTextSecondary,
+                                fontSize = 14.sp
+                            )
+                            GlassButton(
+                                text = "Ir a Ajustes → Extensiones VOD",
+                                icon = Icons.Default.Settings,
+                                accent = true,
+                                onClick = onGoToAddonSettings
+                            )
+                        }
                     }
                 }
             } else {
-                items(rows, key = { it.rowId }) { row ->
+                items(filteredRows, key = { it.rowId }) { row ->
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Text(
-                            text = row.title,
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (isTv) 19.sp else 17.sp
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (row.isAddonRow) {
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(ZuekoViolet.copy(alpha = 0.24f))
+                                        .border(1.dp, ZuekoViolet.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    Text(
+                                        text = "ADD-ON",
+                                        color = Color.White,
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.ExtraBold
+                                    )
+                                }
+                            }
+                            Text(
+                                text = row.title,
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = if (isTv) 19.sp else 17.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp)
                         ) {
-                            items(row.items, key = { "${row.rowId}_${it.id}" }) { item ->
+                            items(row.items, key = { "${row.rowId}_${it.effectiveId}" }) { item ->
                                 CatalogRowPosterCard(
                                     item = item,
                                     cardWidth = cardWidth,

@@ -33,13 +33,16 @@ class BackupManager(
 
         val root = JSONObject()
         root.put("app", "ZUEKO TV")
-        root.put("backupVersion", 3)
+        root.put("backupVersion", 4)
         root.put("exportedAt", System.currentTimeMillis())
 
         val settingsJson = JSONObject()
             .put("deviceUiMode", settings.deviceUiMode.name)
             .put("cineOnlyMode", settings.cineOnlyMode)
+            .put("hideBaseCatalog", settings.hideBaseCatalog)
             .put("bufferProfile", settings.bufferProfile.name)
+            .put("torrentMaxPeers", settings.torrentMaxPeers)
+            .put("voiceBoostEnabled", settings.voiceBoostEnabled)
             .put("subtitleSize", settings.subtitleSize.name)
             .put("subtitleColor", settings.subtitleColor.name)
             .put("subtitleBg", settings.subtitleBg.name)
@@ -49,6 +52,9 @@ class BackupManager(
             .put("backgroundBlur", settings.backgroundBlur.toDouble())
             .put("presetWallpaper", settings.presetWallpaper.name)
             .put("bundledWallpaper", settings.bundledWallpaper.name)
+            .put("randomWallpaperEnabled", settings.randomWallpaperEnabled)
+            .put("randomWallpaperInterval", settings.randomWallpaperInterval.name)
+            .put("dynamicAccentEnabled", settings.dynamicAccentEnabled)
             .put("enableRealBlurAndroid12", settings.enableRealBlurAndroid12)
             .put("parentalPinHash", settings.parentalPinHash)
             .put("autoSyncHours", settings.autoSyncHours)
@@ -164,7 +170,10 @@ class BackupManager(
                 settingsRepo.restoreFromBackup(
                     deviceUiMode = s.optString("deviceUiMode", ""),
                     cineOnlyMode = s.optBoolean("cineOnlyMode", false),
+                    hideBaseCatalog = s.optBoolean("hideBaseCatalog", false),
                     bufferProfile = s.optString("bufferProfile", ""),
+                    torrentMaxPeers = s.optInt("torrentMaxPeers", 50),
+                    voiceBoostEnabled = s.optBoolean("voiceBoostEnabled", false),
                     subtitleSize = s.optString("subtitleSize", ""),
                     subtitleColor = s.optString("subtitleColor", ""),
                     subtitleBg = s.optString("subtitleBg", ""),
@@ -174,6 +183,9 @@ class BackupManager(
                     backgroundBlur = s.optDouble("backgroundBlur", 0.0).toFloat(),
                     presetWallpaper = s.optString("presetWallpaper", "COSMIC_NEBULA"),
                     bundledWallpaper = s.optString("bundledWallpaper", "WALLPAPER_01"),
+                    randomWallpaperEnabled = s.optBoolean("randomWallpaperEnabled", false),
+                    randomWallpaperInterval = s.optString("randomWallpaperInterval", ""),
+                    dynamicAccentEnabled = s.optBoolean("dynamicAccentEnabled", true),
                     enableRealBlur = s.optBoolean("enableRealBlurAndroid12", true),
                     parentalPinHash = s.optString("parentalPinHash", ""),
                     autoSyncHours = s.optInt("autoSyncHours", 12)

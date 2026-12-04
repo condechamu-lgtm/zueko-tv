@@ -13,8 +13,8 @@ android {
         applicationId = "com.zuekotv.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 5
-        versionName = "1.0.4"
+        versionCode = 6
+        versionName = "1.0.5"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -106,11 +106,16 @@ dependencies {
 
     implementation(libs.androidx.work.runtime.ktx)
     implementation(libs.androidx.datastore.preferences)
+    implementation(libs.androidx.palette.ktx)
 
     implementation(libs.coil.compose)
     implementation(libs.okhttp)
     implementation(libs.zxing.core)
     implementation(libs.kotlinx.coroutines.android)
+
+    implementation(libs.libtorrent4j.core)
+    implementation(libs.libtorrent4j.android.arm64)
+    implementation(libs.libtorrent4j.android.arm)
 
     testImplementation("junit:junit:4.13.2")
 }

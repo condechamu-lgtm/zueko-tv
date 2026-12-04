@@ -14,6 +14,7 @@ import com.zuekotv.app.data.local.SeriesGroupSummary
 import com.zuekotv.app.data.local.VodAddonEntity
 import com.zuekotv.app.data.local.VodWatchlistEntity
 import com.zuekotv.app.data.local.WatchProgressEntity
+import com.zuekotv.app.data.model.AddonDiagnosticResult
 import com.zuekotv.app.data.model.AiRecommendation
 import com.zuekotv.app.data.model.BufferProfile
 import com.zuekotv.app.data.model.BundledWallpaper
@@ -21,9 +22,13 @@ import com.zuekotv.app.data.model.DeviceUiMode
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.PlaybackRequest
 import com.zuekotv.app.data.model.PresetWallpaper
+import com.zuekotv.app.data.model.RandomWallpaperInterval
+import com.zuekotv.app.data.model.RouletteFilterMode
+import com.zuekotv.app.data.model.RoulettePick
 import com.zuekotv.app.data.model.SubtitleBgOption
 import com.zuekotv.app.data.model.SubtitleColorOption
 import com.zuekotv.app.data.model.SubtitleSizeOption
+import com.zuekotv.app.data.model.TorrentSessionState
 import com.zuekotv.app.data.model.UpdateReleaseInfo
 import com.zuekotv.app.data.model.UserAgentPreset
 import com.zuekotv.app.data.model.VodAddonStream
@@ -36,6 +41,7 @@ import com.zuekotv.app.data.model.WeatherInfo
 import com.zuekotv.app.data.prefs.AppSettingsState
 import com.zuekotv.app.data.qrserver.QrMagicServer
 import com.zuekotv.app.data.stremio.VodCatalogAddonEngine
+import com.zuekotv.app.data.torrent.TorrentStreamEngine
 import com.zuekotv.app.data.weather.WeatherService
 import com.zuekotv.app.util.QrCodeGenerator
 import com.zuekotv.app.util.WallpaperCacheManager
@@ -52,6 +58,7 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -63,6 +70,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import java.io.File
+import java.util.Locale
 
 enum class AppDestination(val label: String) {
     HOME("Inicio"),
@@ -103,7 +112,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _isSyncing = MutableStateFlow(false)
     val isSyncing: StateFlow<Boolean> = _isSyncing.asStateFlow()
 
-    // --- Settings, Sources, Add-ons & Watchlist ---
+    // --- Settings, Sources, Add-ons, Diagnostics, Torrent & Watchlist ---
     val settings: StateFlow<AppSettingsState> = repo.settingsRepo.settingsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), AppSettingsState())
 
@@ -112,6 +121,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val vodAddons: StateFlow<List<VodAddonEntity>> = repo.vodAddonsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _addonDiagnostics = MutableStateFlow<Map<Long, AddonDiagnosticResult>>(emptyMap())
+    val addonDiagnostics: StateFlow<Map<Long, AddonDiagnosticResult>> = _addonDiagnostics.asStateFlow()
+
+    private val _testingAddonId = MutableStateFlow<Long?>(null)
+    val testingAddonId: StateFlow<Long?> = _testingAddonId.asStateFlow()
+
+    val torrentSessionState: StateFlow<TorrentSessionState> = repo.torrentEngine.sessionState
+
+    private val _torrentCacheBytes = MutableStateFlow(0L)
+    val torrentCacheBytes: StateFlow<Long> = _torrentCacheBytes.asStateFlow()
 
     val vodWatchlist: StateFlow<List<VodWatchlistEntity>> = repo.vodWatchlistFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -152,7 +172,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val categoryPrefs: StateFlow<List<CategoryPrefEntity>> = repo.categoryPrefsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // --- Global Search (M3U + Debounced VOD Catalog) ---
+    // --- Unified Global Search (M3U + Debounced Base Catalog + Searchable VOD Add-ons, Deduped by imdbId) ---
     private val _searchQuery = MutableStateFlow("")
     val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
 
@@ -172,11 +192,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 flowOf(emptyList())
             } else {
                 flow {
-                    val tmdb = settings.value.tmdbApiKey
+                    val s = settings.value
+                    val addons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
                     val combined = coroutineScope {
-                        val moviesDef = async { repo.vodEngine.searchCatalog(MediaType.MOVIE, q, tmdb) }
-                        val seriesDef = async { repo.vodEngine.searchCatalog(MediaType.SERIES, q, tmdb) }
-                        (moviesDef.await().take(12) + seriesDef.await().take(12))
+                        val moviesDef = async {
+                            repo.vodEngine.searchCatalog(
+                                mediaType = MediaType.MOVIE,
+                                query = q,
+                                tmdbApiKey = s.tmdbApiKey,
+                                enabledAddons = addons,
+                                hideBaseCatalog = s.hideBaseCatalog
+                            )
+                        }
+                        val seriesDef = async {
+                            repo.vodEngine.searchCatalog(
+                                mediaType = MediaType.SERIES,
+                                query = q,
+                                tmdbApiKey = s.tmdbApiKey,
+                                enabledAddons = addons,
+                                hideBaseCatalog = s.hideBaseCatalog
+                            )
+                        }
+                        VodCatalogAddonEngine.deduplicateCatalogCards(
+                            moviesDef.await().take(16) + seriesDef.await().take(16)
+                        )
                     }
                     emit(combined)
                 }
@@ -184,11 +223,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    // --- Dynamic VOD Catalogs (Movies & Series: 6h Cache + Current Year + Catalog Add-ons) ---
-    private val _movieSectionFilter = MutableStateFlow(VodSectionFilter.CATALOG)
+    // --- Dynamic VOD Catalogs (Add-on Rows FIRST + 6h Cache + Current Year) ---
+    private val _movieSectionFilter = MutableStateFlow(VodSectionFilter.ALL)
     val movieSectionFilter: StateFlow<VodSectionFilter> = _movieSectionFilter.asStateFlow()
 
-    private val _seriesSectionFilter = MutableStateFlow(VodSectionFilter.CATALOG)
+    private val _seriesSectionFilter = MutableStateFlow(VodSectionFilter.ALL)
     val seriesSectionFilter: StateFlow<VodSectionFilter> = _seriesSectionFilter.asStateFlow()
 
     private val _movieCatalogRows = MutableStateFlow<List<VodCatalogRow>>(emptyList())
@@ -211,8 +250,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .map { it.trim() }
         .distinctUntilChanged()
         .flatMapLatest { q ->
-            if (q.length < 2) flowOf(emptyList())
-            else flow { emit(repo.vodEngine.searchCatalog(MediaType.MOVIE, q, settings.value.tmdbApiKey)) }
+            if (q.length < 2) {
+                flowOf(emptyList())
+            } else {
+                flow {
+                    val s = settings.value
+                    val addons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
+                    emit(
+                        repo.vodEngine.searchCatalog(
+                            mediaType = MediaType.MOVIE,
+                            query = q,
+                            tmdbApiKey = s.tmdbApiKey,
+                            enabledAddons = addons,
+                            hideBaseCatalog = s.hideBaseCatalog
+                        )
+                    )
+                }
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -224,8 +278,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .map { it.trim() }
         .distinctUntilChanged()
         .flatMapLatest { q ->
-            if (q.length < 2) flowOf(emptyList())
-            else flow { emit(repo.vodEngine.searchCatalog(MediaType.SERIES, q, settings.value.tmdbApiKey)) }
+            if (q.length < 2) {
+                flowOf(emptyList())
+            } else {
+                flow {
+                    val s = settings.value
+                    val addons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
+                    emit(
+                        repo.vodEngine.searchCatalog(
+                            mediaType = MediaType.SERIES,
+                            query = q,
+                            tmdbApiKey = s.tmdbApiKey,
+                            enabledAddons = addons,
+                            hideBaseCatalog = s.hideBaseCatalog
+                        )
+                    )
+                }
+            }
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -352,9 +421,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _qrRecentLogs = MutableStateFlow<List<String>>(emptyList())
     val qrRecentLogs: StateFlow<List<String>> = _qrRecentLogs.asStateFlow()
 
-    // --- Groq AI "¿Qué veo hoy?" ---
+    // --- Smart "¿Qué veo hoy?" Roulette + Optional Groq AI ---
     private val _showAiDialog = MutableStateFlow(false)
     val showAiDialog: StateFlow<Boolean> = _showAiDialog.asStateFlow()
+
+    private val _rouletteFilter = MutableStateFlow(RouletteFilterMode.ALL)
+    val rouletteFilter: StateFlow<RouletteFilterMode> = _rouletteFilter.asStateFlow()
+
+    private val _currentRoulettePick = MutableStateFlow<RoulettePick?>(null)
+    val currentRoulettePick: StateFlow<RoulettePick?> = _currentRoulettePick.asStateFlow()
 
     private val _aiRecommendations = MutableStateFlow<List<AiRecommendation>>(emptyList())
     val aiRecommendations: StateFlow<List<AiRecommendation>> = _aiRecommendations.asStateFlow()
@@ -379,24 +454,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _weatherInfo = MutableStateFlow<WeatherInfo?>(null)
     val weatherInfo: StateFlow<WeatherInfo?> = _weatherInfo.asStateFlow()
 
+    private var startupRandomRotated = false
+
     init {
         viewModelScope.launch {
+            _torrentCacheBytes.value = repo.torrentEngine.getCurrentCacheBytes()
             runCatching { repo.dao.restoreAllHiddenCategories() }
             repo.syncDueSources(onStartup = true)
         }
-        // Auto-load & auto-refresh VOD Catalogs whenever TMDB key or enabled catalog add-ons change
+        // Auto-load & auto-refresh VOD Catalogs whenever TMDB key, hideBaseCatalog, or enabled catalog add-ons change
         viewModelScope.launch {
             combine(
-                repo.settingsRepo.settingsFlow.map { it.tmdbApiKey }.distinctUntilChanged(),
+                repo.settingsRepo.settingsFlow
+                    .map { "${it.tmdbApiKey}|${it.hideBaseCatalog}" }
+                    .distinctUntilChanged(),
                 repo.vodAddonsFlow.map { list ->
                     list.filter { it.isEnabled && it.supportsCatalog }
-                        .joinToString("|") { "${it.id}:${it.manifestUrl}" }
+                        .joinToString("|") { "${it.id}:${it.manifestUrl}:${it.catalogSpecsJson.hashCode()}" }
                 }.distinctUntilChanged()
-            ) { tmdbKey, _ -> tmdbKey }
+            ) { cfgKey, addonsKey -> "$cfgKey#$addonsKey" }
                 .collect {
                     loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = false)
                     loadVodCatalogInternal(MediaType.SERIES, forceRefresh = false)
                 }
+        }
+        // Random Wallpaper Rotator (Pauses automatically while Player is active to save RAM/GPU on Google TV)
+        viewModelScope.launch {
+            combine(
+                repo.settingsRepo.settingsFlow
+                    .map { Triple(it.isLoaded, it.randomWallpaperEnabled, it.randomWallpaperInterval) }
+                    .distinctUntilChanged(),
+                _activePlayback.map { it != null }.distinctUntilChanged()
+            ) { (loaded, randEnabled, interval), isPlayerOpen ->
+                Triple(loaded && randEnabled, interval, isPlayerOpen)
+            }.collectLatest { (activeRandom, interval, isPlayerOpen) ->
+                if (!activeRandom) {
+                    startupRandomRotated = false
+                    return@collectLatest
+                }
+                if (isPlayerOpen) {
+                    return@collectLatest
+                }
+                if (!startupRandomRotated) {
+                    startupRandomRotated = true
+                    rotateRandomWallpaperInternal(showToast = false)
+                }
+                if (interval.minutes > 0) {
+                    while (true) {
+                        delay(interval.minutes * 60_000L)
+                        rotateRandomWallpaperInternal(showToast = false)
+                    }
+                }
+            }
         }
         viewModelScope.launch {
             val initialSettings = repo.settingsRepo.settingsFlow.first()
@@ -480,13 +589,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             _isLoadingSeriesCatalog.value = true
         }
-        val tmdbKey = runCatching { repo.settingsRepo.settingsFlow.first().tmdbApiKey }.getOrDefault("")
+        val curSettings = runCatching { repo.settingsRepo.settingsFlow.first() }.getOrDefault(AppSettingsState())
         val addons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
         val rows = runCatching {
             repo.vodEngine.loadCatalogRows(
                 mediaType = mediaType,
-                tmdbApiKey = tmdbKey,
+                tmdbApiKey = curSettings.tmdbApiKey,
                 enabledAddons = addons,
+                hideBaseCatalog = curSettings.hideBaseCatalog,
                 forceRefresh = forceRefresh
             )
         }.getOrDefault(emptyList())
@@ -659,10 +769,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun chooseBestPlayableStream(
+        streams: List<VodAddonStream>,
+        preferredAddon: String
+    ): VodAddonStream? {
+        val playable = streams.filter {
+            !it.requiresExternalApp && (it.directUrl.isNotBlank() || it.isTorrent)
+        }
+        if (playable.isEmpty()) return null
+        if (preferredAddon.isNotBlank()) {
+            playable.firstOrNull { it.addonName == preferredAddon && (it.sizeGb ?: 0.0) <= 15.0 }
+                ?.let { return it }
+        }
+        return playable.first()
+    }
+
     fun playVodStream(stream: VodAddonStream, forceFromStart: Boolean = false) {
         val meta = _activeVodDetail.value ?: return
         val ep = _selectedVodEpisode.value
-        if (stream.directUrl.isBlank()) {
+        val canPlayTorrent = stream.isTorrent &&
+            (stream.infoHash.isNotBlank() || stream.externalOrMagnetUri.startsWith("magnet:", ignoreCase = true))
+        val canPlayDirect = stream.directUrl.isNotBlank()
+
+        if (!canPlayDirect && !canPlayTorrent) {
             emitToast("Esta fuente requiere una app externa compatible")
             return
         }
@@ -700,6 +829,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 ?.takeIf { it.isNotBlank() }
                 ?: UserAgentPreset.DEFAULT.agentString
 
+            val rawTorrentInput = stream.externalOrMagnetUri.ifBlank { stream.infoHash }
+            val enrichedMagnet = if (canPlayTorrent) {
+                TorrentStreamEngine.buildEnrichedMagnetUri(
+                    magnetOrInfoHash = rawTorrentInput,
+                    extraTrackers = stream.trackerSources,
+                    embedFileIdx = stream.fileIdx
+                )
+            } else ""
+
+            if (canPlayTorrent) {
+                repo.torrentEngine.startStream(
+                    magnetOrInfoHash = rawTorrentInput,
+                    extraTrackers = stream.trackerSources,
+                    requestedFileIdx = stream.fileIdx,
+                    maxPeers = settings.value.torrentMaxPeers
+                )
+            } else {
+                repo.torrentEngine.stopStream(cleanFiles = true)
+            }
+
             val req = PlaybackRequest(
                 streamKey = streamKey,
                 imdbId = meta.imdbId,
@@ -712,7 +861,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         meta.genres.takeIf { it.isNotBlank() }
                     ).joinToString(" • ")
                 },
-                streamUrl = stream.directUrl,
+                streamUrl = if (canPlayTorrent) enrichedMagnet else stream.directUrl,
+                isTorrentStream = canPlayTorrent,
+                torrentMagnetOrHash = enrichedMagnet,
+                torrentFileIdx = stream.fileIdx,
+                torrentTrackers = stream.trackerSources,
                 logoUrl = meta.posterUrl,
                 backdropUrl = ep?.thumbnailUrl?.ifBlank { meta.backdropUrl } ?: meta.backdropUrl,
                 mediaType = meta.mediaType,
@@ -739,9 +892,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val saved = watchProgressMap.value[targetKey]
 
         val preferredAddon = saved?.addonName.orEmpty()
-        val directStreams = _activeVodStreams.value.filter { !it.requiresExternalApp && it.directUrl.isNotBlank() }
-        val chosenStream = directStreams.firstOrNull { it.addonName == preferredAddon }
-            ?: directStreams.firstOrNull()
+        val chosenStream = chooseBestPlayableStream(_activeVodStreams.value, preferredAddon)
 
         if (chosenStream != null) {
             playVodStream(chosenStream, forceFromStart = forceFromStart)
@@ -758,12 +909,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     repo.vodEngine.fetchSubtitlesForTarget(enabledAddons, meta.mediaType, targetKey)
                 }.orEmpty()
                 val headers = VodCatalogAddonEngine.jsonStringToHeaders(saved.headersJson)
+                val isMagnet = saved.streamUrl.startsWith("magnet:", ignoreCase = true)
+                val embeddedIdx = if (isMagnet) TorrentStreamEngine.extractEmbeddedFileIdx(saved.streamUrl) else null
+                if (isMagnet) {
+                    repo.torrentEngine.startStream(
+                        magnetOrInfoHash = saved.streamUrl,
+                        requestedFileIdx = embeddedIdx,
+                        maxPeers = settings.value.torrentMaxPeers
+                    )
+                } else {
+                    repo.torrentEngine.stopStream(cleanFiles = true)
+                }
+
                 val req = PlaybackRequest(
                     streamKey = targetKey,
                     imdbId = meta.imdbId,
                     title = saved.title.ifBlank { meta.title },
                     subtitle = saved.subtitle,
                     streamUrl = saved.streamUrl,
+                    isTorrentStream = isMagnet,
+                    torrentMagnetOrHash = if (isMagnet) saved.streamUrl else "",
+                    torrentFileIdx = embeddedIdx,
                     logoUrl = meta.posterUrl,
                     backdropUrl = ep?.thumbnailUrl?.ifBlank { meta.backdropUrl } ?: meta.backdropUrl,
                     mediaType = meta.mediaType,
@@ -800,9 +966,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 repo.vodEngine.fetchStreamsForTarget(enabledAddons, MediaType.SERIES, nextEp.episodeId)
             }.getOrDefault(emptyList())
 
-            val directStreams = streams.filter { !it.requiresExternalApp && it.directUrl.isNotBlank() }
-            val chosen = directStreams.firstOrNull { it.addonName == preferredAddon }
-                ?: directStreams.firstOrNull()
+            val chosen = chooseBestPlayableStream(streams, preferredAddon)
 
             if (chosen != null) {
                 val extSubs = withTimeoutOrNull(3_800L) {
@@ -820,12 +984,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     ?.takeIf { it.isNotBlank() }
                     ?: UserAgentPreset.DEFAULT.agentString
 
+                val isTor = chosen.isTorrent
+                val rawTor = chosen.externalOrMagnetUri.ifBlank { chosen.infoHash }
+                val enrichedMagnet = if (isTor) {
+                    TorrentStreamEngine.buildEnrichedMagnetUri(rawTor, chosen.trackerSources, embedFileIdx = chosen.fileIdx)
+                } else ""
+
+                if (isTor) {
+                    repo.torrentEngine.startStream(
+                        magnetOrInfoHash = rawTor,
+                        extraTrackers = chosen.trackerSources,
+                        requestedFileIdx = chosen.fileIdx,
+                        maxPeers = settings.value.torrentMaxPeers
+                    )
+                } else {
+                    repo.torrentEngine.stopStream(cleanFiles = true)
+                }
+
                 _activePlayback.value = PlaybackRequest(
                     streamKey = nextEp.episodeId,
                     imdbId = meta.imdbId,
                     title = "${meta.title} • S${nextEp.season}E${nextEp.episode}",
                     subtitle = nextEp.title.ifBlank { "Temporada ${nextEp.season} • Episodio ${nextEp.episode}" },
-                    streamUrl = chosen.directUrl,
+                    streamUrl = if (isTor) enrichedMagnet else chosen.directUrl,
+                    isTorrentStream = isTor,
+                    torrentMagnetOrHash = enrichedMagnet,
+                    torrentFileIdx = chosen.fileIdx,
+                    torrentTrackers = chosen.trackerSources,
                     logoUrl = meta.posterUrl,
                     backdropUrl = nextEp.thumbnailUrl.ifBlank { meta.backdropUrl },
                     mediaType = MediaType.SERIES,
@@ -841,6 +1026,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     startPositionMs = 0L
                 )
             } else {
+                repo.torrentEngine.stopStream(cleanFiles = true)
                 _activePlayback.value = null
                 _activeVodDetail.value = meta
                 _selectedVodEpisode.value = nextEp
@@ -857,17 +1043,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         return if (idx >= 0 && idx + 1 < allEpisodes.size) allEpisodes[idx + 1] else null
     }
 
-    // --- VOD Add-ons Management & TMDB Key ---
+    // --- VOD Add-ons Management, Diagnostics & TMDB Key ---
     fun installVodAddon(rawManifestUrl: String) {
         viewModelScope.launch {
             _isInstallingAddon.value = true
             repo.installVodAddon(rawManifestUrl)
                 .onSuccess { addon ->
                     emitToast("Extensión VOD instalada: ${addon.name}")
-                    if (addon.supportsCatalog) {
-                        loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
-                        loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
-                    }
+                    loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
+                    loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
                 }
                 .onFailure { err ->
                     emitToast("Error en manifest.json: ${err.message}")
@@ -879,20 +1063,58 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun toggleVodAddon(addonRowId: Long, enabled: Boolean) {
         viewModelScope.launch {
             repo.setVodAddonEnabled(addonRowId, enabled)
-            emitToast(if (enabled) "Add-on activado" else "Add-on desactivado")
+            emitToast(if (enabled) "Add-on activado — actualizando cartelera" else "Add-on desactivado")
+            loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
+            loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
         }
     }
 
     fun deleteVodAddon(addonRowId: Long) {
         viewModelScope.launch {
             repo.removeVodAddon(addonRowId)
+            _addonDiagnostics.value = _addonDiagnostics.value - addonRowId
             emitToast("Add-on eliminado")
+            loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
+            loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
+        }
+    }
+
+    fun testVodAddon(addon: VodAddonEntity) {
+        viewModelScope.launch {
+            _testingAddonId.value = addon.id
+            val diag = runCatching { repo.testAndRefreshVodAddon(addon) }
+                .getOrElse { err ->
+                    AddonDiagnosticResult(
+                        addonId = addon.id,
+                        isOk = false,
+                        summary = "Error al probar: ${err.message ?: "fallo de red"}"
+                    )
+                }
+            _addonDiagnostics.value = _addonDiagnostics.value + (addon.id to diag)
+            _testingAddonId.value = null
+            loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
+            loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
+            emitToast(diag.summary)
+        }
+    }
+
+    fun setHideBaseCatalog(hide: Boolean) {
+        viewModelScope.launch {
+            repo.settingsRepo.setHideBaseCatalog(hide)
+            repo.vodEngine.clearCatalogCache()
+            emitToast(
+                if (hide) "Catálogo base oculto (mostrando solo Add-ons)"
+                else "Catálogo base (Cinemeta / TMDB) visible"
+            )
+            loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
+            loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
         }
     }
 
     fun saveTmdbApiKey(apiKey: String) {
         viewModelScope.launch {
             repo.settingsRepo.setTmdbApiKey(apiKey)
+            repo.vodEngine.clearCatalogCache()
             emitToast(
                 if (apiKey.trim().isBlank()) "Catálogo configurado con Cinemeta"
                 else "TMDB API Key guardada (Español Latino es-MX activo)"
@@ -962,7 +1184,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _pendingPinCallback.value = null
     }
 
-    // --- Playback Orchestration (M3U + Resume + Next-Up) ---
+    // --- Playback Orchestration (M3U + Native Torrent + Resume + Next-Up) ---
     fun playMediaItem(
         item: MediaItemEntity,
         multiviewPartner: MediaItemEntity? = null,
@@ -988,6 +1210,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
+            repo.torrentEngine.stopStream(cleanFiles = true)
             val savedEntry = watchProgressMap.value[item.streamKey]
             val savedPos = if (forceFromStart || savedEntry == null || savedEntry.isCompleted) {
                 0L
@@ -1082,7 +1305,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val restoredHeaders = VodCatalogAddonEngine.jsonStringToHeaders(wp.headersJson)
 
-            // Case 1: Next-up VOD episode without a cached direct URL yet -> auto-resolve from enabled add-ons
+            // Case 1: Next-up VOD episode without a cached direct/magnet URL yet -> auto-resolve from enabled add-ons
             if (wp.streamUrl.isBlank() && wp.imdbId.startsWith("tt")) {
                 emitToast("Abriendo ${wp.seriesName.ifBlank { wp.title }}...")
                 val card = VodCatalogCardItem(
@@ -1096,8 +1319,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val meta = repo.vodEngine.fetchDetailedMeta(card, settings.value.tmdbApiKey).getOrNull()
                 val addons = repo.dao.getEnabledVodAddons()
                 val streams = repo.vodEngine.fetchStreamsForTarget(addons, wp.mediaType, wp.streamKey)
-                val direct = streams.filter { !it.requiresExternalApp && it.directUrl.isNotBlank() }
-                val chosen = direct.firstOrNull { it.addonName == wp.addonName } ?: direct.firstOrNull()
+                val chosen = chooseBestPlayableStream(streams, wp.addonName)
 
                 if (chosen != null) {
                     val curEp = meta?.episodes?.firstOrNull {
@@ -1113,12 +1335,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         ?.takeIf { it.isNotBlank() }
                         ?: UserAgentPreset.DEFAULT.agentString
 
+                    val isTor = chosen.isTorrent
+                    val rawTor = chosen.externalOrMagnetUri.ifBlank { chosen.infoHash }
+                    val enrichedMagnet = if (isTor) {
+                        TorrentStreamEngine.buildEnrichedMagnetUri(rawTor, chosen.trackerSources, embedFileIdx = chosen.fileIdx)
+                    } else ""
+
+                    if (isTor) {
+                        repo.torrentEngine.startStream(
+                            magnetOrInfoHash = rawTor,
+                            extraTrackers = chosen.trackerSources,
+                            requestedFileIdx = chosen.fileIdx,
+                            maxPeers = settings.value.torrentMaxPeers
+                        )
+                    } else {
+                        repo.torrentEngine.stopStream(cleanFiles = true)
+                    }
+
                     _activePlayback.value = PlaybackRequest(
                         streamKey = wp.streamKey,
                         imdbId = wp.imdbId,
                         title = wp.title,
                         subtitle = wp.subtitle,
-                        streamUrl = chosen.directUrl,
+                        streamUrl = if (isTor) enrichedMagnet else chosen.directUrl,
+                        isTorrentStream = isTor,
+                        torrentMagnetOrHash = enrichedMagnet,
+                        torrentFileIdx = chosen.fileIdx,
+                        torrentTrackers = chosen.trackerSources,
                         logoUrl = wp.logoUrl,
                         backdropUrl = wp.backdropUrl,
                         mediaType = wp.mediaType,
@@ -1142,7 +1385,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
 
-            // Case 2: VOD Movie/Episode with saved direct URL -> restore headers, external subtitles & next episode
+            // Case 2: VOD Movie/Episode with saved direct URL or enriched Magnet -> restore headers, subtitles & next episode
             if (wp.imdbId.startsWith("tt") && wp.streamUrl.isNotBlank()) {
                 val addons = repo.dao.getEnabledVodAddons()
                 val extSubs = withTimeoutOrNull(3_500L) {
@@ -1176,12 +1419,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
+                val isMagnet = wp.streamUrl.startsWith("magnet:", ignoreCase = true)
+                val embeddedIdx = if (isMagnet) TorrentStreamEngine.extractEmbeddedFileIdx(wp.streamUrl) else null
+                if (isMagnet) {
+                    repo.torrentEngine.startStream(
+                        magnetOrInfoHash = wp.streamUrl,
+                        requestedFileIdx = embeddedIdx,
+                        maxPeers = settings.value.torrentMaxPeers
+                    )
+                } else {
+                    repo.torrentEngine.stopStream(cleanFiles = true)
+                }
+
                 _activePlayback.value = PlaybackRequest(
                     streamKey = wp.streamKey,
                     imdbId = wp.imdbId,
                     title = wp.title,
                     subtitle = wp.subtitle,
                     streamUrl = wp.streamUrl,
+                    isTorrentStream = isMagnet,
+                    torrentMagnetOrHash = if (isMagnet) wp.streamUrl else "",
+                    torrentFileIdx = embeddedIdx,
                     logoUrl = wp.logoUrl,
                     backdropUrl = wp.backdropUrl,
                     mediaType = wp.mediaType,
@@ -1200,6 +1458,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             // Case 3: M3U VOD Movie or Episode
+            repo.torrentEngine.stopStream(cleanFiles = true)
             val epQueue = if (wp.mediaType == MediaType.SERIES && wp.seriesName.isNotBlank()) {
                 runCatching { repo.observeEpisodesForSeries(wp.seriesName).first() }
                     .getOrDefault(emptyList())
@@ -1240,6 +1499,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun switchPlaybackRequest(nextReq: PlaybackRequest) {
+        if (!nextReq.isTorrentStream) {
+            viewModelScope.launch { repo.torrentEngine.stopStream(cleanFiles = true) }
+        }
         if (nextReq.mediaType == MediaType.LIVE) {
             viewModelScope.launch { repo.settingsRepo.recordLiveChannelVisit(nextReq.streamKey) }
         }
@@ -1264,6 +1526,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closePlayer() {
         _activePlayback.value = null
+        viewModelScope.launch {
+            repo.torrentEngine.stopStream(cleanFiles = true)
+            _torrentCacheBytes.value = repo.torrentEngine.getCurrentCacheBytes()
+        }
     }
 
     fun recordPlaybackProgress(
@@ -1275,6 +1541,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (req.mediaType == MediaType.LIVE) return
         val isDone = shouldMarkAsCompleted(positionMs, durationMs, completed)
         val headersJson = VodCatalogAddonEngine.headersToJsonString(req.extraHeaders)
+        val persistedUrl = if (req.isTorrentStream && req.torrentMagnetOrHash.isNotBlank()) {
+            req.torrentMagnetOrHash
+        } else {
+            req.streamUrl
+        }
 
         viewModelScope.launch {
             if (req.mediaType == MediaType.SERIES) {
@@ -1294,7 +1565,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     seasonNumber = req.seasonNumber,
                     episodeNumber = req.episodeNumber,
                     mediaType = req.mediaType,
-                    streamUrl = req.streamUrl,
+                    streamUrl = persistedUrl,
                     logoUrl = req.logoUrl,
                     backdropUrl = req.backdropUrl,
                     imdbId = req.imdbId,
@@ -1495,7 +1766,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- QR Magic Server (Phone -> TV: M3U, VOD Add-on & Wallpaper) ---
+    // --- QR Magic Server (Phone -> TV: M3U, VOD Add-on, Wallpaper & JSON Backup) ---
     fun startQrMagicServer() {
         if (qrServer == null) {
             qrServer = QrMagicServer(
@@ -1512,11 +1783,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 onAddVodAddonUrl = { manifestUrl ->
                     repo.installVodAddon(manifestUrl).map { addon ->
                         appendQrLog("Add-on VOD instalado: ${addon.name}")
-                        if (addon.supportsCatalog) {
-                            viewModelScope.launch {
-                                loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
-                                loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
-                            }
+                        viewModelScope.launch {
+                            loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
+                            loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
                         }
                         addon.name
                     }
@@ -1528,6 +1797,29 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         repo.settingsRepo.setCustomWallpaper(cached.sharpPath, cached.blurredPath, cached.timestamp)
                         appendQrLog("¡Nuevo fondo personalizado aplicado!")
                         cached.sharpPath
+                    }
+                },
+                onExportBackupJson = {
+                    runCatching {
+                        val json = repo.backupManager.exportBackupJson()
+                        appendQrLog("Respaldo .json descargado en tu celular")
+                        json
+                    }
+                },
+                onImportBackupJson = { rawJson ->
+                    repo.backupManager.importBackupJson(rawJson).map { addedIds ->
+                        viewModelScope.launch {
+                            for (id in addedIds) {
+                                repo.dao.getSourceById(id)?.let { src ->
+                                    runCatching { repo.syncSource(src) }
+                                }
+                            }
+                            repo.vodEngine.clearCatalogCache()
+                            loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
+                            loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
+                        }
+                        appendQrLog("¡Configuración restaurada desde respaldo .json!")
+                        "Configuración restaurada"
                     }
                 }
             )
@@ -1551,7 +1843,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         emitToast(msg)
     }
 
-    // --- Settings, Device Mode, Solo Cine, Buffer, Subtitle Style, Wallpaper, Backup ---
+    // --- Settings, Device Mode, Solo Cine, Buffer, Torrent, Voice Boost, Wallpaper, Backup ---
     fun selectDeviceUiMode(mode: DeviceUiMode, showToastFeedback: Boolean = false) {
         viewModelScope.launch {
             repo.settingsRepo.setDeviceUiMode(mode)
@@ -1578,6 +1870,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setTorrentMaxPeers(maxPeers: Int) {
+        viewModelScope.launch {
+            repo.settingsRepo.setTorrentMaxPeers(maxPeers)
+            emitToast("Límite P2P: $maxPeers conexiones")
+        }
+    }
+
+    fun refreshTorrentCacheSize() {
+        viewModelScope.launch {
+            _torrentCacheBytes.value = repo.torrentEngine.getCurrentCacheBytes()
+        }
+    }
+
+    fun clearTorrentCacheNow() {
+        viewModelScope.launch {
+            val freed = repo.torrentEngine.clearCacheNow()
+            _torrentCacheBytes.value = 0L
+            val mb = freed / (1024.0 * 1024.0)
+            emitToast(String.format(Locale.US, "Caché de torrents limpiada (%.1f MB liberados)", mb))
+        }
+    }
+
+    fun setVoiceBoostEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.settingsRepo.setVoiceBoostEnabled(enabled)
+        }
+    }
+
     fun updateSubtitleStyle(
         size: SubtitleSizeOption? = null,
         color: SubtitleColorOption? = null,
@@ -1600,31 +1920,119 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch { repo.settingsRepo.setBackgroundBlur(value) }
     }
 
+    fun setRandomWallpaperEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.settingsRepo.setRandomWallpaperEnabled(enabled)
+            if (enabled) {
+                startupRandomRotated = true
+                rotateRandomWallpaperInternal(showToast = false)
+                emitToast("Fondo aleatorio activado")
+            } else {
+                emitToast("Fondo aleatorio desactivado (imagen fija)")
+            }
+        }
+    }
+
+    fun setRandomWallpaperInterval(interval: RandomWallpaperInterval) {
+        viewModelScope.launch {
+            repo.settingsRepo.setRandomWallpaperInterval(interval)
+            emitToast("Rotación de fondo: ${interval.label}")
+        }
+    }
+
+    fun rotateRandomWallpaperNow() {
+        viewModelScope.launch {
+            rotateRandomWallpaperInternal(showToast = true)
+        }
+    }
+
+    private suspend fun rotateRandomWallpaperInternal(showToast: Boolean) {
+        val cur = runCatching { repo.settingsRepo.settingsFlow.first() }.getOrDefault(settings.value)
+        val hasCustomFile = cur.customWallpaperPath.isNotBlank() && File(cur.customWallpaperPath).exists()
+
+        // Build candidate keys: "BUNDLED:<NAME>" for all 30 native wallpapers + optional "CUSTOM"
+        val allCandidates = buildList {
+            BundledWallpaper.entries.forEach { add("BUNDLED:${it.name}") }
+            if (hasCustomFile) add("CUSTOM")
+        }
+        val activeKey = when (cur.presetWallpaper) {
+            PresetWallpaper.BUNDLED_IMAGE -> "BUNDLED:${cur.bundledWallpaper.name}"
+            PresetWallpaper.CUSTOM_IMAGE -> "CUSTOM"
+            else -> ""
+        }
+        val filtered = allCandidates.filter { it != activeKey }.ifEmpty { allCandidates }
+        val picked = filtered.random()
+
+        if (picked == "CUSTOM") {
+            repo.settingsRepo.setPresetWallpaper(PresetWallpaper.CUSTOM_IMAGE, keepRandomMode = true)
+            if (showToast) emitToast("Fondo aleatorio: Imagen personalizada")
+        } else {
+            val bwName = picked.removePrefix("BUNDLED:")
+            val bw = BundledWallpaper.entries.firstOrNull { it.name == bwName } ?: BundledWallpaper.WALLPAPER_01
+            val blurPath = WallpaperCacheManager.prepareBundledBlur(
+                context = getApplication(),
+                resId = bw.resId,
+                keyName = bw.name
+            ).orEmpty()
+            repo.settingsRepo.setBundledWallpaper(bw, blurPath, keepRandomMode = true)
+            if (showToast) emitToast("Fondo aleatorio: ${bw.label}")
+        }
+    }
+
+    fun setDynamicAccentEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.settingsRepo.setDynamicAccentEnabled(enabled)
+            emitToast(
+                if (enabled) "Color ambiental Liquid Glass activado"
+                else "Color ambiental desactivado (Cian clásico)"
+            )
+        }
+    }
+
     fun selectPresetWallpaper(preset: PresetWallpaper) {
-        viewModelScope.launch { repo.settingsRepo.setPresetWallpaper(preset) }
+        viewModelScope.launch {
+            val wasRandom = settings.value.randomWallpaperEnabled
+            repo.settingsRepo.setPresetWallpaper(preset, keepRandomMode = false)
+            if (wasRandom) {
+                emitToast("Fondo aleatorio desactivado — fondo fijado")
+            }
+        }
     }
 
     fun selectBundledWallpaper(wallpaper: BundledWallpaper) {
         viewModelScope.launch {
-            repo.settingsRepo.setBundledWallpaper(wallpaper)
+            val wasRandom = settings.value.randomWallpaperEnabled
+            repo.settingsRepo.setBundledWallpaper(wallpaper, keepRandomMode = false)
             val blurPath = WallpaperCacheManager.prepareBundledBlur(
                 context = getApplication(),
                 resId = wallpaper.resId,
                 keyName = wallpaper.name
             ).orEmpty()
             if (blurPath.isNotBlank()) {
-                repo.settingsRepo.setBundledWallpaper(wallpaper, blurPath)
+                repo.settingsRepo.setBundledWallpaper(wallpaper, blurPath, keepRandomMode = false)
             }
-            emitToast("${wallpaper.label} aplicado")
+            emitToast(
+                if (wasRandom) "Fondo aleatorio desactivado — ${wallpaper.label} fijado"
+                else "${wallpaper.label} aplicado"
+            )
         }
     }
 
     fun importWallpaperFromGallery(uri: Uri) {
         viewModelScope.launch {
+            val wasRandom = settings.value.randomWallpaperEnabled
             val cached = WallpaperCacheManager.importFromUri(getApplication(), uri)
             if (cached != null) {
-                repo.settingsRepo.setCustomWallpaper(cached.sharpPath, cached.blurredPath, cached.timestamp)
-                emitToast("Fondo personalizado aplicado al instante")
+                repo.settingsRepo.setCustomWallpaper(
+                    rawPath = cached.sharpPath,
+                    blurredPath = cached.blurredPath,
+                    timestamp = cached.timestamp,
+                    keepRandomMode = false
+                )
+                emitToast(
+                    if (wasRandom) "Fondo aleatorio desactivado — imagen personalizada fijada"
+                    else "Fondo personalizado aplicado al instante"
+                )
             } else {
                 emitToast("No se pudo procesar la imagen seleccionada")
             }
@@ -1692,6 +2100,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         runCatching { repo.syncSource(src) }
                     }
                 }
+                repo.vodEngine.clearCatalogCache()
+                loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
+                loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
             }
                 .onSuccess { emitToast("¡Copia de seguridad restaurada correctamente!") }
                 .onFailure { e -> emitToast("Error importando respaldo: ${e.message}") }
@@ -1699,14 +2110,178 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- Groq AI Actions ---
-    fun openWhatToWatchDialog(initialMood: String = "Sorpréndeme con lo mejor de mi catálogo") {
+    // --- Smart "¿Qué veo hoy?" Roulette + Optional Groq AI Actions ---
+    fun openWhatToWatchDialog(initialMood: String = "Sorpréndeme hoy") {
         _showAiDialog.value = true
-        requestAiRecommendations(initialMood)
+        spinRouletteInternal(_rouletteFilter.value)
+        if (settings.value.groqApiKey.isNotBlank() && _aiRecommendations.value.isEmpty()) {
+            requestAiRecommendations(initialMood)
+        }
     }
 
     fun closeWhatToWatchDialog() {
         _showAiDialog.value = false
+    }
+
+    fun selectRouletteFilter(mode: RouletteFilterMode) {
+        _rouletteFilter.value = mode
+        spinRouletteInternal(mode)
+    }
+
+    fun spinRouletteAgain() {
+        spinRouletteInternal(_rouletteFilter.value)
+    }
+
+    private fun parseNumericRating(raw: String): Double {
+        return raw.trim().replace(',', '.').toDoubleOrNull() ?: 0.0
+    }
+
+    private fun spinRouletteInternal(mode: RouletteFilterMode) {
+        val candidates = LinkedHashMap<String, RoulettePick>()
+
+        fun addVodCardCandidate(card: VodCatalogCardItem, sourceLabel: String, requireHighRating: Boolean) {
+            val numeric = parseNumericRating(card.rating)
+            if (requireHighRating && numeric > 0.0 && numeric < 7.0) return
+            if (requireHighRating && card.rating.isBlank()) return
+            val dedupKey = card.imdbId.takeIf { it.startsWith("tt") } ?: "vod_${card.effectiveId}"
+            if (!candidates.containsKey(dedupKey)) {
+                candidates[dedupKey] = RoulettePick(
+                    key = dedupKey,
+                    title = card.title,
+                    mediaType = card.mediaType,
+                    posterUrl = card.posterUrl,
+                    backdropUrl = card.backdropUrl,
+                    year = card.year,
+                    rating = card.rating,
+                    genre = card.genre,
+                    synopsis = card.synopsis,
+                    sourceLabel = sourceLabel,
+                    vodCard = card
+                )
+            }
+        }
+
+        // 1. Watchlist ("Mi Lista")
+        if (mode == RouletteFilterMode.MY_LIST || mode == RouletteFilterMode.ALL) {
+            vodWatchlist.value.forEach { wl ->
+                val card = VodCatalogCardItem(
+                    id = wl.imdbId,
+                    imdbId = wl.imdbId,
+                    mediaType = wl.mediaType,
+                    title = wl.title,
+                    posterUrl = wl.posterUrl,
+                    backdropUrl = wl.backdropUrl,
+                    year = wl.year,
+                    rating = wl.rating,
+                    genre = wl.genre,
+                    synopsis = wl.synopsis
+                )
+                addVodCardCandidate(card, "Mi Lista", requireHighRating = false)
+            }
+            favorites.value.filter { it.mediaType != MediaType.LIVE }.forEach { fav ->
+                val key = "m3u_${fav.streamKey}"
+                candidates.putIfAbsent(
+                    key,
+                    RoulettePick(
+                        key = key,
+                        title = fav.cleanTitle.ifBlank { fav.title },
+                        mediaType = fav.mediaType,
+                        posterUrl = fav.logoUrl,
+                        backdropUrl = fav.backdropUrl,
+                        year = fav.year,
+                        rating = fav.rating,
+                        genre = fav.genre.ifBlank { fav.category },
+                        synopsis = fav.synopsis,
+                        sourceLabel = "Mi Lista M3U",
+                        m3uStreamKey = fav.streamKey
+                    )
+                )
+            }
+        }
+
+        // 2. Active Catalog Rows (7.0+ rated gems first)
+        if (mode != RouletteFilterMode.MY_LIST) {
+            if (mode == RouletteFilterMode.ALL || mode == RouletteFilterMode.MOVIES) {
+                movieCatalogRows.value.forEach { row ->
+                    row.items.forEach { card ->
+                        addVodCardCandidate(card, row.title, requireHighRating = true)
+                    }
+                }
+                movies.value.filter { parseNumericRating(it.rating) >= 7.0 }.take(40).forEach { m ->
+                    val key = "m3u_${m.streamKey}"
+                    candidates.putIfAbsent(
+                        key,
+                        RoulettePick(
+                            key = key,
+                            title = m.cleanTitle.ifBlank { m.title },
+                            mediaType = MediaType.MOVIE,
+                            posterUrl = m.logoUrl,
+                            backdropUrl = m.backdropUrl,
+                            year = m.year,
+                            rating = m.rating,
+                            genre = m.genre.ifBlank { m.category },
+                            synopsis = m.synopsis,
+                            sourceLabel = "Mis M3U",
+                            m3uStreamKey = m.streamKey
+                        )
+                    )
+                }
+            }
+            if (mode == RouletteFilterMode.ALL || mode == RouletteFilterMode.SERIES) {
+                seriesCatalogRows.value.forEach { row ->
+                    row.items.forEach { card ->
+                        addVodCardCandidate(card, row.title, requireHighRating = true)
+                    }
+                }
+            }
+
+            // Fallback if add-on rows omit rating strings so roulette is never empty when catalog has items
+            if (candidates.isEmpty()) {
+                if (mode == RouletteFilterMode.ALL || mode == RouletteFilterMode.MOVIES) {
+                    movieCatalogRows.value.forEach { row ->
+                        row.items.take(25).forEach { card ->
+                            addVodCardCandidate(card, row.title, requireHighRating = false)
+                        }
+                    }
+                }
+                if (mode == RouletteFilterMode.ALL || mode == RouletteFilterMode.SERIES) {
+                    seriesCatalogRows.value.forEach { row ->
+                        row.items.take(25).forEach { card ->
+                            addVodCardCandidate(card, row.title, requireHighRating = false)
+                        }
+                    }
+                }
+            }
+        }
+
+        val pool = candidates.values.toList()
+        if (pool.isEmpty()) {
+            _currentRoulettePick.value = null
+            return
+        }
+        val prevKey = _currentRoulettePick.value?.key
+        val nonRepeating = if (pool.size > 1 && prevKey != null) {
+            pool.filter { it.key != prevKey }
+        } else {
+            pool
+        }
+        _currentRoulettePick.value = nonRepeating.random()
+    }
+
+    fun watchRoulettePick(pick: RoulettePick) {
+        _showAiDialog.value = false
+        if (pick.vodCard != null) {
+            openVodCatalogItem(pick.vodCard)
+            return
+        }
+        if (pick.m3uStreamKey.isNotBlank()) {
+            viewModelScope.launch {
+                val item = repo.dao.getItemByKey(pick.m3uStreamKey)
+                if (item != null) {
+                    openItemDetail(item)
+                }
+            }
+        }
     }
 
     fun requestAiRecommendations(mood: String) {
@@ -1809,6 +2384,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         super.onCleared()
         qrServer?.stop()
+        repo.torrentEngine.stopStream(cleanFiles = true)
     }
 
     companion object {

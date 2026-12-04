@@ -20,7 +20,9 @@ class QrMagicServer(
     private val onAddM3uUrl: suspend (name: String, url: String, epgUrl: String, ua: UserAgentPreset) -> Result<Int>,
     private val onAddM3uContent: suspend (name: String, content: String, ua: UserAgentPreset) -> Result<Int>,
     private val onAddVodAddonUrl: suspend (manifestUrl: String) -> Result<String>,
-    private val onUploadWallpaperBytes: suspend (bytes: ByteArray) -> Result<String>
+    private val onUploadWallpaperBytes: suspend (bytes: ByteArray) -> Result<String>,
+    private val onExportBackupJson: suspend () -> Result<String>,
+    private val onImportBackupJson: suspend (rawJson: String) -> Result<String>
 ) {
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
@@ -120,6 +122,38 @@ class QrMagicServer(
                     writeResponse(output, 200, "text/html; charset=utf-8", PORTAL_HTML)
                 }
 
+                method == "GET" && path == "/api/backup/export" -> {
+                    val res = onExportBackupJson()
+                    res.fold(
+                        onSuccess = { jsonText ->
+                            writeResponse(
+                                output = output,
+                                status = 200,
+                                contentType = "application/json; charset=utf-8",
+                                body = jsonText,
+                                extraHeader = "Content-Disposition: attachment; filename=\"zueko-tv-config.json\"\r\n"
+                            )
+                        },
+                        onFailure = { err ->
+                            writeJson(output, 500, false, err.message ?: "Error exportando respaldo")
+                        }
+                    )
+                }
+
+                method == "POST" && path == "/api/backup/import" -> {
+                    val json = runCatching { JSONObject(bodyString) }.getOrDefault(JSONObject())
+                    val rawBackup = json.optString("backupJson").trim()
+                    if (rawBackup.isBlank()) {
+                        writeJson(output, 400, false, "Selecciona un archivo .json de configuración válido")
+                        return
+                    }
+                    val res = onImportBackupJson(rawBackup)
+                    res.fold(
+                        onSuccess = { msg -> writeJson(output, 200, true, msg) },
+                        onFailure = { err -> writeJson(output, 500, false, err.message ?: "Archivo .json inválido") }
+                    )
+                }
+
                 method == "POST" && path == "/api/m3u" -> {
                     val json = runCatching { JSONObject(bodyString) }.getOrDefault(JSONObject())
                     val name = json.optString("name", "Lista desde Celular").ifBlank { "Lista desde Celular" }
@@ -209,13 +243,20 @@ class QrMagicServer(
         writeResponse(output, status, "application/json; charset=utf-8", payload)
     }
 
-    private fun writeResponse(output: OutputStream, status: Int, contentType: String, body: String) {
+    private fun writeResponse(
+        output: OutputStream,
+        status: Int,
+        contentType: String,
+        body: String,
+        extraHeader: String = ""
+    ) {
         val bytes = body.toByteArray(Charsets.UTF_8)
         val statusText = if (status == 200) "OK" else "ERR"
         val headers = buildString {
             append("HTTP/1.1 $status $statusText\r\n")
             append("Content-Type: $contentType\r\n")
             append("Content-Length: ${bytes.size}\r\n")
+            if (extraHeader.isNotBlank()) append(extraHeader)
             append("Connection: close\r\n")
             append("Access-Control-Allow-Origin: *\r\n\r\n")
         }
@@ -257,10 +298,15 @@ class QrMagicServer(
     border: 1px solid rgba(255,255,255,0.18);
     background: rgba(15,23,42,0.75); color: #fff; font-size: 14px;
   }
-  button {
+  button, .btn-link {
+    display: block; text-align: center; text-decoration: none;
     margin-top: 12px; width: 100%; padding: 12px; border: 0; border-radius: 12px;
     background: linear-gradient(90deg, #0284c7, #7c3aed);
     color: #fff; font-weight: 700; font-size: 14px; cursor: pointer;
+  }
+  .btn-secondary {
+    background: rgba(15, 23, 42, 0.85);
+    border: 1px solid rgba(56, 189, 248, 0.5);
   }
   button:disabled { opacity: 0.5; }
   #toast {
@@ -274,7 +320,7 @@ class QrMagicServer(
 <div class="wrap">
   <div class="brand">
     <h1>ZUEKO TV</h1>
-    <p>Enviar M3U, Extensión VOD o Fondo desde Celular &rarr; TV</p>
+    <p>Enviar M3U, Add-on VOD, Fondo o Respaldo .json &rarr; TV</p>
   </div>
 
   <div class="card">
@@ -309,6 +355,14 @@ class QrMagicServer(
     <label>Elige cualquier imagen de tu galería</label>
     <input type="file" id="bgFile" accept="image/*" />
     <button onclick="sendWallpaper(this)">Aplicar Fondo en el TV</button>
+  </div>
+
+  <div class="card">
+    <h2>4. Respaldo / Restauración de Configuración (.json)</h2>
+    <a class="btn-link btn-secondary" href="/api/backup/export" download="zueko-tv-config.json">Descargar configuración del TV (.json)</a>
+    <label style="margin-top:14px">Restaurar archivo .json en el TV:</label>
+    <input type="file" id="backupFile" accept=".json,application/json" />
+    <button onclick="sendBackupJson(this)">Restaurar Configuración en el TV</button>
   </div>
 </div>
 <div id="toast"></div>
@@ -377,6 +431,15 @@ function sendWallpaper(btn) {
     postJson('/api/wallpaper', { imageBase64: b64 }, btn);
   };
   img.src = url;
+}
+function sendBackupJson(btn) {
+  const f = document.getElementById('backupFile').files[0];
+  if (!f) return showToast('Selecciona un archivo .json', false);
+  const reader = new FileReader();
+  reader.onload = () => postJson('/api/backup/import', {
+    backupJson: reader.result
+  }, btn);
+  reader.readAsText(f);
 }
 </script>
 </body>

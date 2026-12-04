@@ -37,10 +37,14 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.Text
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.tween
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -66,6 +70,7 @@ import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.VodAddonStream
 import com.zuekotv.app.data.model.VodDetailedMeta
 import com.zuekotv.app.data.model.VodEpisodeInfo
+import com.zuekotv.app.data.model.VodStreamFilterChip
 import com.zuekotv.app.ui.components.GlassButton
 import com.zuekotv.app.ui.components.GlassFilterChip
 import com.zuekotv.app.ui.components.GlassFocusableCard
@@ -74,6 +79,7 @@ import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.MediaArtwork
 import com.zuekotv.app.ui.components.ZuekoIcons
 import com.zuekotv.app.ui.player.formatDurationMs
+import com.zuekotv.app.ui.theme.LocalDynamicAccentColor
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoAmber
 import com.zuekotv.app.ui.theme.ZuekoCyan
@@ -83,6 +89,7 @@ import com.zuekotv.app.ui.theme.ZuekoSpaceDark
 import com.zuekotv.app.ui.theme.ZuekoTextMuted
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoViolet
+import com.zuekotv.app.util.DynamicAccentExtractor
 import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -95,6 +102,7 @@ fun VodDetailScreenModal(
     isLoadingStreams: Boolean,
     installedAddonCount: Int,
     isInWatchlist: Boolean,
+    dynamicAccentEnabled: Boolean = true,
     watchProgressMap: Map<String, WatchProgressEntity>,
     onSelectEpisode: (VodEpisodeInfo) -> Unit,
     onPlayStream: (VodAddonStream, forceFromStart: Boolean) -> Unit,
@@ -112,6 +120,26 @@ fun VodDetailScreenModal(
     val isTv = LocalIsTvDevice.current
     val config = LocalConfiguration.current
     val isWide = isTv || config.screenWidthDp >= 680
+    val baseThemeAccent = LocalDynamicAccentColor.current
+
+    var posterExtractedAccent by remember(meta?.imdbId) { mutableStateOf<Color?>(null) }
+    var selectedStreamFilter by remember(meta?.imdbId, selectedEpisode?.episodeId) {
+        mutableStateOf(VodStreamFilterChip.ALL)
+    }
+
+    LaunchedEffect(meta?.posterUrl, dynamicAccentEnabled) {
+        if (dynamicAccentEnabled && !meta?.posterUrl.isNullOrBlank()) {
+            posterExtractedAccent = DynamicAccentExtractor.extractForPosterUrl(context, meta!!.posterUrl)
+        } else {
+            posterExtractedAccent = null
+        }
+    }
+
+    val animatedModalAccent by animateColorAsState(
+        targetValue = if (dynamicAccentEnabled) (posterExtractedAccent ?: baseThemeAccent) else ZuekoCyan,
+        animationSpec = tween(550),
+        label = "poster_accent_anim"
+    )
 
     val primaryFocusRequester = remember { FocusRequester() }
 
@@ -122,6 +150,7 @@ fun VodDetailScreenModal(
         }
     }
 
+    CompositionLocalProvider(LocalDynamicAccentColor provides animatedModalAccent) {
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -547,25 +576,73 @@ fun VodDetailScreenModal(
                 }
 
                 else -> {
-                    items(
-                        items = streams,
-                        key = { "${it.addonName}_${it.directUrl}_${it.externalOrMagnetUri}_${it.title.hashCode()}" }
-                    ) { stream ->
-                        VodStreamSourceCard(
-                            stream = stream,
-                            hasResumablePos = hasResumablePos,
-                            onPlay = {
-                                if (stream.requiresExternalApp) {
-                                    openExternalStreamUri(context, stream.externalOrMagnetUri, onShowToast)
-                                } else {
-                                    onPlayStream(stream, false)
-                                }
+                    item {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            VodStreamFilterChip.entries.forEach { chip ->
+                                GlassFilterChip(
+                                    label = chip.label,
+                                    selected = selectedStreamFilter == chip,
+                                    onClick = { selectedStreamFilter = chip }
+                                )
                             }
-                        )
+                        }
+                    }
+
+                    val filteredStreams = streams.filter { s ->
+                        when (selectedStreamFilter) {
+                            VodStreamFilterChip.ALL -> true
+                            VodStreamFilterChip.LATIN_ESP -> {
+                                s.languageBadge == "Latino" ||
+                                    s.languageBadge == "Español" ||
+                                    s.languageBadge == "Castellano" ||
+                                    s.languageBadge == "Dual / Multi"
+                            }
+                            VodStreamFilterChip.Q_1080P -> s.qualityBadge == "1080p"
+                            VodStreamFilterChip.Q_4K -> s.qualityBadge == "4K"
+                            VodStreamFilterChip.DIRECT -> !s.isTorrent && !s.requiresExternalApp
+                        }
+                    }
+
+                    if (filteredStreams.isEmpty()) {
+                        item {
+                            GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                                Text(
+                                    text = "Ninguna fuente coincide con el filtro '${selectedStreamFilter.label}'. Elige 'Todos' para ver las ${streams.size} fuentes.",
+                                    color = ZuekoTextSecondary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(18.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        items(
+                            items = filteredStreams,
+                            key = { "${it.addonName}_${it.directUrl}_${it.externalOrMagnetUri}_${it.fileIdx}_${it.title.hashCode()}" }
+                        ) { stream ->
+                            val extUri = stream.externalOrMagnetUri.ifBlank { stream.directUrl }
+                            VodStreamSourceCard(
+                                stream = stream,
+                                hasResumablePos = hasResumablePos,
+                                onPlay = {
+                                    if (stream.requiresExternalApp) {
+                                        openExternalStreamUri(context, extUri, onShowToast)
+                                    } else {
+                                        onPlayStream(stream, false)
+                                    }
+                                },
+                                onOpenExternalApp = if (extUri.isNotBlank()) {
+                                    { openExternalStreamUri(context, extUri, onShowToast) }
+                                } else null
+                            )
+                        }
                     }
                 }
             }
         }
+    }
     }
 }
 
@@ -585,6 +662,7 @@ private fun VodHeroInfoColumn(
     onOpenTrailer: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val dynAccent = LocalDynamicAccentColor.current
     Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (showTitleAndMeta) {
             Text(
@@ -601,7 +679,7 @@ private fun VodHeroInfoColumn(
                     detail.rating.takeIf { it.isNotBlank() }?.let { "★ $it" },
                     detail.genres.takeIf { it.isNotBlank() }
                 ).joinToString(" • "),
-                color = ZuekoCyan,
+                color = dynAccent,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold
             )
@@ -637,7 +715,7 @@ private fun VodHeroInfoColumn(
                 )
                 LinearProgressIndicator(
                     progress = { frac },
-                    color = ZuekoCyan,
+                    color = dynAccent,
                     trackColor = Color.White.copy(alpha = 0.18f),
                     modifier = Modifier
                         .fillMaxWidth(0.65f)
@@ -684,62 +762,101 @@ private fun VodHeroInfoColumn(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun VodStreamSourceCard(
     stream: VodAddonStream,
     hasResumablePos: Boolean,
-    onPlay: () -> Unit
+    onPlay: () -> Unit,
+    onOpenExternalApp: (() -> Unit)? = null
 ) {
-    GlassFocusableCard(
-        onClick = onPlay,
-        focusScale = 1.015f,
-        shape = RoundedCornerShape(14.dp),
-        modifier = Modifier.fillMaxWidth()
-    ) { isFocused ->
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 13.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    BadgePill(text = stream.addonName, bg = ZuekoViolet.copy(alpha = 0.28f), fg = Color.White)
-                    BadgePill(
-                        text = stream.qualityBadge,
-                        bg = if (stream.qualityBadge == "4K") ZuekoAmber.copy(alpha = 0.26f) else ZuekoCyan.copy(alpha = 0.24f),
-                        fg = if (stream.qualityBadge == "4K") ZuekoAmber else ZuekoCyan
-                    )
-                    BadgePill(text = stream.languageBadge, bg = ZuekoSky.copy(alpha = 0.22f), fg = ZuekoSky)
-                    if (stream.requiresExternalApp) {
+    val dynAccent = LocalDynamicAccentColor.current
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        GlassFocusableCard(
+            onClick = onPlay,
+            focusScale = 1.015f,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.weight(1f)
+        ) { isFocused ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (stream.isRecommendedForTv) {
+                            BadgePill(
+                                text = "★ Recomendado TV",
+                                bg = ZuekoEmerald.copy(alpha = 0.28f),
+                                fg = ZuekoEmerald
+                            )
+                        }
+                        BadgePill(text = stream.addonName, bg = ZuekoViolet.copy(alpha = 0.28f), fg = Color.White)
                         BadgePill(
-                            text = "Requiere app externa",
-                            bg = ZuekoAmber.copy(alpha = 0.26f),
-                            fg = ZuekoAmber
+                            text = if (stream.isTorrent) "Torrent P2P" else if (stream.requiresExternalApp) "Web Externa" else "Directo",
+                            bg = if (stream.isTorrent) Color(0xFF0EA5E9).copy(alpha = 0.24f) else ZuekoEmerald.copy(alpha = 0.20f),
+                            fg = if (stream.isTorrent) ZuekoSky else ZuekoEmerald
                         )
+                        BadgePill(
+                            text = stream.qualityBadge,
+                            bg = if (stream.qualityBadge == "4K") ZuekoAmber.copy(alpha = 0.26f) else dynAccent.copy(alpha = 0.22f),
+                            fg = if (stream.qualityBadge == "4K") ZuekoAmber else dynAccent
+                        )
+                        BadgePill(text = stream.languageBadge, bg = ZuekoSky.copy(alpha = 0.20f), fg = ZuekoSky)
+                        if (stream.sizeLabel.isNotBlank()) {
+                            BadgePill(
+                                text = stream.sizeLabel,
+                                bg = Color.White.copy(alpha = 0.12f),
+                                fg = Color.White
+                            )
+                        }
+                        if (stream.seeders != null) {
+                            BadgePill(
+                                text = "👤 ${stream.seeders}",
+                                bg = if (stream.seeders >= 10) ZuekoEmerald.copy(alpha = 0.22f) else ZuekoAmber.copy(alpha = 0.22f),
+                                fg = if (stream.seeders >= 10) ZuekoEmerald else ZuekoAmber
+                            )
+                        }
                     }
+                    Text(
+                        text = stream.title,
+                        color = if (isFocused) Color.White else ZuekoTextSecondary,
+                        fontSize = 13.sp,
+                        fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
-                Text(
-                    text = stream.title,
-                    color = if (isFocused) Color.White else ZuekoTextSecondary,
-                    fontSize = 13.sp,
-                    fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+
+                Spacer(Modifier.width(10.dp))
+
+                Icon(
+                    imageVector = if (stream.requiresExternalApp) ZuekoIcons.ExternalPlayer else Icons.Default.PlayArrow,
+                    contentDescription = null,
+                    tint = if (stream.requiresExternalApp) ZuekoAmber else if (hasResumablePos) ZuekoEmerald else dynAccent,
+                    modifier = Modifier.size(24.dp)
                 )
             }
+        }
 
-            Spacer(Modifier.width(12.dp))
-
-            Icon(
-                imageVector = if (stream.requiresExternalApp) ZuekoIcons.ExternalPlayer else Icons.Default.PlayArrow,
-                contentDescription = null,
-                tint = if (stream.requiresExternalApp) ZuekoAmber else if (hasResumablePos) ZuekoEmerald else ZuekoCyan,
-                modifier = Modifier.size(24.dp)
+        if (onOpenExternalApp != null && !stream.requiresExternalApp) {
+            GlassIconButton(
+                icon = ZuekoIcons.ExternalPlayer,
+                contentDescription = "App externa",
+                tint = ZuekoTextSecondary,
+                buttonSize = 40.dp,
+                iconSize = 18.dp,
+                onClick = onOpenExternalApp
             )
         }
     }
@@ -779,10 +896,21 @@ private fun openYoutubeTrailer(context: android.content.Context, ytId: String, o
 
 private fun openExternalStreamUri(context: android.content.Context, uriStr: String, onToast: (String) -> Unit) {
     if (uriStr.isBlank()) return
-    val intent = Intent(Intent.ACTION_VIEW, Uri.parse(uriStr)).apply {
+    val intent = Intent(Intent.ACTION_VIEW).apply {
+        if (uriStr.startsWith("magnet:", ignoreCase = true)) {
+            data = Uri.parse(uriStr)
+        } else {
+            setDataAndType(Uri.parse(uriStr), "video/*")
+        }
         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     }
     runCatching { context.startActivity(intent) }
+        .recoverCatching {
+            val fallback = Intent(Intent.ACTION_VIEW, Uri.parse(uriStr)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(fallback)
+        }
         .onFailure {
             onToast("No hay una app externa compatible instalada para abrir este enlace")
         }

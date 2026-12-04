@@ -15,9 +15,25 @@ enum class MediaType(val label: String) {
 }
 
 enum class VodSectionFilter(val label: String) {
-    CATALOG("Catálogo"),
+    ALL("Todos"),
+    BY_ADDON("Por Add-on"),
     MY_M3U("Mis M3U"),
     MY_LIST("Mi Lista")
+}
+
+enum class VodStreamFilterChip(val label: String) {
+    ALL("Todos"),
+    LATIN_ESP("Latino/Esp"),
+    Q_1080P("1080p"),
+    Q_4K("4K"),
+    DIRECT("Directo")
+}
+
+enum class RandomWallpaperInterval(val label: String, val minutes: Int) {
+    ON_APP_OPEN("Al abrir la app", 0),
+    EVERY_5_MIN("Cada 5 min", 5),
+    EVERY_15_MIN("Cada 15 min", 15),
+    EVERY_30_MIN("Cada 30 min", 30)
 }
 
 enum class BufferProfile(
@@ -88,10 +104,9 @@ enum class UserAgentPreset(val label: String, val agentString: String) {
 }
 
 enum class AspectRatioMode(val label: String) {
-    FIT("Ajustar"),
-    FILL("Llenar"),
-    RATIO_16_9("16:9"),
-    RATIO_4_3("4:3");
+    FIT("Original"),
+    ZOOM("Llenar sin barras"),
+    FILL("Estirar");
 
     fun next(): AspectRatioMode {
         val all = entries
@@ -147,13 +162,28 @@ enum class BundledWallpaper(
     WALLPAPER_12("Fondo 12", R.drawable.bg_gallery_12),
     WALLPAPER_13("Fondo 13", R.drawable.bg_gallery_13),
     WALLPAPER_14("Fondo 14", R.drawable.bg_gallery_14),
-    WALLPAPER_15("Fondo 15", R.drawable.bg_gallery_15)
+    WALLPAPER_15("Fondo 15", R.drawable.bg_gallery_15),
+    WALLPAPER_16("Fondo 16", R.drawable.bg_gallery_16),
+    WALLPAPER_17("Fondo 17", R.drawable.bg_gallery_17),
+    WALLPAPER_18("Fondo 18", R.drawable.bg_gallery_18),
+    WALLPAPER_19("Fondo 19", R.drawable.bg_gallery_19),
+    WALLPAPER_20("Fondo 20", R.drawable.bg_gallery_20),
+    WALLPAPER_21("Fondo 21", R.drawable.bg_gallery_21),
+    WALLPAPER_22("Fondo 22", R.drawable.bg_gallery_22),
+    WALLPAPER_23("Fondo 23", R.drawable.bg_gallery_23),
+    WALLPAPER_24("Fondo 24", R.drawable.bg_gallery_24),
+    WALLPAPER_25("Fondo 25", R.drawable.bg_gallery_25),
+    WALLPAPER_26("Fondo 26", R.drawable.bg_gallery_26),
+    WALLPAPER_27("Fondo 27", R.drawable.bg_gallery_27),
+    WALLPAPER_28("Fondo 28", R.drawable.bg_gallery_28),
+    WALLPAPER_29("Fondo 29", R.drawable.bg_gallery_29),
+    WALLPAPER_30("Fondo 30", R.drawable.bg_gallery_30)
 }
 
 // --- VOD Catalog & Open Add-on Models ---
 
 data class VodCatalogCardItem(
-    val id: String, // imdbId ("tt...") or "tmdb:movie:123" resolved to imdbId on detail open
+    val id: String,
     val imdbId: String = "",
     val mediaType: MediaType,
     val title: String,
@@ -162,7 +192,8 @@ data class VodCatalogCardItem(
     val year: String = "",
     val rating: String = "",
     val genre: String = "",
-    val synopsis: String = ""
+    val synopsis: String = "",
+    val sourceAddonName: String = ""
 ) {
     val effectiveId: String get() = imdbId.ifBlank { id }
 }
@@ -170,7 +201,10 @@ data class VodCatalogCardItem(
 data class VodCatalogRow(
     val rowId: String,
     val title: String,
-    val items: List<VodCatalogCardItem>
+    val items: List<VodCatalogCardItem>,
+    val isAddonRow: Boolean = false,
+    val addonId: Long = 0L,
+    val addonName: String = ""
 )
 
 data class VodEpisodeInfo(
@@ -204,9 +238,25 @@ data class VodAddonStream(
     val languageBadge: String,
     val directUrl: String = "",
     val externalOrMagnetUri: String = "",
+    val isTorrent: Boolean = false,
+    val infoHash: String = "",
+    val fileIdx: Int? = null,
+    val trackerSources: List<String> = emptyList(),
+    val sizeGb: Double? = null,
+    val sizeLabel: String = "",
+    val seeders: Int? = null,
+    val isRecommendedForTv: Boolean = false,
+    val smartScore: Int = 0,
     val requiresExternalApp: Boolean = false,
     val requestHeaders: Map<String, String> = emptyMap(),
     val videoHash: String = ""
+)
+
+data class AddonDiagnosticResult(
+    val addonId: Long,
+    val isOk: Boolean,
+    val summary: String,
+    val checkedAtMs: Long = System.currentTimeMillis()
 )
 
 data class ExternalSubtitleTrack(
@@ -214,6 +264,56 @@ data class ExternalSubtitleTrack(
     val url: String,
     val language: String,
     val label: String
+)
+
+// --- Smart Roulette ("¿Qué veo hoy?") ---
+
+enum class RouletteFilterMode(val label: String) {
+    ALL("Todo (7.0+)"),
+    MOVIES("Películas"),
+    SERIES("Series"),
+    MY_LIST("Mi Lista")
+}
+
+data class RoulettePick(
+    val key: String,
+    val title: String,
+    val mediaType: MediaType,
+    val posterUrl: String,
+    val backdropUrl: String = "",
+    val year: String = "",
+    val rating: String = "",
+    val genre: String = "",
+    val synopsis: String = "",
+    val sourceLabel: String = "",
+    val vodCard: VodCatalogCardItem? = null,
+    val m3uStreamKey: String = ""
+)
+
+// --- Native Sequential Torrent Streaming Engine State ---
+
+enum class TorrentStreamPhase {
+    IDLE,
+    CONNECTING_PEERS,
+    FETCHING_METADATA,
+    PREBUFFERING,
+    STREAMING,
+    ERROR
+}
+
+data class TorrentSessionState(
+    val phase: TorrentStreamPhase = TorrentStreamPhase.IDLE,
+    val statusText: String = "",
+    val peers: Int = 0,
+    val seeds: Int = 0,
+    val downloadSpeedBytesPerSec: Long = 0L,
+    val bufferedBytes: Long = 0L,
+    val targetPrebufferBytes: Long = 16L * 1024L * 1024L,
+    val fileSizeBytes: Long = 0L,
+    val progressFraction: Float = 0f,
+    val localStreamUrl: String = "",
+    val fileName: String = "",
+    val errorMessage: String = ""
 )
 
 data class AiRecommendation(
@@ -246,6 +346,10 @@ data class PlaybackRequest(
     val title: String,
     val subtitle: String = "",
     val streamUrl: String,
+    val isTorrentStream: Boolean = false,
+    val torrentMagnetOrHash: String = "",
+    val torrentFileIdx: Int? = null,
+    val torrentTrackers: List<String> = emptyList(),
     val logoUrl: String = "",
     val backdropUrl: String = "",
     val mediaType: MediaType,

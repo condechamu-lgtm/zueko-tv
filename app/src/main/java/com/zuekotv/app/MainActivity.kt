@@ -50,6 +50,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -78,6 +79,7 @@ import com.zuekotv.app.ui.screens.VodDetailScreenModal
 import com.zuekotv.app.ui.screens.WhatToWatchAiDialog
 import com.zuekotv.app.ui.splash.CometSplashScreen
 import com.zuekotv.app.ui.splash.DeviceModeSetupScreen
+import com.zuekotv.app.ui.theme.LocalDynamicAccentColor
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoCyan
 import com.zuekotv.app.ui.theme.ZuekoSpaceDark
@@ -85,6 +87,7 @@ import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoTheme
 import com.zuekotv.app.ui.viewmodel.AppDestination
 import com.zuekotv.app.ui.viewmodel.MainViewModel
+import com.zuekotv.app.util.DynamicAccentExtractor
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -96,8 +99,20 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         setContent {
+            val context = LocalContext.current
             val settings by viewModel.settings.collectAsStateWithLifecycle()
             val activePlayback by viewModel.activePlayback.collectAsStateWithLifecycle()
+
+            var bgAccent by remember { mutableStateOf(ZuekoCyan) }
+            LaunchedEffect(
+                settings.dynamicAccentEnabled,
+                settings.presetWallpaper,
+                settings.bundledWallpaper,
+                settings.customWallpaperPath,
+                settings.wallpaperTimestamp
+            ) {
+                bgAccent = DynamicAccentExtractor.extractForBackground(context, settings)
+            }
 
             // Enforce landscape lock in TV mode and flexible rotation in Mobile/Tablet mode
             LaunchedEffect(settings.deviceUiMode, activePlayback != null) {
@@ -117,6 +132,7 @@ class MainActivity : ComponentActivity() {
             ZuekoTheme(
                 glassOpacity = settings.glassOpacity,
                 enableRealBlur = settings.enableRealBlurAndroid12,
+                dynamicAccentColor = bgAccent,
                 deviceUiMode = settings.deviceUiMode
             ) {
                 ZuekoRootApp(viewModel = viewModel)
@@ -153,6 +169,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val destination by viewModel.currentDestination.collectAsStateWithLifecycle()
     val settings by viewModel.settings.collectAsStateWithLifecycle()
     val activePlayback by viewModel.activePlayback.collectAsStateWithLifecycle()
+    val torrentSessionState by viewModel.torrentSessionState.collectAsStateWithLifecycle()
     val isInPipMode by viewModel.isInPipMode.collectAsStateWithLifecycle()
 
     val vodAddons by viewModel.vodAddons.collectAsStateWithLifecycle()
@@ -173,12 +190,15 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val qrLogs by viewModel.qrRecentLogs.collectAsStateWithLifecycle()
 
     val showAiDialog by viewModel.showAiDialog.collectAsStateWithLifecycle()
+    val rouletteFilter by viewModel.rouletteFilter.collectAsStateWithLifecycle()
+    val currentRoulettePick by viewModel.currentRoulettePick.collectAsStateWithLifecycle()
     val aiRecs by viewModel.aiRecommendations.collectAsStateWithLifecycle()
     val isLoadingAi by viewModel.isLoadingAi.collectAsStateWithLifecycle()
     val aiError by viewModel.aiError.collectAsStateWithLifecycle()
 
     val availableUpdate by viewModel.availableUpdate.collectAsStateWithLifecycle()
     val apkDownloadPct by viewModel.apkDownloadProgress.collectAsStateWithLifecycle()
+    val dynamicAccent = LocalDynamicAccentColor.current
 
     var toastMessage by remember { mutableStateOf<String?>(null) }
     LaunchedEffect(Unit) {
@@ -217,7 +237,10 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     if (currentPlay != null) {
         ProPlayerScreen(
             request = currentPlay,
+            torrentState = torrentSessionState,
             bufferProfile = settings.bufferProfile,
+            voiceBoostEnabled = settings.voiceBoostEnabled,
+            onToggleVoiceBoost = { viewModel.setVoiceBoostEnabled(it) },
             subtitleSize = settings.subtitleSize,
             subtitleColor = settings.subtitleColor,
             subtitleBg = settings.subtitleBg,
@@ -307,6 +330,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                 isLoadingStreams = isLoadingVodStreams,
                 installedAddonCount = enabledStreamAddonCount,
                 isInWatchlist = inWatchlist,
+                dynamicAccentEnabled = settings.dynamicAccentEnabled,
                 watchProgressMap = watchProgressMap,
                 onSelectEpisode = { viewModel.selectVodEpisode(it) },
                 onPlayStream = { stream, fromStart -> viewModel.playVodStream(stream, forceFromStart = fromStart) },
@@ -356,6 +380,12 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
 
         if (showAiDialog) {
             WhatToWatchAiDialog(
+                currentRoulettePick = currentRoulettePick,
+                rouletteFilter = rouletteFilter,
+                onSelectRouletteFilter = { viewModel.selectRouletteFilter(it) },
+                onSpinRouletteAgain = { viewModel.spinRouletteAgain() },
+                onWatchRoulettePick = { viewModel.watchRoulettePick(it) },
+                hasGroqKey = settings.groqApiKey.isNotBlank(),
                 recommendations = aiRecs,
                 isLoading = isLoadingAi,
                 errorText = aiError,
@@ -386,7 +416,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             GlassPanel(shape = RoundedCornerShape(50), extraOpacityBoost = 0.50f) {
                 Text(
                     text = toastMessage.orEmpty(),
-                    color = ZuekoCyan,
+                    color = dynamicAccent,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
                     modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
@@ -448,8 +478,11 @@ private fun DestinationHost(
     val activeSeriesEpisodes by viewModel.activeSeriesEpisodes.collectAsStateWithLifecycle()
 
     val vodAddons by viewModel.vodAddons.collectAsStateWithLifecycle()
+    val addonDiagnostics by viewModel.addonDiagnostics.collectAsStateWithLifecycle()
+    val testingAddonId by viewModel.testingAddonId.collectAsStateWithLifecycle()
     val isInstallingAddon by viewModel.isInstallingAddon.collectAsStateWithLifecycle()
     val focusAddonsTick by viewModel.focusAddonsInSettingsTick.collectAsStateWithLifecycle()
+    val torrentCacheBytes by viewModel.torrentCacheBytes.collectAsStateWithLifecycle()
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
 
     when (destination) {
@@ -507,6 +540,7 @@ private fun DestinationHost(
             catalogSearchResults = movieCatalogSearchResults,
             onRefreshCatalog = { viewModel.refreshCatalog(MediaType.MOVIE, force = true) },
             onOpenCatalogItem = { viewModel.openVodCatalogItem(it) },
+            onGoToAddonSettings = { viewModel.navigateToVodAddonSettings() },
             watchlistItems = movieWatchlist,
             categories = movieCategories,
             selectedCategory = selectedMovieCat,
@@ -526,6 +560,7 @@ private fun DestinationHost(
             catalogSearchResults = seriesCatalogSearchResults,
             onRefreshCatalog = { viewModel.refreshCatalog(MediaType.SERIES, force = true) },
             onOpenCatalogItem = { viewModel.openVodCatalogItem(it) },
+            onGoToAddonSettings = { viewModel.navigateToVodAddonSettings() },
             watchlistItems = seriesWatchlist,
             categories = seriesCategories,
             selectedCategory = selectedSeriesCat,
@@ -558,16 +593,28 @@ private fun DestinationHost(
         AppDestination.SETTINGS -> SettingsScreen(
             settings = settings,
             vodAddons = vodAddons,
+            addonDiagnostics = addonDiagnostics,
+            testingAddonId = testingAddonId,
             isInstallingAddon = isInstallingAddon,
             focusVodAddonsTrigger = focusAddonsTick,
+            torrentCacheBytes = torrentCacheBytes,
             isCheckingUpdate = isCheckingUpdate,
             onSelectDeviceUiMode = { viewModel.selectDeviceUiMode(it, showToastFeedback = true) },
             onToggleCineOnlyMode = { viewModel.setCineOnlyMode(it) },
             onSelectBufferProfile = { viewModel.setBufferProfile(it) },
+            onSelectTorrentMaxPeers = { viewModel.setTorrentMaxPeers(it) },
+            onClearTorrentCacheNow = { viewModel.clearTorrentCacheNow() },
+            onRefreshTorrentCacheSize = { viewModel.refreshTorrentCacheSize() },
             onInstallVodAddon = { viewModel.installVodAddon(it) },
             onToggleVodAddon = { id, enabled -> viewModel.toggleVodAddon(id, enabled) },
             onDeleteVodAddon = { viewModel.deleteVodAddon(it) },
+            onTestVodAddon = { viewModel.testVodAddon(it) },
+            onToggleHideBaseCatalog = { viewModel.setHideBaseCatalog(it) },
             onSaveTmdbApiKey = { viewModel.saveTmdbApiKey(it) },
+            onToggleRandomWallpaper = { viewModel.setRandomWallpaperEnabled(it) },
+            onSelectRandomWallpaperInterval = { viewModel.setRandomWallpaperInterval(it) },
+            onRotateRandomWallpaperNow = { viewModel.rotateRandomWallpaperNow() },
+            onToggleDynamicAccent = { viewModel.setDynamicAccentEnabled(it) },
             onUpdateGlassOpacity = { viewModel.updateGlassOpacity(it) },
             onUpdateBackgroundDim = { viewModel.updateBackgroundDim(it) },
             onUpdateBackgroundBlur = { viewModel.updateBackgroundBlur(it) },
@@ -604,6 +651,7 @@ private fun LiquidSideNavigation(
     selected: AppDestination,
     onSelect: (AppDestination) -> Unit
 ) {
+    val accent = LocalDynamicAccentColor.current
     GlassPanel(
         modifier = Modifier
             .fillMaxHeight()
@@ -644,7 +692,7 @@ private fun LiquidSideNavigation(
                         Icon(
                             imageVector = iconForDestination(dest),
                             contentDescription = dest.label,
-                            tint = if (isSel || isFocused) ZuekoCyan else ZuekoTextSecondary,
+                            tint = if (isSel || isFocused) accent else ZuekoTextSecondary,
                             modifier = Modifier.size(20.dp)
                         )
                         Spacer(Modifier.width(10.dp))
@@ -669,6 +717,7 @@ private fun LiquidBottomNavigation(
     selected: AppDestination,
     onSelect: (AppDestination) -> Unit
 ) {
+    val accent = LocalDynamicAccentColor.current
     GlassPanel(
         modifier = Modifier
             .fillMaxWidth()
@@ -702,7 +751,7 @@ private fun LiquidBottomNavigation(
                         Icon(
                             imageVector = iconForDestination(dest),
                             contentDescription = shortLabel,
-                            tint = if (isSel || isFocused) ZuekoCyan else ZuekoTextSecondary,
+                            tint = if (isSel || isFocused) accent else ZuekoTextSecondary,
                             modifier = Modifier.size(19.dp)
                         )
                         Text(

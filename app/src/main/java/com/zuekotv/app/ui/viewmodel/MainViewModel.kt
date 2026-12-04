@@ -14,13 +14,16 @@ import com.zuekotv.app.data.local.SeriesGroupSummary
 import com.zuekotv.app.data.local.WatchProgressEntity
 import com.zuekotv.app.data.model.AiRecommendation
 import com.zuekotv.app.data.model.BundledWallpaper
+import com.zuekotv.app.data.model.DeviceUiMode
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.PlaybackRequest
 import com.zuekotv.app.data.model.PresetWallpaper
 import com.zuekotv.app.data.model.UpdateReleaseInfo
 import com.zuekotv.app.data.model.UserAgentPreset
+import com.zuekotv.app.data.model.WeatherInfo
 import com.zuekotv.app.data.prefs.AppSettingsState
 import com.zuekotv.app.data.qrserver.QrMagicServer
+import com.zuekotv.app.data.weather.WeatherService
 import com.zuekotv.app.util.QrCodeGenerator
 import com.zuekotv.app.util.WallpaperCacheManager
 import com.zuekotv.app.worker.PlaylistSyncWorker
@@ -247,20 +250,40 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _apkDownloadProgress = MutableStateFlow<Int?>(null)
     val apkDownloadProgress: StateFlow<Int?> = _apkDownloadProgress.asStateFlow()
 
+    // --- Weather (IP Geolocation + Open-Meteo, 30-min cache, 0 GPS permissions) ---
+    private val _weatherInfo = MutableStateFlow<WeatherInfo?>(null)
+    val weatherInfo: StateFlow<WeatherInfo?> = _weatherInfo.asStateFlow()
+
     init {
         viewModelScope.launch {
             runCatching { repo.dao.restoreAllHiddenCategories() }
             repo.syncDueSources(onStartup = true)
         }
         viewModelScope.launch {
-            val initialSettings = repo.settingsRepo.settingsFlow
-                .stateIn(viewModelScope).value
+            val initialSettings = repo.settingsRepo.settingsFlow.first()
+            val cached = initialSettings.persistedWeatherInfo
+            if (cached != null && WeatherService.isCacheFresh(cached.fetchedAtMs, System.currentTimeMillis())) {
+                _weatherInfo.value = cached
+            }
             if (initialSettings.autoCheckUpdates) {
                 repo.checkGitHubUpdates().onSuccess { rel ->
                     if (rel.isNewer) {
                         _availableUpdate.value = rel
                     }
                 }
+            }
+        }
+        viewModelScope.launch {
+            while (true) {
+                val persisted = runCatching { repo.settingsRepo.settingsFlow.first().persistedWeatherInfo }.getOrNull()
+                val latest = repo.weatherService.getWeatherCached(
+                    persistedCache = persisted,
+                    onSaveCache = { info -> repo.settingsRepo.saveCachedWeather(info) }
+                )
+                if (latest != null) {
+                    _weatherInfo.value = latest
+                }
+                delay(WeatherService.CACHE_TTL_MS)
             }
         }
     }
@@ -669,7 +692,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         emitToast(msg)
     }
 
-    // --- Settings, Wallpaper, Backup ---
+    // --- Settings, Device Mode, Wallpaper, Backup ---
+    fun selectDeviceUiMode(mode: DeviceUiMode, showToastFeedback: Boolean = false) {
+        viewModelScope.launch {
+            repo.settingsRepo.setDeviceUiMode(mode)
+            if (showToastFeedback) {
+                emitToast("Modo activado: ${mode.label}")
+            }
+        }
+    }
+
     fun updateGlassOpacity(value: Float) {
         viewModelScope.launch { repo.settingsRepo.setGlassOpacity(value) }
     }

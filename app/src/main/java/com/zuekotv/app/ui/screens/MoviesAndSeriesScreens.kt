@@ -47,6 +47,7 @@ import com.zuekotv.app.ui.components.GlassFocusableCard
 import com.zuekotv.app.ui.components.GlassIconButton
 import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.MediaArtwork
+import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoAmber
 import com.zuekotv.app.ui.theme.ZuekoCyan
 import com.zuekotv.app.ui.theme.ZuekoEmerald
@@ -63,6 +64,7 @@ fun MoviesScreen(
     onOpenMovieDetail: (MediaItemEntity) -> Unit,
     isCategoryLocked: (String) -> Boolean
 ) {
+    val isTv = LocalIsTvDevice.current
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -114,7 +116,7 @@ fun MoviesScreen(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = 148.dp),
+                columns = GridCells.Adaptive(minSize = if (isTv) 164.dp else 148.dp),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 contentPadding = PaddingValues(bottom = 26.dp),

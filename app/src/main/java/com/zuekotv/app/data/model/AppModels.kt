@@ -43,6 +43,27 @@ enum class AspectRatioMode(val label: String) {
     }
 }
 
+enum class DeviceUiMode(val label: String, val shortLabel: String) {
+    UNSET("Sin seleccionar", "Auto"),
+    MOBILE("Celular / Tablet", "Celular / Tablet"),
+    TV("Televisor (Google TV / TV Box)", "Televisor / Google TV")
+}
+
+enum class WeatherConditionKind {
+    SUN,
+    NIGHT,
+    CLOUD,
+    RAIN,
+    SNOW
+}
+
+data class WeatherInfo(
+    val temperatureC: Int,
+    val city: String,
+    val condition: WeatherConditionKind,
+    val fetchedAtMs: Long
+)
+
 enum class PresetWallpaper(val label: String) {
     COSMIC_NEBULA("Nebulosa Espacial"),
     QUANTUM_ABYSS("Abismo Cuántico"),

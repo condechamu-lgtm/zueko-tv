@@ -49,6 +49,7 @@ import coil.request.ImageRequest
 import com.zuekotv.app.BuildConfig
 import com.zuekotv.app.data.ai.GroqAiService
 import com.zuekotv.app.data.model.BundledWallpaper
+import com.zuekotv.app.data.model.DeviceUiMode
 import com.zuekotv.app.data.model.PresetWallpaper
 import com.zuekotv.app.data.prefs.AppSettingsState
 import com.zuekotv.app.ui.components.GlassButton
@@ -71,6 +72,7 @@ import kotlin.math.roundToInt
 fun SettingsScreen(
     settings: AppSettingsState,
     isCheckingUpdate: Boolean,
+    onSelectDeviceUiMode: (DeviceUiMode) -> Unit,
     onUpdateGlassOpacity: (Float) -> Unit,
     onUpdateBackgroundDim: (Float) -> Unit,
     onUpdateBackgroundBlur: (Float) -> Unit,
@@ -132,10 +134,46 @@ fun SettingsScreen(
         item {
             Text("Ajustes", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
             Text(
-                "Personaliza Liquid Glass, galería de fondos incluidos, Control Parental, Respaldo .json, Groq AI y Actualizador",
+                "Personaliza Modo de interfaz (Celular / TV), Liquid Glass, galería de fondos incluidos, Control Parental, Respaldo .json, Groq AI y Actualizador",
                 fontSize = 12.sp,
                 color = ZuekoTextSecondary
             )
+        }
+
+        // 0. Modo de interfaz (Celular / TV)
+        item {
+            GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Modo de interfaz (Celular / TV)",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        color = ZuekoCyan
+                    )
+                    Text(
+                        text = "Cambia en cualquier momento entre interfaz táctil adaptable (Celular / Tablet) o modo horizontal fijo con barra lateral y foco D-Pad (Televisor / Google TV).",
+                        color = ZuekoTextSecondary,
+                        fontSize = 13.sp
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        GlassButton(
+                            text = "Celular / Tablet",
+                            icon = ZuekoIcons.DeviceMobile,
+                            accent = !isTv,
+                            onClick = { onSelectDeviceUiMode(DeviceUiMode.MOBILE) }
+                        )
+                        GlassButton(
+                            text = "Televisor (Google TV / TV Box)",
+                            icon = ZuekoIcons.LiveTv,
+                            accent = isTv,
+                            onClick = { onSelectDeviceUiMode(DeviceUiMode.TV) }
+                        )
+                    }
+                }
+            }
         }
 
         // 1. Estilo Visual Liquid Glass + Galería de Fondos Integrados + Sliders con D-Pad

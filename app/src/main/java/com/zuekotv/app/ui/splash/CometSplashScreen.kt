@@ -1,27 +1,46 @@
 package com.zuekotv.app.ui.splash
 
-import androidx.compose.animation.core.Animatable
+import android.app.Activity
+import android.net.Uri
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
@@ -29,322 +48,490 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
-import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import com.zuekotv.app.R
+import com.zuekotv.app.data.model.DeviceUiMode
+import com.zuekotv.app.data.prefs.AppSettingsState
+import com.zuekotv.app.ui.components.CosmicBackgroundLayer
+import com.zuekotv.app.ui.components.GlassFocusableCard
+import com.zuekotv.app.ui.components.ZuekoIcons
+import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoCyan
+import com.zuekotv.app.ui.theme.ZuekoSky
+import com.zuekotv.app.ui.theme.ZuekoTextMuted
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoViolet
+import com.zuekotv.app.ui.theme.isRunningOnTv
 import kotlinx.coroutines.delay
-import kotlin.math.PI
-import kotlin.math.sin
-import kotlin.random.Random
-
-private data class StarPoint(
-    val nx: Float,
-    val ny: Float,
-    val radius: Float,
-    val phase: Float,
-    val tintCyan: Boolean
-)
-
-private data class CometParticle(
-    val lag: Float,
-    val perpOffset: Float,
-    val size: Float,
-    val isViolet: Boolean
-)
+import kotlinx.coroutines.launch
 
 /**
- * Native ~2.1s Jetpack Compose Canvas Cosmic Comet Splash Screen.
- * Deep space + twinkling stars + diagonal high-speed comet with cyan/violet/white particle wake
- * + radial flash revealing the Liquid Glass ZUEKO TV logo + smooth fade/zoom exit.
- * Skippable anytime by touch tap or Android TV remote OK/Enter/Back.
+ * Immersive Media3 ExoPlayer Intro Video Splash Screen over pure black (#000000):
+ * - Fullscreen in horizontal / Google TV; RESIZE_MODE_FIT centered in mobile portrait so Saturn is never cropped.
+ * - Active original audio.
+ * - In the final 1.5 seconds of the video, smoothly reveals (fade-in + subtle zoom) the transparent ZUEKO TV logo
+ *   over the video before fading out to the next screen.
+ * - Instantly skippable via touch tap or Google TV remote OK / Enter / Back, and releases ExoPlayer on exit.
  */
+@OptIn(UnstableApi::class)
 @Composable
 fun CometSplashScreen(
     onFinished: () -> Unit
 ) {
-    val progress = remember { Animatable(0f) }
+    val context = LocalContext.current
+    val view = LocalView.current
+    val activity = context as? Activity
+    val config = LocalConfiguration.current
+    val isTv = LocalIsTvDevice.current
+    val isLandscape = config.screenWidthDp >= config.screenHeightDp
+
     val focusRequester = remember { FocusRequester() }
+    val scope = rememberCoroutineScope()
 
-    val stars = remember {
-        val rng = Random(42)
-        List(88) {
-            StarPoint(
-                nx = rng.nextFloat(),
-                ny = rng.nextFloat(),
-                radius = rng.nextFloat() * 2.1f + 0.7f,
-                phase = rng.nextFloat() * (2f * PI.toFloat()),
-                tintCyan = rng.nextFloat() > 0.72f
-            )
+    var showLogoOverlay by remember { mutableStateOf(false) }
+    var isExiting by remember { mutableStateOf(false) }
+    var quickSkip by remember { mutableStateOf(false) }
+
+    val exoPlayer = remember {
+        ExoPlayer.Builder(context).build().apply {
+            val videoUri = Uri.parse("android.resource://${context.packageName}/${R.raw.zueko_intro}")
+            setMediaItem(MediaItem.fromUri(videoUri))
+            repeatMode = Player.REPEAT_MODE_OFF
+            volume = 1f
+            playWhenReady = true
+            prepare()
         }
     }
 
-    val particles = remember {
-        val rng = Random(108)
-        List(34) {
-            CometParticle(
-                lag = rng.nextFloat() * 0.28f + 0.02f,
-                perpOffset = (rng.nextFloat() - 0.5f) * 44f,
-                size = rng.nextFloat() * 3.8f + 1.4f,
-                isViolet = rng.nextBoolean()
-            )
+    fun finishCleanly(immediate: Boolean) {
+        if (isExiting) return
+        isExiting = true
+        quickSkip = immediate
+        if (immediate) {
+            runCatching {
+                exoPlayer.volume = 0f
+                exoPlayer.pause()
+            }
+        }
+        scope.launch {
+            delay(if (immediate) 170L else 360L)
+            onFinished()
         }
     }
 
-    LaunchedEffect(Unit) {
+    // Immersive fullscreen bars during intro video
+    DisposableEffect(activity, view) {
+        val win = activity?.window
+        val controller = if (win != null) WindowCompat.getInsetsController(win, view) else null
+        controller?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    // Player lifecycle + guaranteed decoder & memory release on finish/skip
+    DisposableEffect(exoPlayer) {
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED) {
+                    showLogoOverlay = true
+                    finishCleanly(immediate = false)
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                showLogoOverlay = true
+                finishCleanly(immediate = false)
+            }
+        }
+        exoPlayer.addListener(listener)
+        onDispose {
+            exoPlayer.removeListener(listener)
+            runCatching {
+                exoPlayer.stop()
+                exoPlayer.clearMediaItems()
+                exoPlayer.release()
+            }
+        }
+    }
+
+    // Poll playback position to reveal the transparent ZUEKO TV logo in the final 1.5 seconds
+    LaunchedEffect(exoPlayer) {
         runCatching { focusRequester.requestFocus() }
-        progress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 2150, easing = LinearEasing)
-        )
-        delay(40)
-        onFinished()
+        var elapsedMs = 0L
+        while (!isExiting) {
+            val dur = exoPlayer.duration
+            val pos = exoPlayer.currentPosition
+            if (dur > 0L && (dur - pos) <= 1_500L) {
+                showLogoOverlay = true
+            }
+            // Safety fallback if hardware video decoder stalls on an emulator
+            if (elapsedMs >= 8_500L) {
+                finishCleanly(immediate = false)
+                break
+            }
+            delay(32L)
+            elapsedMs += 32L
+        }
     }
 
-    val t = progress.value
+    BackHandler {
+        finishCleanly(immediate = true)
+    }
 
-    // Exit fade/zoom in final 18% of timeline
-    val exitFraction = ((t - 0.82f) / 0.18f).coerceIn(0f, 1f)
-    val rootAlpha = 1f - FastOutSlowInEasing.transform(exitFraction)
-    val rootScale = 1f + 0.09f * FastOutSlowInEasing.transform(exitFraction)
+    val logoAlpha by animateFloatAsState(
+        targetValue = if (showLogoOverlay) 1f else 0f,
+        animationSpec = tween(durationMillis = 680, easing = FastOutSlowInEasing),
+        label = "intro_logo_alpha"
+    )
+    val logoScale by animateFloatAsState(
+        targetValue = if (showLogoOverlay) 1.04f else 0.86f,
+        animationSpec = tween(durationMillis = 1350, easing = FastOutSlowInEasing),
+        label = "intro_logo_scale"
+    )
+    val screenAlpha by animateFloatAsState(
+        targetValue = if (isExiting) 0f else 1f,
+        animationSpec = tween(
+            durationMillis = if (quickSkip) 160 else 350,
+            easing = FastOutSlowInEasing
+        ),
+        label = "intro_exit_alpha"
+    )
 
-    // Logo reveal starts as comet crosses center (~t = 0.36)
-    val logoReveal = ((t - 0.34f) / 0.30f).coerceIn(0f, 1f)
-    val logoEased = FastOutSlowInEasing.transform(logoReveal)
-    val flashIntensity = if (t in 0.30f..0.58f) {
-        val local = (t - 0.30f) / 0.28f
-        sin(local * PI.toFloat()).coerceIn(0f, 1f)
-    } else 0f
+    val useFullscreenVideo = isLandscape || isTv
 
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .alpha(rootAlpha)
-            .scale(rootScale)
+            .background(Color.Black)
+            .alpha(screenAlpha)
             .focusRequester(focusRequester)
-            .onKeyEvent { ev ->
-                if (ev.type == KeyEventType.KeyUp &&
-                    (ev.key == Key.DirectionCenter ||
-                        ev.key == Key.Enter ||
-                        ev.key == Key.NumPadEnter ||
-                        ev.key == Key.Spacebar ||
-                        ev.key == Key.Back)
-                ) {
-                    onFinished()
+            .onPreviewKeyEvent { ev ->
+                val skippableKey = ev.key == Key.DirectionCenter ||
+                    ev.key == Key.Enter ||
+                    ev.key == Key.NumPadEnter ||
+                    ev.key == Key.Back ||
+                    ev.key == Key.Escape ||
+                    ev.key == Key.Spacebar
+                if (skippableKey) {
+                    if (ev.type == KeyEventType.KeyUp) {
+                        finishCleanly(immediate = true)
+                    }
                     true
-                } else false
+                } else {
+                    false
+                }
             }
             .focusable()
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
                 indication = null,
-                onClick = onFinished
+                onClick = { finishCleanly(immediate = true) }
             ),
         contentAlignment = Alignment.Center
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
-            val w = size.width
-            val h = size.height
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    useController = false
+                    keepScreenOn = true
+                    isFocusable = false
+                    isFocusableInTouchMode = false
+                    setShutterBackgroundColor(android.graphics.Color.BLACK)
+                    setBackgroundColor(android.graphics.Color.BLACK)
+                    resizeMode = if (useFullscreenVideo) {
+                        AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    } else {
+                        AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    }
+                    player = exoPlayer
+                }
+            },
+            update = { pv ->
+                pv.resizeMode = if (useFullscreenVideo) {
+                    AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                } else {
+                    AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+                pv.player = exoPlayer
+            },
+            modifier = Modifier.fillMaxSize()
+        )
 
-            // 1. Deep Cosmic Space Background
-            drawRect(
-                brush = Brush.linearGradient(
-                    colors = listOf(
-                        Color(0xFF02040D),
-                        Color(0xFF080E26),
-                        Color(0xFF120826)
-                    ),
-                    start = Offset.Zero,
-                    end = Offset(w, h)
-                )
+        // Transparent ZUEKO TV Logo fade-in + subtle zoom during the final 1.5s of the video
+        if (logoAlpha > 0.005f) {
+            Image(
+                painter = painterResource(id = R.drawable.zueko_logo),
+                contentDescription = "ZUEKO TV",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth(if (useFullscreenVideo) 0.46f else 0.78f)
+                    .widthIn(max = 460.dp)
+                    .alpha(logoAlpha)
+                    .scale(logoScale)
+            )
+        }
+
+        // Very discrete skip hint in bottom-right corner
+        Text(
+            text = if (isTv) "OK / Atrás para omitir" else "Toca para omitir",
+            fontSize = 11.sp,
+            color = Color.White.copy(alpha = 0.38f),
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(horizontal = 18.dp, vertical = 14.dp)
+        )
+    }
+}
+
+/**
+ * First-launch Liquid Glass selector screen allowing the user to pick between:
+ * 1. Celular / Tablet
+ * 2. Televisor (Google TV / TV Box)
+ * Navigable via both Touch and Google TV D-Pad remote, saved permanently to DataStore.
+ */
+@Composable
+fun DeviceModeSetupScreen(
+    settings: AppSettingsState,
+    onSelectMode: (DeviceUiMode) -> Unit
+) {
+    val context = LocalContext.current
+    val config = LocalConfiguration.current
+    val hardwareIsTv = remember(context) { isRunningOnTv(context) }
+    val isWide = config.screenWidthDp >= 640
+
+    val mobileFocusRequester = remember { FocusRequester() }
+    val tvFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(hardwareIsTv) {
+        delay(90L)
+        runCatching {
+            if (hardwareIsTv) tvFocusRequester.requestFocus() else mobileFocusRequester.requestFocus()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        CosmicBackgroundLayer(settings = settings)
+
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            Image(
+                painter = painterResource(id = R.drawable.zueko_logo),
+                contentDescription = "ZUEKO TV",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .height(if (isWide) 110.dp else 88.dp)
+                    .widthIn(max = 360.dp)
             )
 
-            // 2. Twinkling Stars
-            stars.forEach { star ->
-                val twinkle = 0.35f + 0.65f * ((sin(t * 14f + star.phase) + 1f) * 0.5f)
-                val starColor = if (star.tintCyan) {
-                    ZuekoCyan.copy(alpha = twinkle * 0.85f)
-                } else {
-                    Color.White.copy(alpha = twinkle * 0.80f)
+            Spacer(Modifier.height(14.dp))
+
+            Text(
+                text = "¿En qué dispositivo estás usando ZUEKO TV?",
+                color = Color.White,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = if (isWide) 24.sp else 20.sp,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(Modifier.height(6.dp))
+
+            Text(
+                text = "Optimizaremos la interfaz para tu pantalla. Podrás cambiarlo cuando quieras en Ajustes.",
+                color = ZuekoTextSecondary,
+                fontSize = 13.sp,
+                textAlign = TextAlign.Center
+            )
+
+            Spacer(Modifier.height(26.dp))
+
+            if (isWide) {
+                Row(
+                    modifier = Modifier.widthIn(max = 860.dp).fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(20.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    DeviceModeChoiceCard(
+                        title = "Celular / Tablet",
+                        badge = if (!hardwareIsTv) "Recomendado aquí" else "Táctil",
+                        description = "Interfaz táctil adaptable (vertical y horizontal), barra inferior en vertical y controles de giro, brillo/volumen y bloqueo en el reproductor.",
+                        icon = ZuekoIcons.DeviceMobile,
+                        accentColor = ZuekoSky,
+                        onClick = { onSelectMode(DeviceUiMode.MOBILE) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(mobileFocusRequester)
+                    )
+
+                    DeviceModeChoiceCard(
+                        title = "Televisor (Google TV / TV Box)",
+                        badge = if (hardwareIsTv) "Recomendado aquí" else "Control Remoto",
+                        description = "Orientación horizontal fija, barra lateral permanente, tarjetas y textos optimizados a distancia y foco luminoso para control remoto D-Pad.",
+                        icon = ZuekoIcons.LiveTv,
+                        accentColor = ZuekoCyan,
+                        onClick = { onSelectMode(DeviceUiMode.TV) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusRequester(tvFocusRequester)
+                    )
                 }
-                drawCircle(
-                    color = starColor,
-                    radius = star.radius,
-                    center = Offset(star.nx * w, star.ny * h)
-                )
-            }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    DeviceModeChoiceCard(
+                        title = "Celular / Tablet",
+                        badge = if (!hardwareIsTv) "Recomendado aquí" else "Táctil",
+                        description = "Interfaz táctil adaptable (vertical y horizontal), barra inferior en vertical y controles de giro, brillo/volumen y bloqueo en el reproductor.",
+                        icon = ZuekoIcons.DeviceMobile,
+                        accentColor = ZuekoSky,
+                        onClick = { onSelectMode(DeviceUiMode.MOBILE) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(mobileFocusRequester)
+                    )
 
-            // 3. Diagonal High-Velocity Comet (active t = 0.04 .. 0.72)
-            if (t in 0.02f..0.76f) {
-                val cometT = ((t - 0.02f) / 0.62f).coerceIn(0f, 1.18f)
-                val startX = -w * 0.15f
-                val startY = h * 0.12f
-                val endX = w * 1.18f
-                val endY = h * 0.86f
-
-                val headX = startX + (endX - startX) * cometT
-                val headY = startY + (endY - startY) * cometT
-
-                val tailFactor = (cometT - 0.30f).coerceAtLeast(0f)
-                val tailX = startX + (endX - startX) * tailFactor
-                val tailY = startY + (endY - startY) * tailFactor
-
-                val cometAlpha = (1f - ((t - 0.56f) / 0.20f).coerceIn(0f, 1f))
-
-                // Outer violet aura trail
-                drawLine(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            ZuekoViolet.copy(alpha = 0.45f * cometAlpha),
-                            ZuekoCyan.copy(alpha = 0.75f * cometAlpha)
-                        ),
-                        start = Offset(tailX, tailY),
-                        end = Offset(headX, headY)
-                    ),
-                    start = Offset(tailX, tailY),
-                    end = Offset(headX, headY),
-                    strokeWidth = 22f,
-                    cap = StrokeCap.Round
-                )
-
-                // Bright cyan-white core trail
-                drawLine(
-                    brush = Brush.linearGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            ZuekoViolet.copy(alpha = 0.70f * cometAlpha),
-                            ZuekoCyan.copy(alpha = 0.95f * cometAlpha),
-                            Color.White.copy(alpha = cometAlpha)
-                        ),
-                        start = Offset(tailX, tailY),
-                        end = Offset(headX, headY)
-                    ),
-                    start = Offset(tailX, tailY),
-                    end = Offset(headX, headY),
-                    strokeWidth = 6.5f,
-                    cap = StrokeCap.Round
-                )
-
-                // Sparkling Wake Particles
-                particles.forEach { p ->
-                    val pt = cometT - p.lag
-                    if (pt > 0f && pt < 1.1f) {
-                        val px = startX + (endX - startX) * pt - p.perpOffset * 0.5f
-                        val py = startY + (endY - startY) * pt + p.perpOffset
-                        val pColor = if (p.isViolet) ZuekoViolet else ZuekoCyan
-                        drawCircle(
-                            color = pColor.copy(alpha = (0.75f * cometAlpha).coerceIn(0f, 1f)),
-                            radius = p.size,
-                            center = Offset(px, py)
-                        )
-                    }
+                    DeviceModeChoiceCard(
+                        title = "Televisor (Google TV / TV Box)",
+                        badge = if (hardwareIsTv) "Recomendado aquí" else "Control Remoto",
+                        description = "Orientación horizontal fija, barra lateral permanente, tarjetas y textos optimizados a distancia y foco luminoso para control remoto D-Pad.",
+                        icon = ZuekoIcons.LiveTv,
+                        accentColor = ZuekoCyan,
+                        onClick = { onSelectMode(DeviceUiMode.TV) },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(tvFocusRequester)
+                    )
                 }
-
-                // Glowing Comet Head
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = cometAlpha),
-                            ZuekoCyan.copy(alpha = 0.65f * cometAlpha),
-                            Color.Transparent
-                        ),
-                        center = Offset(headX, headY),
-                        radius = 48f
-                    ),
-                    center = Offset(headX, headY),
-                    radius = 48f
-                )
-            }
-
-            // 4. Soft Radial Reveal Flash at Center
-            if (flashIntensity > 0f) {
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color.White.copy(alpha = 0.42f * flashIntensity),
-                            ZuekoCyan.copy(alpha = 0.26f * flashIntensity),
-                            ZuekoViolet.copy(alpha = 0.14f * flashIntensity),
-                            Color.Transparent
-                        ),
-                        center = center,
-                        radius = size.minDimension * 0.52f
-                    ),
-                    center = center,
-                    radius = size.minDimension * 0.52f
-                )
             }
         }
+    }
+}
 
-        // 5. Liquid Glass ZUEKO TV Logo Reveal
-        if (logoEased > 0.01f) {
-            val shape = RoundedCornerShape(28.dp)
-            Column(
-                modifier = Modifier
-                    .alpha(logoEased)
-                    .scale(0.88f + 0.12f * logoEased)
-                    .clip(shape)
-                    .background(
-                        Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.16f),
-                                ZuekoCyan.copy(alpha = 0.10f),
-                                ZuekoViolet.copy(alpha = 0.14f)
-                            )
-                        )
-                    )
-                    .border(
-                        width = 1.5.dp,
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color.White.copy(alpha = 0.65f),
-                                ZuekoCyan.copy(alpha = 0.85f),
-                                ZuekoViolet.copy(alpha = 0.75f)
-                            )
-                        ),
-                        shape = shape
-                    )
-                    .padding(horizontal = 42.dp, vertical = 26.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(
-                    text = "ZUEKO TV",
-                    fontSize = 40.sp,
-                    fontWeight = FontWeight.Black,
-                    letterSpacing = 5.sp,
-                    color = Color.White
-                )
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = "IPTV  •  VOD  •  SERIES (M3U)",
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.SemiBold,
-                    letterSpacing = 2.4.sp,
-                    color = ZuekoCyan
-                )
-            }
-        }
-
-        // Skip hint at bottom
-        Text(
-            text = "Toca o presiona OK para omitir",
-            fontSize = 12.sp,
-            color = ZuekoTextSecondary.copy(alpha = 0.55f),
+@Composable
+private fun DeviceModeChoiceCard(
+    title: String,
+    badge: String,
+    description: String,
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    accentColor: Color,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    GlassFocusableCard(
+        onClick = onClick,
+        shape = RoundedCornerShape(22.dp),
+        focusScale = 1.04f,
+        modifier = modifier
+    ) { isFocused ->
+        Column(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = 26.dp)
-        )
+                .fillMaxWidth()
+                .padding(24.dp),
+            horizontalAlignment = Alignment.Start
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(54.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(accentColor.copy(alpha = 0.18f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = title,
+                        tint = if (isFocused) Color.White else accentColor,
+                        modifier = Modifier.size(30.dp)
+                    )
+                }
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (isFocused) ZuekoCyan.copy(alpha = 0.28f)
+                            else ZuekoViolet.copy(alpha = 0.22f)
+                        )
+                        .padding(horizontal = 12.dp, vertical = 5.dp)
+                ) {
+                    Text(
+                        text = if (isFocused) "Presiona OK / Toca" else badge,
+                        color = if (isFocused) ZuekoCyan else Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 11.sp
+                    )
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            Text(
+                text = title,
+                color = Color.White,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 19.sp
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            Text(
+                text = description,
+                color = if (isFocused) Color.White.copy(alpha = 0.92f) else ZuekoTextSecondary,
+                fontSize = 13.sp,
+                lineHeight = 19.sp
+            )
+
+            Spacer(Modifier.height(14.dp))
+
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = "Elegir este modo →",
+                    color = if (isFocused) ZuekoCyan else ZuekoTextMuted,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp
+                )
+            }
+        }
     }
 }

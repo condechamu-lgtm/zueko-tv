@@ -90,6 +90,48 @@ private val ZuekoTypography = Typography(
     )
 )
 
+private val ZuekoTvTypography = Typography(
+    headlineLarge = TextStyle(
+        fontSize = 33.sp,
+        fontWeight = FontWeight.ExtraBold,
+        letterSpacing = 0.8.sp,
+        color = ZuekoTextPrimary
+    ),
+    headlineMedium = TextStyle(
+        fontSize = 25.sp,
+        fontWeight = FontWeight.Bold,
+        letterSpacing = 0.4.sp,
+        color = ZuekoTextPrimary
+    ),
+    titleLarge = TextStyle(
+        fontSize = 21.sp,
+        fontWeight = FontWeight.Bold,
+        color = ZuekoTextPrimary
+    ),
+    titleMedium = TextStyle(
+        fontSize = 17.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = ZuekoTextPrimary
+    ),
+    bodyLarge = TextStyle(
+        fontSize = 16.sp,
+        fontWeight = FontWeight.Normal,
+        lineHeight = 23.sp,
+        color = ZuekoTextPrimary
+    ),
+    bodyMedium = TextStyle(
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Normal,
+        lineHeight = 20.sp,
+        color = ZuekoTextSecondary
+    ),
+    labelMedium = TextStyle(
+        fontSize = 13.sp,
+        fontWeight = FontWeight.SemiBold,
+        color = ZuekoTextSecondary
+    )
+)
+
 fun isRunningOnTv(context: Context): Boolean {
     val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
     return uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
@@ -100,19 +142,25 @@ fun isRunningOnTv(context: Context): Boolean {
 fun ZuekoTheme(
     glassOpacity: Float = 0.18f,
     enableRealBlur: Boolean = true,
+    deviceUiMode: com.zuekotv.app.data.model.DeviceUiMode = com.zuekotv.app.data.model.DeviceUiMode.UNSET,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
-    val isTv = remember(context) { isRunningOnTv(context) }
+    val hardwareIsTv = remember(context) { isRunningOnTv(context) }
+    val effectiveIsTv = when (deviceUiMode) {
+        com.zuekotv.app.data.model.DeviceUiMode.TV -> true
+        com.zuekotv.app.data.model.DeviceUiMode.MOBILE -> false
+        com.zuekotv.app.data.model.DeviceUiMode.UNSET -> hardwareIsTv
+    }
 
     CompositionLocalProvider(
         LocalGlassOpacity provides glassOpacity,
-        LocalIsTvDevice provides isTv,
+        LocalIsTvDevice provides effectiveIsTv,
         LocalEnableRealBlur provides enableRealBlur
     ) {
         MaterialTheme(
             colorScheme = DarkPalette,
-            typography = ZuekoTypography,
+            typography = if (effectiveIsTv) ZuekoTvTypography else ZuekoTypography,
             content = content
         )
     }

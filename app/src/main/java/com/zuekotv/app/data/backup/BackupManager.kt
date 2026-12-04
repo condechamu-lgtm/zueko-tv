@@ -33,6 +33,7 @@ class BackupManager(
         root.put("exportedAt", System.currentTimeMillis())
 
         val settingsJson = JSONObject()
+            .put("deviceUiMode", settings.deviceUiMode.name)
             .put("glassOpacity", settings.glassOpacity.toDouble())
             .put("backgroundDim", settings.backgroundDim.toDouble())
             .put("backgroundBlur", settings.backgroundBlur.toDouble())
@@ -109,6 +110,7 @@ class BackupManager(
 
             root.optJSONObject("settings")?.let { s ->
                 settingsRepo.restoreFromBackup(
+                    deviceUiMode = s.optString("deviceUiMode", ""),
                     glassOpacity = s.optDouble("glassOpacity", 0.18).toFloat(),
                     backgroundDim = s.optDouble("backgroundDim", 0.56).toFloat(),
                     backgroundBlur = s.optDouble("backgroundBlur", 0.0).toFloat(),

@@ -1,5 +1,8 @@
 package com.zuekotv.app.ui.screens
 
+import android.text.format.DateFormat
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +17,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -29,16 +33,28 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.zuekotv.app.R
 import com.zuekotv.app.data.local.MediaItemEntity
 import com.zuekotv.app.data.local.WatchProgressEntity
+import com.zuekotv.app.data.model.WeatherConditionKind
+import com.zuekotv.app.data.model.WeatherInfo
 import com.zuekotv.app.ui.components.GlassButton
 import com.zuekotv.app.ui.components.GlassFocusableCard
 import com.zuekotv.app.ui.components.GlassIconButton
@@ -46,6 +62,8 @@ import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.MediaArtwork
 import com.zuekotv.app.ui.components.ZuekoIcons
 import com.zuekotv.app.ui.player.formatDurationMs
+import com.zuekotv.app.ui.theme.LocalIsTvDevice
+import com.zuekotv.app.ui.theme.ZuekoAmber
 import com.zuekotv.app.ui.theme.ZuekoCyan
 import com.zuekotv.app.ui.theme.ZuekoRose
 import com.zuekotv.app.ui.theme.ZuekoSky
@@ -53,6 +71,10 @@ import com.zuekotv.app.ui.theme.ZuekoTextMuted
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoViolet
 import com.zuekotv.app.ui.viewmodel.AppDestination
+import kotlinx.coroutines.delay
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -66,6 +88,7 @@ fun HomeScreen(
     movieCount: Int,
     seriesCount: Int,
     sourceCount: Int,
+    weatherInfo: WeatherInfo?,
     onNavigate: (AppDestination) -> Unit,
     onPlayItem: (MediaItemEntity) -> Unit,
     onOpenDetail: (MediaItemEntity) -> Unit,
@@ -75,15 +98,17 @@ fun HomeScreen(
     onOpenWhatToWatchAi: () -> Unit,
     onLoadDemoCatalog: () -> Unit
 ) {
-    val config = androidx.compose.ui.platform.LocalConfiguration.current
-    val isPortrait = config.screenWidthDp < 600 && config.screenHeightDp > config.screenWidthDp
+    val config = LocalConfiguration.current
+    val isTv = LocalIsTvDevice.current
+    val isPortrait = !isTv && config.screenWidthDp < 600 && config.screenHeightDp > config.screenWidthDp
+    val isWideHeader = isTv || config.screenWidthDp >= 860
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // 1. Header + "¿Qué veo hoy?" + QR Celular Button
+        // 1. Header with Transparent ZUEKO TV Logo + Live Clock/Date/Weather Pill + "¿Qué veo hoy?" & "QR Celular"
         item {
             if (isPortrait) {
                 Column(
@@ -91,15 +116,16 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "ZUEKO TV",
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 3.sp,
-                            color = Color.White,
-                            maxLines = 1,
-                            softWrap = false
+                        Image(
+                            painter = painterResource(id = R.drawable.zueko_logo),
+                            contentDescription = "ZUEKO TV",
+                            contentScale = ContentScale.Fit,
+                            alignment = Alignment.CenterStart,
+                            modifier = Modifier
+                                .height(56.dp)
+                                .widthIn(max = 210.dp)
                         )
+                        Spacer(Modifier.height(2.dp))
                         Text(
                             text = "IPTV • VOD • Series (M3U)",
                             fontSize = 12.sp,
@@ -109,6 +135,9 @@ fun HomeScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+
+                    LiveClockWeatherGlassPill(weatherInfo = weatherInfo)
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -128,28 +157,86 @@ fun HomeScreen(
                         )
                     }
                 }
-            } else {
+            } else if (isWideHeader) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "ZUEKO TV",
-                            fontSize = 28.sp,
-                            fontWeight = FontWeight.Black,
-                            letterSpacing = 3.sp,
-                            color = Color.White,
-                            maxLines = 1,
-                            softWrap = false
+                    Row(
+                        modifier = Modifier.weight(1f, fill = false),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        Column {
+                            Image(
+                                painter = painterResource(id = R.drawable.zueko_logo),
+                                contentDescription = "ZUEKO TV",
+                                contentScale = ContentScale.Fit,
+                                alignment = Alignment.CenterStart,
+                                modifier = Modifier
+                                    .height(if (isTv) 62.dp else 56.dp)
+                                    .widthIn(max = if (isTv) 185.dp else 170.dp)
+                            )
+                            Text(
+                                text = "IPTV • VOD • Series (M3U)",
+                                fontSize = 11.sp,
+                                color = ZuekoCyan,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
+                            )
+                        }
+
+                        LiveClockWeatherGlassPill(weatherInfo = weatherInfo)
+                    }
+
+                    Spacer(Modifier.width(10.dp))
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassButton(
+                            text = "¿Qué veo hoy?",
+                            icon = ZuekoIcons.Sparkles,
+                            accent = true,
+                            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 10.dp),
+                            onClick = onOpenWhatToWatchAi
                         )
-                        Text(
-                            text = "IPTV • VOD • Series (M3U)",
-                            fontSize = 12.sp,
-                            color = ZuekoCyan,
-                            fontWeight = FontWeight.Medium
+                        GlassButton(
+                            text = "QR Celular",
+                            icon = ZuekoIcons.QrCode,
+                            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 10.dp),
+                            onClick = onOpenQrMagic
                         )
+                    }
+                }
+            } else {
+                // Compact landscape phone/tablet (<860dp): 2 clean rows so nothing ever overlaps
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column {
+                            Image(
+                                painter = painterResource(id = R.drawable.zueko_logo),
+                                contentDescription = "ZUEKO TV",
+                                contentScale = ContentScale.Fit,
+                                alignment = Alignment.CenterStart,
+                                modifier = Modifier
+                                    .height(52.dp)
+                                    .widthIn(max = 175.dp)
+                            )
+                            Text(
+                                text = "IPTV • VOD • Series (M3U)",
+                                fontSize = 11.sp,
+                                color = ZuekoCyan,
+                                fontWeight = FontWeight.Medium
+                            )
+                        }
+                        LiveClockWeatherGlassPill(weatherInfo = weatherInfo)
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -233,6 +320,7 @@ fun HomeScreen(
                         items(searchResults, key = { it.streamKey }) { item ->
                             CompactMediaCard(
                                 item = item,
+                                isTv = isTv,
                                 onClick = {
                                     if (item.streamUrl.isBlank()) onOpenDetail(item) else onPlayItem(item)
                                 }
@@ -323,6 +411,7 @@ fun HomeScreen(
             )
         }
         item {
+            val tileWidth = if (isTv) 222.dp else 210.dp
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(14.dp),
@@ -334,7 +423,7 @@ fun HomeScreen(
                     accentColor = ZuekoCyan,
                     icon = ZuekoIcons.LiveTv,
                     onClick = { onNavigate(AppDestination.LIVE_TV) },
-                    modifier = Modifier.width(210.dp)
+                    modifier = Modifier.width(tileWidth)
                 )
                 QuickAccessGlassTile(
                     title = "Películas (VOD)",
@@ -342,7 +431,7 @@ fun HomeScreen(
                     accentColor = ZuekoSky,
                     icon = ZuekoIcons.Movie,
                     onClick = { onNavigate(AppDestination.MOVIES) },
-                    modifier = Modifier.width(210.dp)
+                    modifier = Modifier.width(tileWidth)
                 )
                 QuickAccessGlassTile(
                     title = "Series",
@@ -350,7 +439,7 @@ fun HomeScreen(
                     accentColor = ZuekoViolet,
                     icon = ZuekoIcons.Series,
                     onClick = { onNavigate(AppDestination.SERIES) },
-                    modifier = Modifier.width(210.dp)
+                    modifier = Modifier.width(tileWidth)
                 )
                 QuickAccessGlassTile(
                     title = "Listas",
@@ -358,7 +447,7 @@ fun HomeScreen(
                     accentColor = ZuekoCyan,
                     icon = ZuekoIcons.Playlists,
                     onClick = { onNavigate(AppDestination.SOURCES) },
-                    modifier = Modifier.width(210.dp)
+                    modifier = Modifier.width(tileWidth)
                 )
             }
         }
@@ -382,11 +471,137 @@ fun HomeScreen(
                     items(favorites, key = { it.streamKey }) { fav ->
                         CompactMediaCard(
                             item = fav,
+                            isTv = isTv,
                             onClick = {
                                 if (fav.streamUrl.isBlank()) onOpenDetail(fav) else onPlayItem(fav)
                             }
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Compact Liquid Glass Live Time, Spanish Date ("Jue, 3 dic") & IP-Weather ("18°C · Bogotá") pill.
+ * Auto-updates clock every minute; cleanly hides temperature if offline while keeping Time & Date visible.
+ */
+@Composable
+private fun LiveClockWeatherGlassPill(
+    weatherInfo: WeatherInfo?,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            val delayToNextMinute = (60_000L - (nowMs % 60_000L)).coerceIn(1_000L, 60_000L)
+            delay(delayToNextMinute)
+        }
+    }
+
+    val is24Hour = DateFormat.is24HourFormat(context)
+    val esLocale = remember { Locale("es", "ES") }
+
+    val timeText = remember(nowMs / 60_000L, is24Hour) {
+        val pattern = if (is24Hour) "HH:mm" else "h:mm a"
+        SimpleDateFormat(pattern, esLocale).format(Date(nowMs))
+    }
+
+    val dateText = remember(nowMs / 60_000L) {
+        val rawDay = SimpleDateFormat("EEE", esLocale).format(Date(nowMs))
+            .replace(".", "")
+            .trim()
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(esLocale) else it.toString() }
+        val dayNum = SimpleDateFormat("d", esLocale).format(Date(nowMs))
+        val rawMonth = SimpleDateFormat("MMM", esLocale).format(Date(nowMs))
+            .replace(".", "")
+            .trim()
+            .lowercase(esLocale)
+        "$rawDay, $dayNum $rawMonth"
+    }
+
+    GlassPanel(
+        shape = RoundedCornerShape(16.dp),
+        extraOpacityBoost = 0.14f,
+        modifier = modifier
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 13.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Text(
+                    text = timeText,
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = "•",
+                    color = ZuekoCyan,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = dateText,
+                    color = ZuekoTextSecondary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+            }
+
+            if (weatherInfo != null) {
+                Box(
+                    modifier = Modifier
+                        .width(1.dp)
+                        .height(16.dp)
+                        .background(Color.White.copy(alpha = 0.22f))
+                )
+
+                val (weatherIcon, weatherTint) = when (weatherInfo.condition) {
+                    WeatherConditionKind.SUN -> ZuekoIcons.WeatherSun to ZuekoAmber
+                    WeatherConditionKind.NIGHT -> ZuekoIcons.WeatherNight to ZuekoViolet
+                    WeatherConditionKind.CLOUD -> ZuekoIcons.WeatherCloud to ZuekoSky
+                    WeatherConditionKind.RAIN -> ZuekoIcons.WeatherRain to ZuekoCyan
+                    WeatherConditionKind.SNOW -> ZuekoIcons.WeatherSnow to Color.White
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    Icon(
+                        imageVector = weatherIcon,
+                        contentDescription = null,
+                        tint = weatherTint,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    val weatherLabel = if (weatherInfo.city.isNotBlank()) {
+                        "${weatherInfo.temperatureC}°C · ${weatherInfo.city}"
+                    } else {
+                        "${weatherInfo.temperatureC}°C"
+                    }
+                    Text(
+                        text = weatherLabel,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.widthIn(max = 145.dp)
+                    )
                 }
             }
         }
@@ -459,11 +674,12 @@ private fun ContinueWatchingCard(
 @Composable
 private fun CompactMediaCard(
     item: MediaItemEntity,
+    isTv: Boolean = false,
     onClick: () -> Unit
 ) {
     GlassFocusableCard(
         onClick = onClick,
-        modifier = Modifier.width(156.dp)
+        modifier = Modifier.width(if (isTv) 170.dp else 156.dp)
     ) {
         Column {
             MediaArtwork(
@@ -471,14 +687,14 @@ private fun CompactMediaCard(
                 title = item.title,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(195.dp)
+                    .height(if (isTv) 210.dp else 195.dp)
             )
             Column(modifier = Modifier.padding(10.dp)) {
                 Text(
                     text = item.cleanTitle.ifBlank { item.title },
                     color = Color.White,
                     fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
+                    fontSize = if (isTv) 14.sp else 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )

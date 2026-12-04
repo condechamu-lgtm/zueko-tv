@@ -1,6 +1,7 @@
 package com.zuekotv.app
 
 import android.app.PictureInPictureParams
+import android.content.pm.ActivityInfo
 import android.content.res.Configuration
 import android.os.Build
 import android.os.Bundle
@@ -12,6 +13,8 @@ import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -45,12 +48,15 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.zuekotv.app.data.model.DeviceUiMode
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.ui.components.CosmicBackgroundLayer
 import com.zuekotv.app.ui.components.GlassFocusableCard
@@ -70,8 +76,10 @@ import com.zuekotv.app.ui.screens.SettingsScreen
 import com.zuekotv.app.ui.screens.SourcesScreen
 import com.zuekotv.app.ui.screens.WhatToWatchAiDialog
 import com.zuekotv.app.ui.splash.CometSplashScreen
+import com.zuekotv.app.ui.splash.DeviceModeSetupScreen
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoCyan
+import com.zuekotv.app.ui.theme.ZuekoSpaceDark
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoTheme
 import com.zuekotv.app.ui.viewmodel.AppDestination
@@ -88,10 +96,27 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val settings by viewModel.settings.collectAsStateWithLifecycle()
+            val activePlayback by viewModel.activePlayback.collectAsStateWithLifecycle()
+
+            // Enforce landscape lock in TV mode and flexible rotation in Mobile/Tablet mode
+            LaunchedEffect(settings.deviceUiMode, activePlayback != null) {
+                if (activePlayback == null) {
+                    when (settings.deviceUiMode) {
+                        DeviceUiMode.TV -> {
+                            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                        }
+                        DeviceUiMode.MOBILE -> {
+                            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                        }
+                        DeviceUiMode.UNSET -> Unit
+                    }
+                }
+            }
 
             ZuekoTheme(
                 glassOpacity = settings.glassOpacity,
-                enableRealBlur = settings.enableRealBlurAndroid12
+                enableRealBlur = settings.enableRealBlurAndroid12,
+                deviceUiMode = settings.deviceUiMode
             ) {
                 ZuekoRootApp(viewModel = viewModel)
             }
@@ -101,7 +126,9 @@ class MainActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         val playing = viewModel.activePlayback.value != null
-        val isTv = packageManager.hasSystemFeature("android.software.leanback")
+        val uiMode = viewModel.settings.value.deviceUiMode
+        val isTv = uiMode == DeviceUiMode.TV ||
+            (uiMode == DeviceUiMode.UNSET && packageManager.hasSystemFeature("android.software.leanback"))
         if (playing && !isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val params = PictureInPictureParams.Builder()
                 .setAspectRatio(Rational(16, 9))
@@ -127,6 +154,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val activePlayback by viewModel.activePlayback.collectAsStateWithLifecycle()
     val isInPipMode by viewModel.isInPipMode.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+    val weatherInfo by viewModel.weatherInfo.collectAsStateWithLifecycle()
 
     val sources by viewModel.sources.collectAsStateWithLifecycle()
     val liveCount by viewModel.liveCount.collectAsStateWithLifecycle()
@@ -181,7 +209,30 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
         }
     }
 
-    // 1. Fullscreen Pro Player when active
+    // 1. Immersive Video + Transparent ZUEKO TV Logo Intro Splash
+    if (showSplash) {
+        CometSplashScreen(onFinished = { viewModel.dismissSplash() })
+        return
+    }
+
+    // Wait until DataStore finishes initial read before deciding whether to show first-run selector
+    if (!settings.isLoaded) {
+        Box(modifier = Modifier.fillMaxSize().background(ZuekoSpaceDark))
+        return
+    }
+
+    // 2. First-run Device Mode Selector (Celular / Tablet vs. Televisor / Google TV)
+    if (settings.deviceUiMode == DeviceUiMode.UNSET) {
+        DeviceModeSetupScreen(
+            settings = settings,
+            onSelectMode = { chosen ->
+                viewModel.selectDeviceUiMode(chosen, showToastFeedback = true)
+            }
+        )
+        return
+    }
+
+    // 3. Fullscreen Pro Player when active
     val currentPlay = activePlayback
     if (currentPlay != null) {
         ProPlayerScreen(
@@ -205,7 +256,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val hasActiveModal = detailItem != null || qrUrl.isNotBlank() || showPinDialog || showAiDialog || availableUpdate != null
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 2. Cached 60 FPS Cosmic / Bundled / Custom Background + adaptive Navigation Layout
+        // 4. Cached 60 FPS Cosmic / Bundled / Custom Background + adaptive Navigation Layout
         Box(modifier = Modifier.fillMaxSize().optionalKeyPanelBlur(hasActiveModal)) {
             CosmicBackgroundLayer(settings = settings)
 
@@ -224,6 +275,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                             destination = destination,
                             viewModel = viewModel,
                             settings = settings,
+                            weatherInfo = weatherInfo,
                             sources = sources,
                             isSyncing = isSyncing,
                             liveCount = liveCount,
@@ -264,6 +316,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                             destination = destination,
                             viewModel = viewModel,
                             settings = settings,
+                            weatherInfo = weatherInfo,
                             sources = sources,
                             isSyncing = isSyncing,
                             liveCount = liveCount,
@@ -299,7 +352,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             }
         }
 
-        // 3. Modals & Dialogs
+        // 5. Modals & Dialogs
         detailItem?.let { item ->
             MediaDetailDialog(
                 item = item,
@@ -347,7 +400,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
-        // 4. Floating Liquid Glass Toast Notification
+        // 6. Floating Liquid Glass Toast Notification
         AnimatedVisibility(
             visible = toastMessage != null,
             enter = fadeIn(),
@@ -366,11 +419,6 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                 )
             }
         }
-
-        // 5. Native 2s Cosmic Comet Splash Overlay
-        if (showSplash) {
-            CometSplashScreen(onFinished = { viewModel.dismissSplash() })
-        }
     }
 }
 
@@ -379,6 +427,7 @@ private fun DestinationHost(
     destination: AppDestination,
     viewModel: MainViewModel,
     settings: com.zuekotv.app.data.prefs.AppSettingsState,
+    weatherInfo: com.zuekotv.app.data.model.WeatherInfo?,
     sources: List<com.zuekotv.app.data.local.PlaylistSourceEntity>,
     isSyncing: Boolean,
     liveCount: Int,
@@ -416,6 +465,7 @@ private fun DestinationHost(
             movieCount = movieCount,
             seriesCount = seriesCount,
             sourceCount = sources.size,
+            weatherInfo = weatherInfo,
             onNavigate = { viewModel.navigateTo(it) },
             onPlayItem = { viewModel.playMediaItem(it) },
             onOpenDetail = { viewModel.openItemDetail(it) },
@@ -486,6 +536,7 @@ private fun DestinationHost(
         AppDestination.SETTINGS -> SettingsScreen(
             settings = settings,
             isCheckingUpdate = isCheckingUpdate,
+            onSelectDeviceUiMode = { viewModel.selectDeviceUiMode(it, showToastFeedback = true) },
             onUpdateGlassOpacity = { viewModel.updateGlassOpacity(it) },
             onUpdateBackgroundDim = { viewModel.updateBackgroundDim(it) },
             onUpdateBackgroundBlur = { viewModel.updateBackgroundBlur(it) },
@@ -535,13 +586,14 @@ private fun LiquidSideNavigation(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = "ZUEKO TV",
-                color = Color.White,
-                fontWeight = FontWeight.Black,
-                fontSize = 19.sp,
-                letterSpacing = 2.sp,
-                modifier = Modifier.padding(horizontal = 8.dp, vertical = 8.dp)
+            Image(
+                painter = painterResource(id = R.drawable.zueko_logo),
+                contentDescription = "ZUEKO TV",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(54.dp)
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
             )
             Spacer(Modifier.height(4.dp))
 

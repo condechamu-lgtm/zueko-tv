@@ -1,79 +1,24 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    xmlns:aapt="http://schemas.android.com/aapt"
-    android:width="320dp"
-    android:height="180dp"
-    android:viewportWidth="320"
-    android:viewportHeight="180">
-
-    <!-- Deep cosmic space background -->
-    <path android:pathData="M0,0h320v180h-320z">
-        <aapt:attr name="android:fillColor">
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <size
+                android:width="320dp"
+                android:height="180dp" />
             <gradient
-                android:endX="320"
-                android:endY="180"
-                android:startX="0"
-                android:startY="0"
-                android:type="linear">
-                <item android:color="#FF040714" android:offset="0.0" />
-                <item android:color="#FF0C1433" android:offset="0.55" />
-                <item android:color="#FF160B2E" android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- Distant stars -->
-    <path android:fillColor="#99FFFFFF" android:pathData="M34,28m-1.5,0a1.5,1.5 0,1 1,3 0a1.5,1.5 0,1 1,-3 0" />
-    <path android:fillColor="#CC38BDF8" android:pathData="M82,42m-2,0a2,2 0,1 1,4 0a2,2 0,1 1,-4 0" />
-    <path android:fillColor="#88FFFFFF" android:pathData="M268,32m-1.5,0a1.5,1.5 0,1 1,3 0a1.5,1.5 0,1 1,-3 0" />
-    <path android:fillColor="#CCA855F7" android:pathData="M290,76m-2,0a2,2 0,1 1,4 0a2,2 0,1 1,-4 0" />
-    <path android:fillColor="#77FFFFFF" android:pathData="M56,144m-1.5,0a1.5,1.5 0,1 1,3 0a1.5,1.5 0,1 1,-3 0" />
-    <path android:fillColor="#AA38BDF8" android:pathData="M244,148m-1.8,0a1.8,1.8 0,1 1,3.6 0a1.8,1.8 0,1 1,-3.6 0" />
-
-    <!-- Diagonal luminous comet trail -->
-    <path android:pathData="M22,18 L242,132 L236,142 L18,22 Z">
-        <aapt:attr name="android:fillColor">
-            <gradient
-                android:endX="242"
-                android:endY="137"
-                android:startX="20"
-                android:startY="20"
-                android:type="linear">
-                <item android:color="#00A855F7" android:offset="0.0" />
-                <item android:color="#668B5CF6" android:offset="0.45" />
-                <item android:color="#CC00F0FF" android:offset="0.85" />
-                <item android:color="#FFFFFFFF" android:offset="1.0" />
-            </gradient>
-        </aapt:attr>
-    </path>
-
-    <!-- Comet head glow -->
-    <path android:fillColor="#4400F0FF" android:pathData="M240,136m-14,0a14,14 0,1 1,28 0a14,14 0,1 1,-28 0" />
-    <path android:fillColor="#FFFFFFFF" android:pathData="M240,136m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
-
-    <!-- Liquid Glass Central Emblem Card -->
-    <path
-        android:fillColor="#331E293B"
-        android:pathData="M68,48 L252,48 Q266,48 266,62 L266,118 Q266,132 252,132 L68,132 Q54,132 54,118 L54,62 Q54,48 68,48 Z"
-        android:strokeColor="#6638BDF8"
-        android:strokeWidth="1.5" />
-
-    <!-- Stylized Z + Play emblem inside banner -->
-    <path
-        android:fillColor="#FF00F0FF"
-        android:pathData="M82,68 L122,68 L122,77 L96,103 L122,103 L122,112 L82,112 L82,103 L108,77 L82,77 Z" />
-    <path
-        android:fillColor="#FFA855F7"
-        android:pathData="M136,68 L170,90 L136,112 Z" />
-
-    <!-- Accent TV bars -->
-    <path
-        android:fillColor="#FFFFFFFF"
-        android:pathData="M182,74 L242,74 L242,82 L182,82 Z" />
-    <path
-        android:fillColor="#CC38BDF8"
-        android:pathData="M182,89 L230,89 L230,96 L182,96 Z" />
-    <path
-        android:fillColor="#99CBD5E1"
-        android:pathData="M182,103 L218,103 L218,109 L182,109 Z" />
-</vector>
+                android:angle="315"
+                android:endColor="#FF24194A"
+                android:startColor="#FF120E29"
+                android:type="linear" />
+        </shape>
+    </item>
+    <item
+        android:bottom="20dp"
+        android:left="34dp"
+        android:right="34dp"
+        android:top="20dp">
+        <bitmap
+            android:gravity="center"
+            android:src="@drawable/zueko_logo" />
+    </item>
+</layer-list>

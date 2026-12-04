@@ -20,6 +20,7 @@ import com.zuekotv.app.data.parser.M3uStreamingParser
 import com.zuekotv.app.data.parser.XmlTvParser
 import com.zuekotv.app.data.prefs.AppSettingsRepository
 import com.zuekotv.app.data.updater.AppUpdater
+import com.zuekotv.app.data.weather.WeatherService
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
@@ -44,6 +45,7 @@ class ZuekoRepository(private val context: Context) {
     val settingsRepo = AppSettingsRepository(context)
     val groqAiService = GroqAiService(httpClient)
     val appUpdater = AppUpdater(context, httpClient)
+    val weatherService = WeatherService(httpClient)
     val backupManager = BackupManager(dao, settingsRepo)
 
     // --- Reactive Flows ---

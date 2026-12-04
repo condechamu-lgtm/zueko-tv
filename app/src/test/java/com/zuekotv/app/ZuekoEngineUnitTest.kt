@@ -135,4 +135,40 @@ class ZuekoEngineUnitTest {
         )
         assertEquals("IPTVSmartersPro", fallbackSpec.userAgent)
     }
+
+    @Test
+    fun weatherService_mapsWmoCodesDayNightAndEnforces30MinuteCacheTtl() {
+        assertEquals(
+            com.zuekotv.app.data.model.WeatherConditionKind.SUN,
+            com.zuekotv.app.data.weather.WeatherService.mapWeatherCondition(0, isDay = true)
+        )
+        assertEquals(
+            com.zuekotv.app.data.model.WeatherConditionKind.NIGHT,
+            com.zuekotv.app.data.weather.WeatherService.mapWeatherCondition(0, isDay = false)
+        )
+        assertEquals(
+            com.zuekotv.app.data.model.WeatherConditionKind.CLOUD,
+            com.zuekotv.app.data.weather.WeatherService.mapWeatherCondition(3, isDay = true)
+        )
+        assertEquals(
+            com.zuekotv.app.data.model.WeatherConditionKind.RAIN,
+            com.zuekotv.app.data.weather.WeatherService.mapWeatherCondition(61, isDay = true)
+        )
+        assertEquals(
+            com.zuekotv.app.data.model.WeatherConditionKind.SNOW,
+            com.zuekotv.app.data.weather.WeatherService.mapWeatherCondition(73, isDay = false)
+        )
+
+        val t0 = 1_700_000_000_000L
+        assertTrue(com.zuekotv.app.data.weather.WeatherService.isCacheFresh(t0, t0 + 15 * 60_000L))
+        assertTrue(!com.zuekotv.app.data.weather.WeatherService.isCacheFresh(t0, t0 + 31 * 60_000L))
+        assertEquals(
+            listOf(
+                com.zuekotv.app.data.model.DeviceUiMode.UNSET,
+                com.zuekotv.app.data.model.DeviceUiMode.MOBILE,
+                com.zuekotv.app.data.model.DeviceUiMode.TV
+            ),
+            com.zuekotv.app.data.model.DeviceUiMode.entries
+        )
+    }
 }

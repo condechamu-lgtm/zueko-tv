@@ -12,7 +12,10 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.zuekotv.app.data.ai.GroqAiService
 import com.zuekotv.app.data.model.BundledWallpaper
+import com.zuekotv.app.data.model.DeviceUiMode
 import com.zuekotv.app.data.model.PresetWallpaper
+import com.zuekotv.app.data.model.WeatherConditionKind
+import com.zuekotv.app.data.model.WeatherInfo
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 import java.security.MessageDigest
@@ -20,6 +23,8 @@ import java.security.MessageDigest
 private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(name = "zueko_settings")
 
 data class AppSettingsState(
+    val isLoaded: Boolean = false,
+    val deviceUiMode: DeviceUiMode = DeviceUiMode.UNSET,
     val glassOpacity: Float = 0.18f,
     val backgroundDim: Float = 0.56f,
     val backgroundBlur: Float = 0.0f, // 0% sharp by default!
@@ -36,14 +41,31 @@ data class AppSettingsState(
     val autoCheckUpdates: Boolean = true,
     val autoSyncHours: Int = 12,
     val lastLiveStreamKey: String = "",
-    val previousLiveStreamKey: String = ""
+    val previousLiveStreamKey: String = "",
+    val cachedWeatherTempC: Int? = null,
+    val cachedWeatherCity: String = "",
+    val cachedWeatherCondition: WeatherConditionKind = WeatherConditionKind.SUN,
+    val cachedWeatherFetchedAtMs: Long = 0L
 ) {
     val hasParentalPin: Boolean get() = parentalPinHash.isNotBlank()
+
+    val persistedWeatherInfo: WeatherInfo?
+        get() = cachedWeatherTempC?.let { temp ->
+            if (cachedWeatherFetchedAtMs > 0L) {
+                WeatherInfo(
+                    temperatureC = temp,
+                    city = cachedWeatherCity,
+                    condition = cachedWeatherCondition,
+                    fetchedAtMs = cachedWeatherFetchedAtMs
+                )
+            } else null
+        }
 }
 
 class AppSettingsRepository(private val context: Context) {
 
     private object Keys {
+        val DEVICE_UI_MODE = stringPreferencesKey("device_ui_mode")
         val GLASS_OPACITY = floatPreferencesKey("glass_opacity")
         val BACKGROUND_DIM = floatPreferencesKey("background_dim")
         val BACKGROUND_BLUR = floatPreferencesKey("background_blur")
@@ -61,9 +83,17 @@ class AppSettingsRepository(private val context: Context) {
         val AUTO_SYNC_HOURS = intPreferencesKey("auto_sync_hours")
         val LAST_LIVE_KEY = stringPreferencesKey("last_live_stream_key")
         val PREV_LIVE_KEY = stringPreferencesKey("prev_live_stream_key")
+        val WEATHER_TEMP_C = intPreferencesKey("weather_temp_c")
+        val WEATHER_CITY = stringPreferencesKey("weather_city")
+        val WEATHER_CONDITION = stringPreferencesKey("weather_condition")
+        val WEATHER_FETCHED_AT = longPreferencesKey("weather_fetched_at")
     }
 
     val settingsFlow: Flow<AppSettingsState> = context.dataStore.data.map { prefs ->
+        val modeName = prefs[Keys.DEVICE_UI_MODE] ?: DeviceUiMode.UNSET.name
+        val uiMode = runCatching { DeviceUiMode.valueOf(modeName) }
+            .getOrDefault(DeviceUiMode.UNSET)
+
         val presetName = prefs[Keys.PRESET_WALLPAPER] ?: PresetWallpaper.COSMIC_NEBULA.name
         val preset = runCatching { PresetWallpaper.valueOf(presetName) }
             .getOrDefault(PresetWallpaper.COSMIC_NEBULA)
@@ -83,7 +113,13 @@ class AppSettingsRepository(private val context: Context) {
             storedGroqModel
         }
 
+        val weatherCondName = prefs[Keys.WEATHER_CONDITION] ?: WeatherConditionKind.SUN.name
+        val weatherCond = runCatching { WeatherConditionKind.valueOf(weatherCondName) }
+            .getOrDefault(WeatherConditionKind.SUN)
+
         AppSettingsState(
+            isLoaded = true,
+            deviceUiMode = uiMode,
             glassOpacity = (prefs[Keys.GLASS_OPACITY] ?: 0.18f).coerceIn(0.06f, 0.55f),
             backgroundDim = (prefs[Keys.BACKGROUND_DIM] ?: 0.56f).coerceIn(0.05f, 0.94f),
             backgroundBlur = (prefs[Keys.BACKGROUND_BLUR] ?: 0.0f).coerceIn(0.0f, 1.0f),
@@ -100,8 +136,25 @@ class AppSettingsRepository(private val context: Context) {
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             autoSyncHours = prefs[Keys.AUTO_SYNC_HOURS] ?: 12,
             lastLiveStreamKey = prefs[Keys.LAST_LIVE_KEY] ?: "",
-            previousLiveStreamKey = prefs[Keys.PREV_LIVE_KEY] ?: ""
+            previousLiveStreamKey = prefs[Keys.PREV_LIVE_KEY] ?: "",
+            cachedWeatherTempC = prefs[Keys.WEATHER_TEMP_C],
+            cachedWeatherCity = prefs[Keys.WEATHER_CITY] ?: "",
+            cachedWeatherCondition = weatherCond,
+            cachedWeatherFetchedAtMs = prefs[Keys.WEATHER_FETCHED_AT] ?: 0L
         )
+    }
+
+    suspend fun setDeviceUiMode(mode: DeviceUiMode) {
+        context.dataStore.edit { it[Keys.DEVICE_UI_MODE] = mode.name }
+    }
+
+    suspend fun saveCachedWeather(info: WeatherInfo) {
+        context.dataStore.edit {
+            it[Keys.WEATHER_TEMP_C] = info.temperatureC
+            it[Keys.WEATHER_CITY] = info.city
+            it[Keys.WEATHER_CONDITION] = info.condition.name
+            it[Keys.WEATHER_FETCHED_AT] = info.fetchedAtMs
+        }
     }
 
     suspend fun setGlassOpacity(value: Float) {
@@ -191,6 +244,7 @@ class AppSettingsRepository(private val context: Context) {
     }
 
     suspend fun restoreFromBackup(
+        deviceUiMode: String = "",
         glassOpacity: Float,
         backgroundDim: Float,
         backgroundBlur: Float,
@@ -201,6 +255,13 @@ class AppSettingsRepository(private val context: Context) {
         autoSyncHours: Int
     ) {
         context.dataStore.edit { prefs ->
+            if (deviceUiMode.isNotBlank()) {
+                runCatching { DeviceUiMode.valueOf(deviceUiMode) }.getOrNull()?.let { mode ->
+                    if (mode != DeviceUiMode.UNSET) {
+                        prefs[Keys.DEVICE_UI_MODE] = mode.name
+                    }
+                }
+            }
             prefs[Keys.GLASS_OPACITY] = glassOpacity.coerceIn(0.06f, 0.55f)
             prefs[Keys.BACKGROUND_DIM] = backgroundDim.coerceIn(0.05f, 0.94f)
             prefs[Keys.BACKGROUND_BLUR] = backgroundBlur.coerceIn(0.0f, 1.0f)

@@ -1,8 +1,11 @@
 package com.zuekotv.app.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -22,12 +25,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -54,8 +63,11 @@ import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.zuekotv.app.BuildConfig
 import com.zuekotv.app.data.ai.GroqAiService
+import com.zuekotv.app.data.local.PlaylistSourceEntity
 import com.zuekotv.app.data.local.VodAddonEntity
 import com.zuekotv.app.data.model.AddonDiagnosticResult
+import com.zuekotv.app.data.model.AddonQuickPingState
+import com.zuekotv.app.data.model.AtmosphereWallpaperItem
 import com.zuekotv.app.data.model.BufferProfile
 import com.zuekotv.app.data.model.BundledWallpaper
 import com.zuekotv.app.data.model.DeviceUiMode
@@ -63,6 +75,8 @@ import com.zuekotv.app.data.model.PreferredAudioLang
 import com.zuekotv.app.data.model.PreferredSubtitleLang
 import com.zuekotv.app.data.model.PresetWallpaper
 import com.zuekotv.app.data.model.RandomWallpaperInterval
+import com.zuekotv.app.data.model.SettingsHubSubTab
+import com.zuekotv.app.data.model.UserAgentPreset
 import com.zuekotv.app.data.prefs.AppSettingsState
 import com.zuekotv.app.data.stremio.VodCatalogAddonEngine
 import com.zuekotv.app.ui.components.GlassButton
@@ -87,15 +101,33 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
-import android.content.ClipboardManager
-import android.content.Context
-import androidx.compose.material3.CircularProgressIndicator
-import com.zuekotv.app.data.model.AddonQuickPingState
-
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: AppSettingsState,
+    activeHubTab: SettingsHubSubTab = SettingsHubSubTab.STREMIO_ADDONS,
+    onSelectHubTab: (SettingsHubSubTab) -> Unit = {},
+    // M3U Sources Hub props
+    m3uSources: List<PlaylistSourceEntity> = emptyList(),
+    isSyncingM3u: Boolean = false,
+    isCleaningM3uWithAi: Boolean = false,
+    onAddM3uUrl: (name: String, url: String, epgUrl: String, ua: UserAgentPreset, customUa: String, autoHours: Int) -> Unit = { _, _, _, _, _, _ -> },
+    onAddM3uFile: (name: String, uri: Uri, ua: UserAgentPreset, customUa: String) -> Unit = { _, _, _, _ -> },
+    onSyncM3uSource: (PlaylistSourceEntity) -> Unit = {},
+    onRenameM3uSource: (Long, String) -> Unit = { _, _ -> },
+    onToggleEnableM3uSource: (PlaylistSourceEntity) -> Unit = {},
+    onToggleLockM3uSource: (PlaylistSourceEntity) -> Unit = {},
+    onDeleteM3uSource: (Long) -> Unit = {},
+    onAutoCleanM3uWithAi: () -> Unit = {},
+    // Dynamic Backgrounds Catalog & Torrent Cache limit
+    atmosphereCatalog: List<AtmosphereWallpaperItem> = emptyList(),
+    onUploadCustomGalleryWallpaper: (Uri) -> Unit = {},
+    onSelectSpecificAtmosphereItem: (AtmosphereWallpaperItem) -> Unit = {},
+    onToggleWallpaperInRotation: (String) -> Unit = {},
+    onDeleteCustomGalleryPhoto: (String) -> Unit = {},
+    onLockCurrentBackground: () -> Unit = {},
+    onSelectTorrentMaxCacheMb: (Int) -> Unit = {},
+    // Existing Addons, Player & System props
     vodAddons: List<VodAddonEntity>,
     addonDiagnostics: Map<Long, AddonDiagnosticResult>,
     addonQuickPing: AddonQuickPingState = AddonQuickPingState(),
@@ -165,10 +197,16 @@ fun SettingsScreen(
         onRefreshTorrentCacheSize()
     }
 
-    val galleryLauncher = rememberLauncherForActivityResult(
+    val photoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) onUploadCustomGalleryWallpaper(uri)
+    }
+
+    val legacyGalleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
-        if (uri != null) onImportGalleryWallpaper(uri)
+        if (uri != null) onUploadCustomGalleryWallpaper(uri)
     }
 
     val exportBackupLauncher = rememberLauncherForActivityResult(
@@ -201,7 +239,7 @@ fun SettingsScreen(
 
     LaunchedEffect(focusVodAddonsTrigger) {
         if (focusVodAddonsTrigger > 0) {
-            listState.animateScrollToItem(2)
+            onSelectHubTab(SettingsHubSubTab.STREMIO_ADDONS)
             delay(120L)
             if (isTv) {
                 runCatching { addonQrFocusRequester.requestFocus() }
@@ -213,6 +251,10 @@ fun SettingsScreen(
         settings.customWallpaperPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
     }
 
+    val customGalleryItems = remember(atmosphereCatalog) {
+        atmosphereCatalog.filter { it.isCustomPhoto }
+    }
+
     val bundledRows = remember(gridColumns) {
         BundledWallpaper.entries.chunked(gridColumns)
     }
@@ -222,865 +264,1115 @@ fun SettingsScreen(
         String.format(Locale.US, "%.1f MB", mb)
     }
 
-    LazyColumn(
-        state = listState,
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 16.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
-    ) {
-        item(key = "settings_header") {
-            Text("Ajustes", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
-            Text(
-                "Complementos (Addons) Directos HTTP, Reproductor PRO, Inteligencia Artificial Groq + Whisper, Estilo Cyber-Orbital y Acerca de",
-                fontSize = 12.sp,
-                color = ZuekoTextSecondary
-            )
-        }
-
-        // 0. Interfaz: Modo de dispositivo (Celular / TV) + Modo "Solo Cine y Series"
-        item(key = "settings_interface") {
-            GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(modifier = Modifier.fillMaxSize()) {
+        // Fixed Header + 5 Hub Tabs
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 22.dp, end = 22.dp, top = 16.dp, bottom = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Interfaz (Celular / TV y Modo Solo Cine y Series)",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = dynAccent
+                        text = "Fuentes & Ajustes PRO",
+                        fontSize = 23.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White
                     )
                     Text(
-                        text = "Cambia en cualquier momento entre interfaz táctil con Dock flotante (Celular / Tablet) o Rail Orbital lateral con foco neón (Android TV / Google TV).",
+                        text = "Complementos Stremio (Torrents + Directos + Debrid), Listas M3U, Puente QR, Fondos Dinámicos (1 min) y Auto-Update In-Place",
+                        fontSize = 12.sp,
                         color = ZuekoTextSecondary,
-                        fontSize = 13.sp
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        GlassButton(
-                            text = "Celular / Tablet",
-                            icon = ZuekoIcons.DeviceMobile,
-                            accent = !isTv,
-                            onClick = { onSelectDeviceUiMode(DeviceUiMode.MOBILE) }
-                        )
-                        GlassButton(
-                            text = "Televisor (Google TV / TV Box)",
-                            icon = ZuekoIcons.LiveTv,
-                            accent = isTv,
-                            onClick = { onSelectDeviceUiMode(DeviceUiMode.TV) }
-                        )
-                    }
+                }
+                GlassButton(
+                    text = "Enviar desde Celular (QR)",
+                    icon = ZuekoIcons.QrCode,
+                    accent = true,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
+                    onClick = onOpenQrMagic
+                )
+            }
 
-                    SettingsSwitchCard(
-                        title = "Solo Cine y Series (ocultar TV en Vivo)",
-                        subtitle = "Oculta la pestaña y accesos de TV en Vivo si solo usas Películas y Series VOD",
-                        checked = settings.cineOnlyMode,
-                        onToggle = { onToggleCineOnlyMode(!settings.cineOnlyMode) }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(SettingsHubSubTab.entries, key = { "hub_tab_${it.name}" }) { tab ->
+                    GlassFilterChip(
+                        label = tab.label,
+                        selected = activeHubTab == tab,
+                        onClick = { onSelectHubTab(tab) }
                     )
                 }
             }
         }
 
-        // 1. Complementos (Addons) Stremio Direct HTTP Engine (Paste from clipboard + Instant Connection Ping + Order/Configure)
-        item(key = "settings_addons") {
-            GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Complementos (Addons)",
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 17.sp,
-                            color = dynAccent
-                        )
-                        GlassButton(
-                            text = "Pegar desde portapapeles",
-                            icon = ZuekoIcons.ClipboardPaste,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-                            onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                                if (clipText.isNotBlank()) {
-                                    addonUrlInput = clipText
-                                    onValidateAddonUrlPing(clipText)
-                                } else {
-                                    onShowToast("El portapapeles está vacío")
-                                }
-                            }
-                        )
-                    }
-                    Text(
-                        text = "Integra manifiestos Stremio (manifest.json como NoTorrent, LAT-ADD, Muvibox, OmniCatalogs, Pluto TV) con validación instantánea, filas en Inicio y prioridad automática de flujos directos HTTP/HTTPS.",
-                        color = ZuekoTextSecondary,
-                        fontSize = 13.sp
-                    )
+        // TAB 2: M3U Lists Manager (Renders SourcesScreen directly without nested LazyColumn)
+        if (activeHubTab == SettingsHubSubTab.M3U_LISTS) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                SourcesScreen(
+                    sources = m3uSources,
+                    isSyncing = isSyncingM3u,
+                    isCleaningM3uWithAi = isCleaningM3uWithAi,
+                    onOpenQrMagic = onOpenQrMagic,
+                    onAddM3uUrl = onAddM3uUrl,
+                    onAddM3uFile = onAddM3uFile,
+                    onSyncSource = onSyncM3uSource,
+                    onRenameSource = onRenameM3uSource,
+                    onToggleEnableSource = onToggleEnableM3uSource,
+                    onToggleLockSource = onToggleLockM3uSource,
+                    onDeleteSource = onDeleteM3uSource,
+                    onAutoCleanM3uWithAi = onAutoCleanM3uWithAi,
+                    onShowToast = onShowToast
+                )
+            }
+            return@Column
+        }
 
-                    GlassInput(
-                        value = addonUrlInput,
-                        onValueChange = { addonUrlInput = it },
-                        label = "URL del Complemento (https://.../manifest.json o stremio://...)"
-                    )
-
-                    // Instant Connection Validation Banner (Green/Red Check + Response Time in ms)
-                    if (addonQuickPing.isChecking || addonQuickPing.isReachable != null) {
-                        val borderCol = when (addonQuickPing.isReachable) {
-                            true -> ZuekoEmerald
-                            false -> ZuekoRose
-                            null -> ZuekoSky
-                        }
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(borderCol.copy(alpha = 0.14f))
-                                .border(1.dp, borderCol.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
-                                .padding(horizontal = 12.dp, vertical = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            if (addonQuickPing.isChecking) {
-                                CircularProgressIndicator(color = ZuekoSky, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 96.dp),
+            verticalArrangement = Arrangement.spacedBy(18.dp)
+        ) {
+            // TAB 1: COMPLEMENTOS STREMIO (HYBRID TORRENTS + DIRECT HTTP + DEBRID)
+            if (activeHubTab == SettingsHubSubTab.STREMIO_ADDONS) {
+                item(key = "settings_addons") {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 Text(
-                                    text = "Validando conexión con manifest.json...",
-                                    color = ZuekoSky,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    text = "Complementos Stremio Híbridos (Torrents ⚡ + HTTP Directo + Debrid)",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 16.sp,
+                                    color = dynAccent,
+                                    modifier = Modifier.weight(1f)
                                 )
-                            } else if (addonQuickPing.isReachable == true) {
-                                Text(
-                                    text = "✓ Conectado: ${addonQuickPing.addonName} • ${addonQuickPing.latencyMs} ms (${addonQuickPing.message})",
-                                    color = ZuekoEmerald,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            } else {
-                                Text(
-                                    text = "✕ Sin respuesta válida (${addonQuickPing.latencyMs} ms): ${addonQuickPing.message}",
-                                    color = ZuekoRose,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
+                                Spacer(Modifier.width(8.dp))
+                                GlassButton(
+                                    text = "Pegar desde portapapeles",
+                                    icon = ZuekoIcons.ClipboardPaste,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                    onClick = {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                        if (clipText.isNotBlank()) {
+                                            addonUrlInput = clipText
+                                            onValidateAddonUrlPing(clipText)
+                                        } else {
+                                            onShowToast("El portapapeles está vacío")
+                                        }
+                                    }
                                 )
                             }
-                        }
-                    }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        GlassButton(
-                            text = if (isInstallingAddon) "Instalando complemento..." else "Activar e Instalar Addon",
-                            icon = Icons.Default.Add,
-                            accent = true,
-                            enabled = addonUrlInput.isNotBlank() && !isInstallingAddon,
-                            onClick = {
-                                val raw = addonUrlInput.trim()
-                                if (raw.isNotBlank()) {
-                                    onInstallVodAddon(raw)
-                                    addonUrlInput = ""
-                                }
-                            }
-                        )
-                        GlassButton(
-                            text = "Enviar Addon con QR Celular",
-                            icon = ZuekoIcons.QrCode,
-                            onClick = onOpenQrMagic,
-                            modifier = Modifier.focusRequester(addonQrFocusRequester)
-                        )
-                    }
-
-                    SettingsSwitchCard(
-                        title = "Solo enlaces directos HTTP/HTTPS (filtrar torrents puros)",
-                        subtitle = "Oculta automáticamente torrents infoHash puros y prioriza servidores directos MP4, MKV y HLS/M3U8 listos para reproducir al instante",
-                        checked = settings.directHttpOnlyAddons,
-                        onToggle = { onToggleDirectHttpOnlyAddons(!settings.directHttpOnlyAddons) }
-                    )
-
-                    SettingsSwitchCard(
-                        title = "Ocultar catálogo base (Cinemeta / TMDB)",
-                        subtitle = "Muestra en Películas y Series únicamente las filas de tus Complementos instalados",
-                        checked = settings.hideBaseCatalog,
-                        onToggle = { onToggleHideBaseCatalog(!settings.hideBaseCatalog) }
-                    )
-
-                    if (vodAddons.isEmpty()) {
-                        GlassPanel(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            extraOpacityBoost = 0.08f
-                        ) {
                             Text(
-                                text = "Aún no tienes complementos instalados. Pega un enlace manifest.json arriba para integrar sus catálogos y fuentes directas en Inicio.",
-                                color = ZuekoTextMuted,
-                                fontSize = 12.sp,
-                                modifier = Modifier.padding(14.dp)
-                            )
-                        }
-                    } else {
-                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                            Text(
-                                text = "Add-ons instalados (${vodAddons.size} — usa ↑/↓ para ordenar tus filas en Inicio):",
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold,
+                                text = "Compatible simultáneamente con addons de Torrents secuenciales (Torrentio, Comet, MediaFusion), Enlaces Directos HTTP (NoTorrent, LAT-ADD, Muvibox), Debrid y catálogos (OmniCatalogs, Cinemeta, Pluto TV).",
+                                color = ZuekoTextSecondary,
                                 fontSize = 13.sp
                             )
-                            vodAddons.forEachIndexed { idx, addon ->
-                                VodAddonItemRow(
-                                    addon = addon,
-                                    canMoveUp = idx > 0,
-                                    canMoveDown = idx < vodAddons.lastIndex,
-                                    diagnostic = addonDiagnostics[addon.id],
-                                    isTesting = testingAddonId == addon.id,
-                                    isGroqReady = settings.isGroqReady,
-                                    onToggle = { onToggleVodAddon(addon.id, !addon.isEnabled) },
-                                    onMoveUp = { onMoveVodAddonOrder(addon.id, true) },
-                                    onMoveDown = { onMoveVodAddonOrder(addon.id, false) },
-                                    onConfigure = { onConfigureVodAddon(addon) },
-                                    onOpenHub = { onOpenAddonHub(addon) },
-                                    onTestReload = { onTestVodAddon(addon) },
-                                    onExplainError = { rawErr ->
-                                        onExplainDiagnosticError(addon.name, rawErr)
-                                    },
-                                    onDelete = { onDeleteVodAddon(addon.id) }
+
+                            GlassInput(
+                                value = addonUrlInput,
+                                onValueChange = { addonUrlInput = it },
+                                label = "URL del Complemento (https://.../manifest.json o stremio://...)"
+                            )
+
+                            if (addonQuickPing.isChecking || addonQuickPing.isReachable != null) {
+                                val borderCol = when (addonQuickPing.isReachable) {
+                                    true -> ZuekoEmerald
+                                    false -> ZuekoRose
+                                    null -> ZuekoSky
+                                }
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .background(borderCol.copy(alpha = 0.14f))
+                                        .border(1.dp, borderCol.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                                        .padding(horizontal = 12.dp, vertical = 9.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    if (addonQuickPing.isChecking) {
+                                        CircularProgressIndicator(color = ZuekoSky, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        Text(
+                                            text = "Validando conexión con manifest.json...",
+                                            color = ZuekoSky,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold
+                                        )
+                                    } else if (addonQuickPing.isReachable == true) {
+                                        Text(
+                                            text = "✓ Conectado: ${addonQuickPing.addonName} • ${addonQuickPing.latencyMs} ms (${addonQuickPing.message})",
+                                            color = ZuekoEmerald,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    } else {
+                                        Text(
+                                            text = "✕ Sin respuesta válida (${addonQuickPing.latencyMs} ms): ${addonQuickPing.message}",
+                                            color = ZuekoRose,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
+                                }
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                GlassButton(
+                                    text = if (isInstallingAddon) "Instalando complemento..." else "Activar e Instalar Addon",
+                                    icon = Icons.Default.Add,
+                                    accent = true,
+                                    enabled = addonUrlInput.isNotBlank() && !isInstallingAddon,
+                                    onClick = {
+                                        val raw = addonUrlInput.trim()
+                                        if (raw.isNotBlank()) {
+                                            onInstallVodAddon(raw)
+                                            addonUrlInput = ""
+                                        }
+                                    }
+                                )
+                                GlassButton(
+                                    text = "Enviar Addon con QR Celular",
+                                    icon = ZuekoIcons.QrCode,
+                                    onClick = onOpenQrMagic,
+                                    modifier = Modifier.focusRequester(addonQrFocusRequester)
+                                )
+                            }
+
+                            SettingsSwitchCard(
+                                title = "Ocultar torrents P2P (solo enlaces HTTP / Debrid)",
+                                subtitle = if (!settings.directHttpOnlyAddons) {
+                                    "Modo Híbrido Total activo: Torrents P2P secuenciales + HTTP Directo + Debrid habilitados"
+                                } else {
+                                    "Filtrando torrents infoHash puros; mostrando solo HTTP/HTTPS y Debrid"
+                                },
+                                checked = settings.directHttpOnlyAddons,
+                                onToggle = { onToggleDirectHttpOnlyAddons(!settings.directHttpOnlyAddons) }
+                            )
+
+                            SettingsSwitchCard(
+                                title = "Ocultar catálogo base (Cinemeta / TMDB)",
+                                subtitle = "Muestra en Películas y Series únicamente las filas de tus Complementos instalados",
+                                checked = settings.hideBaseCatalog,
+                                onToggle = { onToggleHideBaseCatalog(!settings.hideBaseCatalog) }
+                            )
+
+                            if (vodAddons.isEmpty()) {
+                                GlassPanel(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    extraOpacityBoost = 0.08f
+                                ) {
+                                    Text(
+                                        text = "Aún no tienes complementos instalados. Pega un enlace manifest.json arriba o envíalo desde tu celular por QR.",
+                                        color = ZuekoTextMuted,
+                                        fontSize = 12.sp,
+                                        modifier = Modifier.padding(14.dp)
+                                    )
+                                }
+                            } else {
+                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                    Text(
+                                        text = "Add-ons instalados (${vodAddons.size} — usa ↑/↓ para ordenar tus filas en Inicio):",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 13.sp
+                                    )
+                                    vodAddons.forEachIndexed { idx, addon ->
+                                        VodAddonItemRow(
+                                            addon = addon,
+                                            canMoveUp = idx > 0,
+                                            canMoveDown = idx < vodAddons.lastIndex,
+                                            diagnostic = addonDiagnostics[addon.id],
+                                            isTesting = testingAddonId == addon.id,
+                                            isGroqReady = settings.isGroqReady,
+                                            onToggle = { onToggleVodAddon(addon.id, !addon.isEnabled) },
+                                            onMoveUp = { onMoveVodAddonOrder(addon.id, true) },
+                                            onMoveDown = { onMoveVodAddonOrder(addon.id, false) },
+                                            onConfigure = { onConfigureVodAddon(addon) },
+                                            onOpenHub = { onOpenAddonHub(addon) },
+                                            onTestReload = { onTestVodAddon(addon) },
+                                            onExplainError = { rawErr ->
+                                                onExplainDiagnosticError(addon.name, rawErr)
+                                            },
+                                            onDelete = { onDeleteVodAddon(addon.id) }
+                                        )
+                                    }
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(Color.White.copy(alpha = 0.12f))
+                            )
+
+                            Text(
+                                text = "TMDB API Key opcional (Español Latino es-MX)",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = "Sin clave usa Cinemeta gratis por defecto. Si agregas tu TMDB API Key gratuita (v3), muestra títulos, portadas, tráilers y próximos estrenos en español latino.",
+                                color = ZuekoTextSecondary,
+                                fontSize = 12.sp
+                            )
+                            GlassInput(
+                                value = tmdbKeyInput,
+                                onValueChange = { tmdbKeyInput = it },
+                                label = "TMDB API Key opcional (v3 auth)",
+                                isPassword = true
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                GlassButton(
+                                    text = "Guardar TMDB Key",
+                                    accent = tmdbKeyInput.isNotBlank(),
+                                    onClick = { onSaveTmdbApiKey(tmdbKeyInput) }
+                                )
+                                if (settings.tmdbApiKey.isNotBlank()) {
+                                    GlassButton(
+                                        text = "Usar solo Cinemeta",
+                                        onClick = {
+                                            tmdbKeyInput = ""
+                                            onSaveTmdbApiKey("")
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // TAB 3: PUENTE QR MÓVIL ↔ ANDROID TV
+            if (activeHubTab == SettingsHubSubTab.QR_BRIDGE) {
+                item(key = "settings_qr_bridge") {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(ZuekoIcons.QrCode, contentDescription = null, tint = ZuekoSky, modifier = Modifier.size(28.dp))
+                                Column {
+                                    Text(
+                                        text = "Puente QR Celular ↔ Android TV (Servidor Wi-Fi Local)",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 18.sp
+                                    )
+                                    Text(
+                                        text = "Sin cables, sin cuentas externas y sin escribir URLs largas con el control remoto.",
+                                        color = ZuekoTextSecondary,
+                                        fontSize = 13.sp
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "Al abrir el Puente QR, ZUEKO TV levanta un servidor web seguro en tu red local Wi-Fi. Escanea el código QR con la cámara de tu teléfono para:",
+                                color = Color.White,
+                                fontSize = 13.sp
+                            )
+
+                            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                listOf(
+                                    "🖼️ Subir fotos de fondo personalizadas directo a la rotación dinámica del TV",
+                                    "📺 Enviar listas M3U / M3U8 por URL o subir archivos .m3u desde tu teléfono",
+                                    "🧩 Instalar o configurar complementos Stremio (manifest.json)",
+                                    "🔍 Enviar búsquedas de texto al instante a la pantalla del TV",
+                                    "🤖 Pegar tu Groq API Key y respaldar/restaurar toda tu configuración (.json)"
+                                ).forEach { bullet ->
+                                    Text(text = bullet, color = ZuekoSky, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                }
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                GlassButton(
+                                    text = "Abrir Puente QR Celular ↔ TV ahora",
+                                    icon = ZuekoIcons.QrCode,
+                                    accent = true,
+                                    onClick = onOpenQrMagic
+                                )
+                                GlassButton(
+                                    text = "Exportar respaldo (.json)",
+                                    onClick = {
+                                        runCatching { exportBackupLauncher.launch("zueko-tv-config.json") }
+                                            .onFailure { onOpenQrMagic() }
+                                    }
+                                )
+                                GlassButton(
+                                    text = "Importar respaldo (.json)",
+                                    onClick = {
+                                        runCatching { importBackupLauncher.launch(arrayOf("application/json", "*/*")) }
+                                            .onFailure { onOpenQrMagic() }
+                                    }
                                 )
                             }
                         }
                     }
+                }
+            }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(Color.White.copy(alpha = 0.12f))
-                    )
-
-                    Text(
-                        text = "TMDB API Key opcional (Español Latino es-MX)",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
-                    Text(
-                        text = "Sin clave usa Cinemeta gratis por defecto. Si agregas tu TMDB API Key gratuita (v3), muestra títulos, portadas y sinopsis en español latino.",
-                        color = ZuekoTextSecondary,
-                        fontSize = 12.sp
-                    )
-                    GlassInput(
-                        value = tmdbKeyInput,
-                        onValueChange = { tmdbKeyInput = it },
-                        label = "TMDB API Key opcional (v3 auth)",
-                        isPassword = true
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        GlassButton(
-                            text = "Guardar TMDB Key",
-                            accent = tmdbKeyInput.isNotBlank(),
-                            onClick = { onSaveTmdbApiKey(tmdbKeyInput) }
-                        )
-                        if (settings.tmdbApiKey.isNotBlank()) {
-                            GlassButton(
-                                text = "Usar solo Cinemeta",
-                                onClick = {
-                                    tmdbKeyInput = ""
-                                    onSaveTmdbApiKey("")
+            // TAB 4: MOTOR DE FONDOS DINÁMICOS EN TODA LA APP (45 WebP + Galería + QR + Rotación 1 Min)
+            if (activeHubTab == SettingsHubSubTab.DYNAMIC_BACKGROUNDS) {
+                item(key = "settings_dynamic_backgrounds") {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Motor de Fondos Dinámicos (${BundledWallpaper.entries.size} integrados + ${customGalleryItems.size} subidos)",
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 17.sp,
+                                        color = dynAccent
+                                    )
+                                    Text(
+                                        text = "Rotación barajada sin repeticiones con precarga Coil 5s antes, Crossfade cinematográfico de 1200 ms y pausa automática al reproducir video.",
+                                        color = ZuekoTextSecondary,
+                                        fontSize = 12.sp
+                                    )
                                 }
-                            )
-                        }
-                    }
-                }
-            }
-        }
+                            }
 
-        // 2. Reproductor, Idiomas Preferidos, Búfer Google TV y Motor Torrent Integrado
-        item {
-            GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = "Reproductor, Idiomas Automáticos, Búfer y Motor Torrent",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = dynAccent
-                    )
+                            // Upload from Gallery + QR Bridge + Next/Lock controls
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                GlassButton(
+                                    text = "+ Subir foto desde galería",
+                                    icon = ZuekoIcons.PhotoGallery,
+                                    accent = true,
+                                    onClick = {
+                                        runCatching {
+                                            photoPickerLauncher.launch(
+                                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                            )
+                                        }.onFailure {
+                                            runCatching { legacyGalleryLauncher.launch("image/*") }
+                                                .onFailure {
+                                                    onShowToast("Este TV no incluye Galería local; usa 'Subir fotos de fondo al TV (QR)'")
+                                                }
+                                        }
+                                    }
+                                )
+                                GlassButton(
+                                    text = "Subir fotos de fondo al TV (QR)",
+                                    icon = ZuekoIcons.QrCode,
+                                    onClick = onOpenQrMagic
+                                )
+                                GlassButton(
+                                    text = "Siguiente fondo ahora",
+                                    icon = Icons.Default.Refresh,
+                                    onClick = onRotateRandomWallpaperNow
+                                )
+                                if (settings.randomWallpaperEnabled) {
+                                    GlassButton(
+                                        text = "Fijar fondo actual",
+                                        icon = Icons.Default.Lock,
+                                        onClick = onLockCurrentBackground
+                                    )
+                                }
+                            }
 
-                    // Preferred Audio Language
-                    Text(
-                        text = "Audio preferido (aplicado automáticamente al iniciar reproducción):",
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PreferredAudioLang.entries.forEach { lang ->
-                            GlassFilterChip(
-                                label = lang.label,
-                                selected = settings.preferredAudioLang == lang,
-                                onClick = { onSelectPreferredAudioLang(lang) }
-                            )
-                        }
-                    }
-
-                    // Preferred Subtitles Language
-                    Text(
-                        text = "Subtítulos preferidos:",
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        PreferredSubtitleLang.entries.forEach { subLang ->
-                            GlassFilterChip(
-                                label = subLang.label,
-                                selected = settings.preferredSubtitleLang == subLang,
-                                onClick = { onSelectPreferredSubtitleLang(subLang) }
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(Color.White.copy(alpha = 0.12f))
-                    )
-
-                    Text(
-                        text = "Búfer de reproducción ExoPlayer:",
-                        color = ZuekoTextSecondary,
-                        fontSize = 13.sp
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        BufferProfile.entries.forEach { profile ->
-                            GlassFilterChip(
-                                label = profile.label,
-                                selected = settings.bufferProfile == profile,
-                                onClick = { onSelectBufferProfile(profile) }
-                            )
-                        }
-                    }
-                    val activeBuf = settings.bufferProfile
-                    Text(
-                        text = "Activo: min ${activeBuf.minBufferMs / 1000}s • máx ${activeBuf.maxBufferMs / 1000}s • arranque ${activeBuf.bufferForPlaybackMs}ms",
-                        color = ZuekoSky,
-                        fontSize = 12.sp,
-                        fontWeight = FontWeight.Medium
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(1.dp)
-                            .background(Color.White.copy(alpha = 0.12f))
-                    )
-
-                    Text(
-                        text = "Motor Torrent integrado (P2P secuencial + Protector < 500 MB)",
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 14.sp
-                    )
-                    Text(
-                        text = "Usa exclusivamente cacheDir/torrent_stream/, verifica el espacio libre antes de iniciar y limpia los temporales al cerrar el reproductor.",
-                        color = ZuekoTextSecondary,
-                        fontSize = 12.sp
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        listOf(
-                            40 to "40 peers (TV poca RAM)",
-                            50 to "50 peers (Equilibrado)",
-                            60 to "60 peers (Rápido)"
-                        ).forEach { (peers, label) ->
-                            GlassFilterChip(
-                                label = label,
-                                selected = settings.torrentMaxPeers == peers,
-                                onClick = { onSelectTorrentMaxPeers(peers) }
-                            )
-                        }
-                    }
-                    GlassButton(
-                        text = "Limpiar caché de torrents ahora ($torrentCacheMbText)",
-                        icon = Icons.Default.Delete,
-                        onClick = onClearTorrentCacheNow
-                    )
-                }
-            }
-        }
-
-        // 3. Inteligencia Artificial (Groq + Dictado por Voz Whisper)
-        item {
-            GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = "Inteligencia Artificial (Groq + Dictado por Voz Whisper)",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = dynAccent
-                    )
-                    Text(
-                        text = "Opcional: toda la app funciona al 100% sin API Key. Si activas tu clave gratuita de Groq (gsk_...), habilitas dictado por voz Whisper, búsqueda conversacional, traducción automática de sinopsis/subtítulos y asistente de fuentes.",
-                        color = ZuekoTextSecondary,
-                        fontSize = 13.sp
-                    )
-
-                    SettingsSwitchCard(
-                        title = "Activar IA Groq",
-                        subtitle = if (settings.isGroqReady) "IA lista y activa en todo el sistema" else "Ingresa tu API Key abajo o envíala desde QR Celular",
-                        checked = settings.groqEnabled,
-                        onToggle = { onToggleGroqEnabled(!settings.groqEnabled) }
-                    )
-
-                    GlassInput(
-                        value = groqKeyInput,
-                        onValueChange = { groqKeyInput = it },
-                        label = "Groq API Key (gsk_...)",
-                        isPassword = true
-                    )
-
-                    Text(
-                        text = "Modelo de chat (Groq):",
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp
-                    )
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        GroqAiService.AVAILABLE_CHAT_MODELS.forEach { (modelId, modelLabel) ->
-                            GlassFilterChip(
-                                label = modelLabel,
-                                selected = groqModelInput == modelId,
-                                onClick = { groqModelInput = modelId }
-                            )
-                        }
-                    }
-                    Text(
-                        text = "openai/gpt-oss-120b: calidad (búsqueda inteligente, recomendaciones y asistente de fuentes) • openai/gpt-oss-20b: máxima velocidad (traducción automática de sinopsis, subtítulos y respuestas rápidas) • Respaldo automático vía /models ante HTTP 404.",
-                        color = ZuekoTextMuted,
-                        fontSize = 11.sp
-                    )
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        GlassButton(
-                            text = "Guardar configuración IA",
-                            icon = ZuekoIcons.Sparkles,
-                            accent = true,
-                            onClick = { onSaveGroqSettings(groqKeyInput, groqModelInput) }
-                        )
-                        GlassButton(
-                            text = if (isTestingGroq) "Probando..." else "Probar conexión",
-                            icon = Icons.Default.Refresh,
-                            enabled = !isTestingGroq && groqKeyInput.isNotBlank(),
-                            onClick = { onTestGroqConnection(groqKeyInput, groqModelInput) }
-                        )
-                        GlassButton(
-                            text = "Enviar clave por QR Celular",
-                            icon = ZuekoIcons.QrCode,
-                            onClick = onOpenQrMagic
-                        )
-                    }
-
-                    if (groqConnectionStatus.isNotBlank()) {
-                        Text(
-                            text = groqConnectionStatus,
-                            color = if (groqConnectionStatus.startsWith("✓")) ZuekoEmerald else ZuekoAmber,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-
-                    Text(
-                        text = "Funciones inteligentes individuales:",
-                        color = Color.White,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp
-                    )
-
-                    SettingsSwitchCard(
-                        title = "Dictado por voz con Groq Whisper (whisper-large-v3-turbo)",
-                        subtitle = "Transcribe tus búsquedas habladas en español con alta precisión (usa reconocimiento Android si está desactivado)",
-                        checked = settings.groqVoiceWhisperEnabled,
-                        onToggle = { onUpdateGroqFeatureFlags(!settings.groqVoiceWhisperEnabled, null, null, null) }
-                    )
-                    SettingsSwitchCard(
-                        title = "Traducción automática de sinopsis en inglés",
-                        subtitle = "Traduce al instante al español latino y guarda en caché local para no repetir llamadas",
-                        checked = settings.groqAutoTranslateSynopsis,
-                        onToggle = { onUpdateGroqFeatureFlags(null, !settings.groqAutoTranslateSynopsis, null, null) }
-                    )
-                    SettingsSwitchCard(
-                        title = "Búsqueda inteligente conversacional",
-                        subtitle = "Permite buscar describiendo tramas o estados de ánimo ('Preguntar a IA')",
-                        checked = settings.groqSmartSearchEnabled,
-                        onToggle = { onUpdateGroqFeatureFlags(null, null, !settings.groqSmartSearchEnabled, null) }
-                    )
-                    SettingsSwitchCard(
-                        title = "Asistente de fuentes para Google TV",
-                        subtitle = "Analiza RAM, códecs, seeds y peso para señalar la fuente más fluida",
-                        checked = settings.groqStreamAssistantEnabled,
-                        onToggle = { onUpdateGroqFeatureFlags(null, null, null, !settings.groqStreamAssistantEnabled) }
-                    )
-                }
-            }
-        }
-
-        // 4. Estilo Visual Liquid Glass + Fondo Aleatorio + Color Ambiental Dinámico + 30 Fondos Integrados
-        item {
-            GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Text(
-                        text = "Estilo Visual 'Liquid Glass' y Galería de ${BundledWallpaper.entries.size} Fondos",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = dynAccent
-                    )
-
-                    SettingsSwitchCard(
-                        title = "Color ambiental dinámico (Liquid Glass Palette)",
-                        subtitle = "Extrae suavemente el acento dominante del fondo activo y del póster para iluminar bordes, botones y foco del control remoto",
-                        checked = settings.dynamicAccentEnabled,
-                        onToggle = { onToggleDynamicAccent(!settings.dynamicAccentEnabled) }
-                    )
-
-                    SettingsSwitchCard(
-                        title = "Fondo aleatorio automático",
-                        subtitle = "Rota sin repetir entre los ${BundledWallpaper.entries.size} fondos integrados (y tu imagen personalizada) con transición Crossfade suave. Se pausa solo al reproducir video.",
-                        checked = settings.randomWallpaperEnabled,
-                        onToggle = { onToggleRandomWallpaper(!settings.randomWallpaperEnabled) }
-                    )
-
-                    if (settings.randomWallpaperEnabled) {
-                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            // Mode & Interval Chips: 1 min (Default), 3 min, 5 min, 15 min, 30 min, Fixed
                             Text(
-                                text = "Frecuencia de rotación:",
-                                color = ZuekoTextSecondary,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold
+                                text = "Modo de rotación automática:",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 13.sp
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                RandomWallpaperInterval.entries.forEach { interval ->
+                                listOf(
+                                    RandomWallpaperInterval.EVERY_1_MIN to "Aleatorio 1 min (Predeterminado)",
+                                    RandomWallpaperInterval.EVERY_3_MIN to "Cada 3 min",
+                                    RandomWallpaperInterval.EVERY_5_MIN to "Cada 5 min",
+                                    RandomWallpaperInterval.EVERY_15_MIN to "Cada 15 min",
+                                    RandomWallpaperInterval.EVERY_30_MIN to "Cada 30 min",
+                                    RandomWallpaperInterval.ON_APP_OPEN to "Al abrir la app"
+                                ).forEach { (interval, label) ->
                                     GlassFilterChip(
-                                        label = interval.label,
-                                        selected = settings.randomWallpaperInterval == interval,
-                                        onClick = { onSelectRandomWallpaperInterval(interval) }
+                                        label = label,
+                                        selected = settings.randomWallpaperEnabled && settings.randomWallpaperInterval == interval,
+                                        onClick = {
+                                            if (!settings.randomWallpaperEnabled) onToggleRandomWallpaper(true)
+                                            onSelectRandomWallpaperInterval(interval)
+                                        }
                                     )
                                 }
-                                GlassButton(
-                                    text = "Cambiar ahora",
-                                    icon = Icons.Default.Refresh,
-                                    accent = true,
-                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                    onClick = onRotateRandomWallpaperNow
-                                )
-                            }
-                        }
-                    }
-
-                    Text(
-                        text = "Fondos cósmicos animados:",
-                        color = ZuekoTextSecondary,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        listOf(
-                            PresetWallpaper.COSMIC_NEBULA,
-                            PresetWallpaper.QUANTUM_ABYSS,
-                            PresetWallpaper.AURORA_VIOLET,
-                            PresetWallpaper.PURE_OLED
-                        ).forEach { preset ->
-                            GlassFilterChip(
-                                label = preset.label,
-                                selected = !settings.randomWallpaperEnabled && settings.presetWallpaper == preset,
-                                onClick = { onSelectPresetWallpaper(preset) }
-                            )
-                        }
-                    }
-
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(
-                            text = "Galería de Fondos Incluidos (${BundledWallpaper.entries.size} fondos — elige con OK o toque para fijar):",
-                            color = Color.White,
-                            fontSize = 14.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                        bundledRows.forEach { rowItems ->
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                rowItems.forEach { item ->
-                                    val isSelected = settings.presetWallpaper == PresetWallpaper.BUNDLED_IMAGE &&
-                                        settings.bundledWallpaper == item
-
-                                    BundledWallpaperThumbnail(
-                                        wallpaper = item,
-                                        selected = isSelected,
-                                        onClick = { onSelectBundledWallpaper(item) },
-                                        modifier = Modifier.weight(1f)
-                                    )
-                                }
-                                repeat(gridColumns - rowItems.size) {
-                                    Spacer(modifier = Modifier.weight(1f))
-                                }
-                            }
-                        }
-                    }
-
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        GlassButton(
-                            text = "Elegir imagen de la Galería",
-                            accent = settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE,
-                            onClick = {
-                                runCatching { galleryLauncher.launch("image/*") }
-                                    .onFailure {
-                                        onShowToast("Este TV no incluye Galería; elige uno de los ${BundledWallpaper.entries.size} fondos integrados o usa 'Enviar por QR'")
+                                GlassFilterChip(
+                                    label = "Fondo fijo",
+                                    selected = !settings.randomWallpaperEnabled,
+                                    onClick = {
+                                        if (settings.randomWallpaperEnabled) onLockCurrentBackground()
                                     }
-                            }
-                        )
-                        GlassButton(
-                            text = "Enviar fondo desde Celular (QR)",
-                            icon = ZuekoIcons.QrCode,
-                            onClick = onOpenQrMagic
-                        )
-                    }
-
-                    if (customWallpaperFile != null) {
-                        val previewRequest = remember(customWallpaperFile.absolutePath, settings.wallpaperTimestamp) {
-                            ImageRequest.Builder(context)
-                                .data(customWallpaperFile)
-                                .memoryCacheKey("thumb_${settings.wallpaperTimestamp}")
-                                .diskCacheKey("thumb_${settings.wallpaperTimestamp}")
-                                .crossfade(false)
-                                .build()
-                        }
-
-                        GlassPanel(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(14.dp),
-                            extraOpacityBoost = 0.12f
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                AsyncImage(
-                                    model = previewRequest,
-                                    contentDescription = "Vista previa del fondo personalizado",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .width(96.dp)
-                                        .height(56.dp)
-                                        .clip(RoundedCornerShape(10.dp))
-                                        .border(1.dp, dynAccent.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
                                 )
-                                Spacer(Modifier.width(12.dp))
-                                Column(modifier = Modifier.weight(1f)) {
+                            }
+
+                            // Scrim / Opacity / Blur Sliders right near the top for instant visual feedback
+                            GlassTvSlider(
+                                label = "Oscurecimiento adaptable (Scrim para lectura perfecta)",
+                                valueText = "${(settings.backgroundDim * 100).roundToInt()}%",
+                                value = settings.backgroundDim,
+                                valueRange = 0.05f..0.94f,
+                                onValueChange = onUpdateBackgroundDim,
+                                stepsCount = 25,
+                                formatValue = { "${(it * 100).roundToInt()}%" }
+                            )
+
+                            GlassTvSlider(
+                                label = "Opacidad de paneles Liquid Glass",
+                                valueText = "${(settings.glassOpacity * 100).roundToInt()}%",
+                                value = settings.glassOpacity,
+                                valueRange = 0.06f..0.55f,
+                                onValueChange = onUpdateGlassOpacity,
+                                stepsCount = 25,
+                                formatValue = { "${(it * 100).roundToInt()}%" }
+                            )
+
+                            GlassTvSlider(
+                                label = "Desenfoque del Fondo (0% = ultra nítido)",
+                                valueText = "${(settings.backgroundBlur * 100).roundToInt()}%",
+                                value = settings.backgroundBlur,
+                                valueRange = 0.0f..1.0f,
+                                onValueChange = onUpdateBackgroundBlur,
+                                stepsCount = 25,
+                                formatValue = { "${(it * 100).roundToInt()}%" }
+                            )
+
+                            SettingsSwitchCard(
+                                title = "Color ambiental dinámico (Liquid Glass Palette)",
+                                subtitle = "Extrae suavemente el acento dominante del fondo activo y del póster para iluminar bordes y foco D-Pad",
+                                checked = settings.dynamicAccentEnabled,
+                                onToggle = { onToggleDynamicAccent(!settings.dynamicAccentEnabled) }
+                            )
+
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                SettingsSwitchCard(
+                                    title = "Desenfoque RenderEffect solo en modales activos (Android 12+)",
+                                    subtitle = "Reservado exclusivamente a modales para mantener 60 FPS constantes",
+                                    checked = settings.enableRealBlurAndroid12,
+                                    onToggle = { onToggleRealBlur12(!settings.enableRealBlurAndroid12) }
+                                )
+                            }
+
+                            // Persistent Custom Uploaded Photos (Gallery & QR)
+                            if (customGalleryItems.isNotEmpty()) {
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                     Text(
-                                        text = if (settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE) {
-                                            "Imagen personalizada activa"
-                                        } else {
-                                            "Imagen personalizada guardada"
-                                        },
-                                        color = Color.White,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.sp
+                                        text = "Tus fotos personalizadas (${customGalleryItems.size} — persisten tras actualizar la app):",
+                                        color = ZuekoEmerald,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 14.sp
                                     )
-                                    if (settings.presetWallpaper != PresetWallpaper.CUSTOM_IMAGE) {
-                                        Spacer(Modifier.height(4.dp))
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                        items(customGalleryItems, key = { it.key }) { item ->
+                                            val isFixedActive = settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE &&
+                                                settings.customWallpaperPath == item.customFilePath
+                                            GlassPanel(
+                                                modifier = Modifier.width(190.dp),
+                                                shape = RoundedCornerShape(14.dp),
+                                                extraOpacityBoost = 0.1f
+                                            ) {
+                                                Column(
+                                                    modifier = Modifier.padding(8.dp),
+                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                                ) {
+                                                    GlassFocusableCard(
+                                                        selected = isFixedActive,
+                                                        onClick = { onSelectSpecificAtmosphereItem(item) },
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .height(104.dp)
+                                                    ) {
+                                                        Box(modifier = Modifier.fillMaxSize()) {
+                                                            AsyncImage(
+                                                                model = ImageRequest.Builder(context)
+                                                                    .data(File(item.customFilePath))
+                                                                    .size(380, 240)
+                                                                    .crossfade(false)
+                                                                    .build(),
+                                                                contentDescription = item.label,
+                                                                contentScale = ContentScale.Crop,
+                                                                modifier = Modifier.fillMaxSize()
+                                                            )
+                                                            if (isFixedActive) {
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .align(Alignment.TopEnd)
+                                                                        .padding(5.dp)
+                                                                        .clip(RoundedCornerShape(50))
+                                                                        .background(ZuekoEmerald)
+                                                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                                                ) {
+                                                                    Text("Activo", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        GlassFilterChip(
+                                                            label = if (item.isIncludedInRotation) "✓ Rotación" else "Excluida",
+                                                            selected = item.isIncludedInRotation,
+                                                            onClick = { onToggleWallpaperInRotation(item.key) }
+                                                        )
+                                                        GlassIconButton(
+                                                            icon = Icons.Default.Delete,
+                                                            contentDescription = "Eliminar foto",
+                                                            tint = ZuekoRose,
+                                                            buttonSize = 32.dp,
+                                                            iconSize = 16.dp,
+                                                            onClick = { onDeleteCustomGalleryPhoto(item.customFilePath) }
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            } else if (customWallpaperFile != null) {
+                                GlassPanel(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    extraOpacityBoost = 0.12f
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        AsyncImage(
+                                            model = customWallpaperFile,
+                                            contentDescription = "Fondo personalizado",
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .width(96.dp)
+                                                .height(56.dp)
+                                                .clip(RoundedCornerShape(10.dp))
+                                        )
+                                        Spacer(Modifier.width(12.dp))
+                                        Text(
+                                            text = "Imagen personalizada activa",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 13.sp,
+                                            modifier = Modifier.weight(1f)
+                                        )
                                         GlassButton(
-                                            text = "Fijar imagen",
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 5.dp),
-                                            onClick = { onSelectPresetWallpaper(PresetWallpaper.CUSTOM_IMAGE) }
+                                            text = "Quitar",
+                                            icon = Icons.Default.Delete,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            onClick = onRemoveCustomWallpaper
                                         )
                                     }
                                 }
-                                GlassButton(
-                                    text = "Quitar",
-                                    icon = Icons.Default.Delete,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                    onClick = onRemoveCustomWallpaper
+                            }
+
+                            Text(
+                                text = "Fondos cósmicos animados:",
+                                color = ZuekoTextSecondary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    PresetWallpaper.COSMIC_NEBULA,
+                                    PresetWallpaper.QUANTUM_ABYSS,
+                                    PresetWallpaper.AURORA_VIOLET,
+                                    PresetWallpaper.PURE_OLED
+                                ).forEach { preset ->
+                                    GlassFilterChip(
+                                        label = preset.label,
+                                        selected = !settings.randomWallpaperEnabled && settings.presetWallpaper == preset,
+                                        onClick = { onSelectPresetWallpaper(preset) }
+                                    )
+                                }
+                            }
+
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Text(
+                                    text = "Galería de Fondos Incluidos (${BundledWallpaper.entries.size} fondos WebP — toca para fijar o pulsa ↻ para incluir/excluir de la rotación):",
+                                    color = Color.White,
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold
                                 )
+                                bundledRows.forEach { rowItems ->
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        rowItems.forEach { item ->
+                                            val key = "bundled:${item.name}"
+                                            val inRotation = key !in settings.excludedWallpaperKeys
+                                            val isSelected = settings.presetWallpaper == PresetWallpaper.BUNDLED_IMAGE &&
+                                                settings.bundledWallpaper == item
+
+                                            Column(
+                                                modifier = Modifier.weight(1f),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                BundledWallpaperThumbnail(
+                                                    wallpaper = item,
+                                                    selected = isSelected,
+                                                    inRotation = inRotation,
+                                                    onClick = { onSelectBundledWallpaper(item) },
+                                                    modifier = Modifier.fillMaxWidth()
+                                                )
+                                                GlassFocusableCard(
+                                                    onClick = { onToggleWallpaperInRotation(key) },
+                                                    shape = RoundedCornerShape(8.dp),
+                                                    focusScale = 1.03f,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 6.dp, vertical = 3.dp),
+                                                        horizontalArrangement = Arrangement.Center,
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(
+                                                            imageVector = if (inRotation) Icons.Default.Check else Icons.Default.Refresh,
+                                                            contentDescription = null,
+                                                            tint = if (inRotation) ZuekoEmerald else ZuekoTextMuted,
+                                                            modifier = Modifier.size(11.dp)
+                                                        )
+                                                        Spacer(Modifier.width(4.dp))
+                                                        Text(
+                                                            text = if (inRotation) "En rotación" else "Excluido",
+                                                            color = if (inRotation) ZuekoEmerald else ZuekoTextMuted,
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.SemiBold,
+                                                            maxLines = 1
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        repeat(gridColumns - rowItems.size) {
+                                            Spacer(modifier = Modifier.weight(1f))
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
-
-                    GlassTvSlider(
-                        label = "Desenfoque del Fondo (0% = nítido)",
-                        valueText = "${(settings.backgroundBlur * 100).roundToInt()}%",
-                        value = settings.backgroundBlur,
-                        valueRange = 0.0f..1.0f,
-                        onValueChange = onUpdateBackgroundBlur,
-                        stepsCount = 25,
-                        formatValue = { "${(it * 100).roundToInt()}%" }
-                    )
-
-                    GlassTvSlider(
-                        label = "Oscurecimiento del Fondo",
-                        valueText = "${(settings.backgroundDim * 100).roundToInt()}%",
-                        value = settings.backgroundDim,
-                        valueRange = 0.05f..0.94f,
-                        onValueChange = onUpdateBackgroundDim,
-                        stepsCount = 25,
-                        formatValue = { "${(it * 100).roundToInt()}%" }
-                    )
-
-                    GlassTvSlider(
-                        label = "Opacidad del Cristal",
-                        valueText = "${(settings.glassOpacity * 100).roundToInt()}%",
-                        value = settings.glassOpacity,
-                        valueRange = 0.06f..0.55f,
-                        onValueChange = onUpdateGlassOpacity,
-                        stepsCount = 25,
-                        formatValue = { "${(it * 100).roundToInt()}%" }
-                    )
-
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        SettingsSwitchCard(
-                            title = "Desenfoque RenderEffect en modales clave (Android 12+)",
-                            subtitle = "Desactívalo en TV Boxes básicos para mantener 60 FPS clavados",
-                            checked = settings.enableRealBlurAndroid12,
-                            onToggle = { onToggleRealBlur12(!settings.enableRealBlurAndroid12) }
-                        )
-                    }
                 }
             }
-        }
 
-        // 5. Control Parental (PIN de 4 dígitos)
-        item {
-            GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Control Parental (PIN de 4 dígitos)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = dynAccent)
-                    Text(
-                        text = if (settings.hasParentalPin) "Estado: PIN activo 🔒" else "Estado: Sin PIN configurado",
-                        color = if (settings.hasParentalPin) ZuekoEmerald else ZuekoTextSecondary,
-                        fontSize = 13.sp
-                    )
-                    GlassInput(
-                        value = newPinInput,
-                        onValueChange = { raw -> newPinInput = raw.filter { it.isDigit() }.take(4) },
-                        label = "Nuevo PIN de 4 dígitos",
-                        isPassword = true
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        GlassButton(
-                            text = "Guardar PIN",
-                            accent = true,
-                            enabled = newPinInput.length == 4,
-                            onClick = {
-                                val pinToSave = newPinInput
-                                onRequirePinBeforeAction {
-                                    onSaveParentalPin(pinToSave)
-                                    newPinInput = ""
-                                }
-                            }
-                        )
-                        if (settings.hasParentalPin) {
+            // TAB 5: SISTEMA, AUTO-UPDATE IN-PLACE, REPRODUCTOR/CACHÉ TORRENT & GROQ AI
+            if (activeHubTab == SettingsHubSubTab.SYSTEM_AI_PLAYER) {
+                // Auto-Update In-Place Card at Top
+                item(key = "settings_inplace_updater") {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text(
+                                text = "Actualización In-Place Permanente (Sin Desinstalar Nunca Más)",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 16.sp,
+                                color = ZuekoEmerald
+                            )
+                            Text(
+                                text = "Versión instalada: v${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE}) • Firma permanente zueko-fixed.jks • applicationId: ${BuildConfig.APPLICATION_ID}",
+                                color = ZuekoSky,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            Text(
+                                text = "Descarga ZUEKO-TV.apk directo desde el release 'latest' en GitHub e instala encima conservando todas tus listas M3U, addons, fotos personalizadas, historial y ADN Cinéfilo.",
+                                color = ZuekoTextSecondary,
+                                fontSize = 12.sp
+                            )
+                            SettingsSwitchCard(
+                                title = "Comprobar actualizaciones automáticamente al iniciar",
+                                subtitle = "Consulta condechamu-lgtm/zueko-tv (release latest)",
+                                checked = settings.autoCheckUpdates,
+                                onToggle = { onToggleAutoCheckUpdates(!settings.autoCheckUpdates) }
+                            )
                             GlassButton(
-                                text = "Desactivar PIN",
-                                onClick = {
-                                    onRequirePinBeforeAction { onSaveParentalPin("") }
-                                }
+                                text = if (isCheckingUpdate) "Consultando GitHub Releases..." else "Buscar e instalar actualización ahora",
+                                icon = Icons.Default.Refresh,
+                                accent = true,
+                                enabled = !isCheckingUpdate,
+                                onClick = onCheckUpdatesNow
                             )
                         }
                     }
                 }
-            }
-        }
 
-        // 6. Exportar / Importar Configuración (.json + Checkbox opcional API Key Groq)
-        item {
-            GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Exportar / Importar Configuración (.json)", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = dynAccent)
-                    Text(
-                        "Respalda o restaura tus listas M3U, add-ons VOD (y su orden), Mi Lista, idiomas preferidos, preferencias de IA y estilo Liquid Glass.",
-                        color = ZuekoTextSecondary,
-                        fontSize = 13.sp
-                    )
-                    SettingsSwitchCard(
-                        title = "Incluir API Key de Groq al exportar .json",
-                        subtitle = "Desmarcado por defecto por seguridad. Actívalo solo si quieres migrar tu clave a otro dispositivo tuyo.",
-                        checked = includeGroqKeyInBackup,
-                        onToggle = { includeGroqKeyInBackup = !includeGroqKeyInBackup }
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        GlassButton(
-                            text = "Exportar configuración (.json)",
-                            accent = true,
-                            onClick = {
-                                runCatching { exportBackupLauncher.launch("zueko-tv-config.json") }
-                                    .onFailure { onShowToast("Usa 'Restaurar / Descargar con QR Celular' en este TV") }
+                // Interface Mode (Mobile / TV)
+                item(key = "settings_interface") {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = "Interfaz Adaptativa (Dock Flotante Móvil / Rail Orbital Neón TV)",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = dynAccent
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                GlassButton(
+                                    text = "Celular / Tablet",
+                                    icon = ZuekoIcons.DeviceMobile,
+                                    accent = !isTv,
+                                    onClick = { onSelectDeviceUiMode(DeviceUiMode.MOBILE) }
+                                )
+                                GlassButton(
+                                    text = "Televisor (Google TV / Android TV)",
+                                    icon = ZuekoIcons.LiveTv,
+                                    accent = isTv,
+                                    onClick = { onSelectDeviceUiMode(DeviceUiMode.TV) }
+                                )
                             }
-                        )
-                        GlassButton(
-                            text = "Importar configuración (.json)",
-                            onClick = {
-                                runCatching { importBackupLauncher.launch(arrayOf("application/json", "*/*")) }
-                                    .onFailure { onShowToast("Usa 'Restaurar / Descargar con QR Celular' en este TV") }
-                            }
-                        )
-                        GlassButton(
-                            text = "Restaurar / Descargar con QR Celular",
-                            icon = ZuekoIcons.QrCode,
-                            onClick = onOpenQrMagic
-                        )
+                            SettingsSwitchCard(
+                                title = "Solo Cine y Series (ocultar TV en Vivo)",
+                                subtitle = "Oculta la pestaña y accesos de TV en Vivo si solo usas Películas y Series VOD",
+                                checked = settings.cineOnlyMode,
+                                onToggle = { onToggleCineOnlyMode(!settings.cineOnlyMode) }
+                            )
+                        }
                     }
                 }
-            }
-        }
 
-        // 7. Acerca de ZUEKO TV & Buscar Actualización (GitHub Releases)
-        item {
-            GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    Text("Acerca de ZUEKO TV", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = dynAccent)
-                    Text(
-                        text = "Versión instalada: v${BuildConfig.VERSION_NAME} (código ${BuildConfig.VERSION_CODE}) • Repositorio oficial: condechamu-lgtm/zueko-tv",
-                        color = ZuekoSky,
-                        fontSize = 13.sp,
-                        fontWeight = FontWeight.SemiBold
-                    )
-                    Text(
-                        text = "Reproductor IPTV M3U/M3U8, Motor Universal de Add-ons VOD, Streaming P2P Secuencial y Asistente Groq + Whisper con interfaz Liquid Glass para Celular y Google TV.",
-                        color = ZuekoTextSecondary,
-                        fontSize = 12.sp
-                    )
-                    SettingsSwitchCard(
-                        title = "Comprobar actualizaciones automáticamente al iniciar",
-                        subtitle = null,
-                        checked = settings.autoCheckUpdates,
-                        onToggle = { onToggleAutoCheckUpdates(!settings.autoCheckUpdates) }
-                    )
-                    GlassButton(
-                        text = if (isCheckingUpdate) "Consultando GitHub Releases..." else "Buscar actualización",
-                        icon = Icons.Default.Refresh,
-                        accent = true,
-                        enabled = !isCheckingUpdate,
-                        onClick = onCheckUpdatesNow
-                    )
+                // Player, Buffer 1.5s & Sequential Torrent Cache Limit
+                item(key = "settings_player_torrent") {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = "Reproductor Media3 PRO, Búfer 1.5s y Motor Torrent P2P Secuencial",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = dynAccent
+                            )
+
+                            Text(
+                                text = "Audio preferido (aplicado automáticamente):",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PreferredAudioLang.entries.forEach { lang ->
+                                    GlassFilterChip(
+                                        label = lang.label,
+                                        selected = settings.preferredAudioLang == lang,
+                                        onClick = { onSelectPreferredAudioLang(lang) }
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "Subtítulos preferidos:",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                PreferredSubtitleLang.entries.forEach { subLang ->
+                                    GlassFilterChip(
+                                        label = subLang.label,
+                                        selected = settings.preferredSubtitleLang == subLang,
+                                        onClick = { onSelectPreferredSubtitleLang(subLang) }
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "Búfer de reproducción ExoPlayer:",
+                                color = ZuekoTextSecondary,
+                                fontSize = 13.sp
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                BufferProfile.entries.forEach { profile ->
+                                    GlassFilterChip(
+                                        label = profile.label,
+                                        selected = settings.bufferProfile == profile,
+                                        onClick = { onSelectBufferProfile(profile) }
+                                    )
+                                }
+                            }
+                            val activeBuf = settings.bufferProfile
+                            Text(
+                                text = "Activo: min ${activeBuf.minBufferMs / 1000}s • máx ${activeBuf.maxBufferMs / 1000}s • arranque ${activeBuf.bufferForPlaybackMs}ms • rebuffer ${activeBuf.bufferForPlaybackAfterRebufferMs}ms",
+                                color = ZuekoSky,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium
+                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(Color.White.copy(alpha = 0.12f))
+                            )
+
+                            Text(
+                                text = "Motor Torrent Secuencial (Cabecera 2% + Índice moov 1% + Autolimpieza)",
+                                color = Color.White,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                            Text(
+                                text = "Límite máximo de caché temporal de Torrents (autolimpieza inmediata al cerrar o cambiar de fuente):",
+                                color = ZuekoTextSecondary,
+                                fontSize = 12.sp
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    512 to "512 MB (TV compacto)",
+                                    1024 to "1 GB (Recomendado)",
+                                    2048 to "2 GB (4K HDR)",
+                                    4096 to "4 GB (Máximo)"
+                                ).forEach { (limitMb, label) ->
+                                    GlassFilterChip(
+                                        label = label,
+                                        selected = settings.torrentMaxCacheMb == limitMb,
+                                        onClick = { onSelectTorrentMaxCacheMb(limitMb) }
+                                    )
+                                }
+                            }
+
+                            Text(
+                                text = "Límite de conexiones P2P simultáneas:",
+                                color = ZuekoTextSecondary,
+                                fontSize = 12.sp
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                listOf(
+                                    40 to "40 peers (TV poca RAM)",
+                                    50 to "50 peers (Equilibrado)",
+                                    60 to "60 peers (Rápido)"
+                                ).forEach { (peers, label) ->
+                                    GlassFilterChip(
+                                        label = label,
+                                        selected = settings.torrentMaxPeers == peers,
+                                        onClick = { onSelectTorrentMaxPeers(peers) }
+                                    )
+                                }
+                            }
+                            GlassButton(
+                                text = "Limpiar caché de torrents ahora ($torrentCacheMbText)",
+                                icon = Icons.Default.Delete,
+                                onClick = onClearTorrentCacheNow
+                            )
+                        }
+                    }
+                }
+
+                // Groq AI + Whisper Voice
+                item(key = "settings_groq_ai") {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text(
+                                text = "Inteligencia Artificial (Groq + ADN Cinéfilo + Whisper)",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = dynAccent
+                            )
+                            Text(
+                                text = "Opcional: toda la app funciona al 100% sin API Key. Con tu clave gratuita de Groq (gsk_...) potencias el Selector 'Mejor URL para TV', la Ruleta Orbital IA, el Resumen sin spoilers y el dictado por voz Whisper.",
+                                color = ZuekoTextSecondary,
+                                fontSize = 13.sp
+                            )
+
+                            SettingsSwitchCard(
+                                title = "Activar IA Groq",
+                                subtitle = if (settings.isGroqReady) "IA lista y activa con auto-recuperación /openai/v1/models" else "Ingresa tu API Key abajo o envíala desde QR Celular",
+                                checked = settings.groqEnabled,
+                                onToggle = { onToggleGroqEnabled(!settings.groqEnabled) }
+                            )
+
+                            GlassInput(
+                                value = groqKeyInput,
+                                onValueChange = { groqKeyInput = it },
+                                label = "Groq API Key (gsk_...)",
+                                isPassword = true
+                            )
+
+                            Text(
+                                text = "Modelo de chat (Groq):",
+                                color = Color.White,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                GroqAiService.AVAILABLE_CHAT_MODELS.forEach { (modelId, modelLabel) ->
+                                    GlassFilterChip(
+                                        label = modelLabel,
+                                        selected = groqModelInput == modelId,
+                                        onClick = { groqModelInput = modelId }
+                                    )
+                                }
+                            }
+                            Text(
+                                text = "openai/gpt-oss-120b: máxima calidad • openai/gpt-oss-20b: máxima velocidad • Auto-recuperación dinámica vía /openai/v1/models ante HTTP 404.",
+                                color = ZuekoTextMuted,
+                                fontSize = 11.sp
+                            )
+
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                GlassButton(
+                                    text = "Guardar configuración IA",
+                                    icon = ZuekoIcons.Sparkles,
+                                    accent = true,
+                                    onClick = { onSaveGroqSettings(groqKeyInput, groqModelInput) }
+                                )
+                                GlassButton(
+                                    text = if (isTestingGroq) "Probando..." else "Probar conexión",
+                                    icon = Icons.Default.Refresh,
+                                    enabled = !isTestingGroq && groqKeyInput.isNotBlank(),
+                                    onClick = { onTestGroqConnection(groqKeyInput, groqModelInput) }
+                                )
+                                GlassButton(
+                                    text = "Enviar clave por QR Celular",
+                                    icon = ZuekoIcons.QrCode,
+                                    onClick = onOpenQrMagic
+                                )
+                            }
+
+                            if (groqConnectionStatus.isNotBlank()) {
+                                Text(
+                                    text = groqConnectionStatus,
+                                    color = if (groqConnectionStatus.startsWith("✓")) ZuekoEmerald else ZuekoAmber,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+
+                            SettingsSwitchCard(
+                                title = "Dictado por voz con Groq Whisper (whisper-large-v3-turbo)",
+                                subtitle = "Transcribe tus búsquedas habladas en español con alta precisión",
+                                checked = settings.groqVoiceWhisperEnabled,
+                                onToggle = { onUpdateGroqFeatureFlags(!settings.groqVoiceWhisperEnabled, null, null, null) }
+                            )
+                            SettingsSwitchCard(
+                                title = "Traducción automática de sinopsis en inglés",
+                                subtitle = "Traduce al instante al español latino con caché local",
+                                checked = settings.groqAutoTranslateSynopsis,
+                                onToggle = { onUpdateGroqFeatureFlags(null, !settings.groqAutoTranslateSynopsis, null, null) }
+                            )
+                            SettingsSwitchCard(
+                                title = "Búsqueda inteligente conversacional",
+                                subtitle = "Permite buscar por tramas o estados de ánimo en Zueko AI",
+                                checked = settings.groqSmartSearchEnabled,
+                                onToggle = { onUpdateGroqFeatureFlags(null, null, !settings.groqSmartSearchEnabled, null) }
+                            )
+                            SettingsSwitchCard(
+                                title = "Selector IA '⚡ Elegir Mejor URL para TV'",
+                                subtitle = "Analiza latencia HTTP, seeders, códecs e idioma Español Latino",
+                                checked = settings.groqStreamAssistantEnabled,
+                                onToggle = { onUpdateGroqFeatureFlags(null, null, null, !settings.groqStreamAssistantEnabled) }
+                            )
+                        }
+                    }
+                }
+
+                // Parental PIN + JSON Backup
+                item(key = "settings_pin_and_backup") {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Text("Control Parental (PIN de 4 dígitos) y Respaldo JSON", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = dynAccent)
+                            Text(
+                                text = if (settings.hasParentalPin) "Estado: PIN activo 🔒" else "Estado: Sin PIN configurado",
+                                color = if (settings.hasParentalPin) ZuekoEmerald else ZuekoTextSecondary,
+                                fontSize = 13.sp
+                            )
+                            GlassInput(
+                                value = newPinInput,
+                                onValueChange = { raw -> newPinInput = raw.filter { it.isDigit() }.take(4) },
+                                label = "Nuevo PIN de 4 dígitos",
+                                isPassword = true
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                GlassButton(
+                                    text = "Guardar PIN",
+                                    accent = true,
+                                    enabled = newPinInput.length == 4,
+                                    onClick = {
+                                        val pinToSave = newPinInput
+                                        onRequirePinBeforeAction {
+                                            onSaveParentalPin(pinToSave)
+                                            newPinInput = ""
+                                        }
+                                    }
+                                )
+                                if (settings.hasParentalPin) {
+                                    GlassButton(
+                                        text = "Desactivar PIN",
+                                        onClick = {
+                                            onRequirePinBeforeAction { onSaveParentalPin("") }
+                                        }
+                                    )
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(Color.White.copy(alpha = 0.12f))
+                            )
+
+                            SettingsSwitchCard(
+                                title = "Incluir API Key de Groq al exportar .json",
+                                subtitle = "Desmarcado por defecto por seguridad.",
+                                checked = includeGroqKeyInBackup,
+                                onToggle = { includeGroqKeyInBackup = !includeGroqKeyInBackup }
+                            )
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                GlassButton(
+                                    text = "Exportar configuración (.json)",
+                                    accent = true,
+                                    onClick = {
+                                        runCatching { exportBackupLauncher.launch("zueko-tv-config.json") }
+                                            .onFailure { onShowToast("Usa 'Restaurar / Descargar con QR Celular' en este TV") }
+                                    }
+                                )
+                                GlassButton(
+                                    text = "Importar configuración (.json)",
+                                    onClick = {
+                                        runCatching { importBackupLauncher.launch(arrayOf("application/json", "*/*")) }
+                                            .onFailure { onShowToast("Usa 'Restaurar / Descargar con QR Celular' en este TV") }
+                                    }
+                                )
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -1135,6 +1427,7 @@ private fun SettingsSwitchCard(
 private fun BundledWallpaperThumbnail(
     wallpaper: BundledWallpaper,
     selected: Boolean,
+    inRotation: Boolean = true,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1153,7 +1446,7 @@ private fun BundledWallpaperThumbnail(
         onClick = onClick,
         selected = selected,
         shape = RoundedCornerShape(14.dp),
-        focusScale = 1.07f,
+        focusScale = 1.06f,
         modifier = modifier.aspectRatio(1.45f)
     ) { isFocused ->
         Box(modifier = Modifier.fillMaxSize()) {
@@ -1161,6 +1454,7 @@ private fun BundledWallpaperThumbnail(
                 model = thumbReq,
                 contentDescription = wallpaper.label,
                 contentScale = ContentScale.Crop,
+                alpha = if (inRotation || selected) 1f else 0.45f,
                 modifier = Modifier.fillMaxSize()
             )
             if (selected || isFocused) {
@@ -1176,7 +1470,7 @@ private fun BundledWallpaperThumbnail(
                         .padding(horizontal = 7.dp, vertical = 2.dp)
                 ) {
                     Text(
-                        text = if (selected) "✓ Activo" else "OK",
+                        text = if (selected) "✓ Fijo" else "Fijar",
                         color = Color(0xFF020617),
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 10.sp
@@ -1350,7 +1644,6 @@ private fun VodAddonItemRow(
                 }
             }
 
-            // Action Buttons Row: Configurar | Abrir Casilla | Probar / Recargar | Eliminar
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)

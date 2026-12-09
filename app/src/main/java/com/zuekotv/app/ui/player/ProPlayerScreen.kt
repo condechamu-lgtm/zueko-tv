@@ -377,6 +377,8 @@ fun ProPlayerScreen(
     onSwitchRequest: (PlaybackRequest) -> Unit,
     onTryNextStreamFromQueue: (() -> Unit)? = null,
     onSelectStreamIndexFromQueue: ((Int) -> Unit)? = null,
+    onSelectBestUrlAiInPlayer: (() -> Unit)? = null,
+    onAutoRescueStream: (() -> Unit)? = null,
     onTranslateSubtitleToSpanish: (suspend (ExternalSubtitleTrack, (Int, Int) -> Unit) -> Result<ExternalSubtitleTrack>)? = null,
     onExplainErrorWithAi: ((String, String) -> Unit)? = null,
     onPlayNextVodEpisode: (VodDetailedMeta, VodEpisodeInfo) -> Unit,
@@ -484,8 +486,10 @@ fun ProPlayerScreen(
     var pinLiveMonitor by remember { mutableStateOf(false) }
     var liveMonitorMetrics by remember { mutableStateOf(LivePlayerMonitorMetrics()) }
 
-    // 15s Stall Detector for quick jump to "Probar siguiente fuente"
+    // >8s Stall Detector & Auto-Rescate Anti-Cortes
     var stalledSeconds by remember(request.streamKey, request.activeStreamIndex) { mutableIntStateOf(0) }
+    var hasRenderedVideoOnce by remember(request.streamKey, request.activeStreamIndex) { mutableStateOf(false) }
+    var autoRescueTriggered by remember(request.streamKey, request.activeStreamIndex) { mutableStateOf(false) }
 
     // Gesture Feedback Overlay
     var gestureOverlayText by remember { mutableStateOf<String?>(null) }
@@ -572,13 +576,34 @@ fun ProPlayerScreen(
         }
     }
 
-    LaunchedEffect(isBuffering, reconnectAttempt, request.isTorrentStream, torrentState.downloadSpeedBytesPerSec, fatalStreamError) {
+    LaunchedEffect(
+        isBuffering,
+        hasRenderedVideoOnce,
+        reconnectAttempt,
+        request.isTorrentStream,
+        torrentState.downloadSpeedBytesPerSec,
+        fatalStreamError
+    ) {
         if (fatalStreamError != null) {
             stalledSeconds = 16
+            if (!autoRescueTriggered) {
+                if (hasNextStreamInQueue && onTryNextStreamFromQueue != null) {
+                    autoRescueTriggered = true
+                    gestureOverlayText = "⚡ Auto-Rescate IA: cambiando a siguiente mejor fuente..."
+                    gestureOverlayTick++
+                    onTryNextStreamFromQueue()
+                } else if (request.mediaType == MediaType.LIVE && onAutoRescueStream != null) {
+                    autoRescueTriggered = true
+                    gestureOverlayText = "⚡ Auto-Rescate IA: conmutando espejo en vivo..."
+                    gestureOverlayTick++
+                    onAutoRescueStream()
+                }
+            }
             return@LaunchedEffect
         }
         val stalledNow = isBuffering && (
-            reconnectAttempt >= 2 ||
+            hasRenderedVideoOnce ||
+                reconnectAttempt >= 1 ||
                 (request.isTorrentStream && torrentState.downloadSpeedBytesPerSec < 8_192L)
             )
         if (!stalledNow) {
@@ -587,6 +612,21 @@ fun ProPlayerScreen(
             while (true) {
                 delay(1_000L)
                 stalledSeconds += 1
+                if (stalledSeconds >= 9 && !autoRescueTriggered) {
+                    if (hasNextStreamInQueue && onTryNextStreamFromQueue != null) {
+                        autoRescueTriggered = true
+                        gestureOverlayText = "⚡ Auto-Rescate IA (>8s búfer): cambiando a siguiente fuente..."
+                        gestureOverlayTick++
+                        onTryNextStreamFromQueue()
+                        break
+                    } else if (request.mediaType == MediaType.LIVE && onAutoRescueStream != null) {
+                        autoRescueTriggered = true
+                        gestureOverlayText = "⚡ Auto-Rescate IA (>8s corte): conmutando espejo M3U..."
+                        gestureOverlayTick++
+                        onAutoRescueStream()
+                        break
+                    }
+                }
             }
         }
     }
@@ -656,6 +696,7 @@ fun ProPlayerScreen(
             override fun onPlaybackStateChanged(playbackState: Int) {
                 isBuffering = playbackState == Player.STATE_BUFFERING
                 if (playbackState == Player.STATE_READY) {
+                    hasRenderedVideoOnce = true
                     reconnectAttempt = 0
                     lastTechnicalReason = ""
                     fatalStreamError = null
@@ -1823,6 +1864,20 @@ fun ProPlayerScreen(
                                 }
                             )
 
+                            if (onSelectBestUrlAiInPlayer != null && (request.streamQueue.size > 1 || request.mediaType == MediaType.LIVE)) {
+                                GlassButton(
+                                    text = "⚡ Mejor URL IA",
+                                    icon = ZuekoIcons.SaturnOrb,
+                                    accent = true,
+                                    onClick = {
+                                        hudInteractionTick++
+                                        gestureOverlayText = "⚡ Analizando la #1 Mejor URL para TV..."
+                                        gestureOverlayTick++
+                                        onSelectBestUrlAiInPlayer()
+                                    }
+                                )
+                            }
+
                             if (hasNextStreamInQueue && onTryNextStreamFromQueue != null) {
                                 GlassButton(
                                     text = "Sig. fuente",
@@ -1849,7 +1904,7 @@ fun ProPlayerScreen(
 
                             if (request.mediaType != MediaType.LIVE) {
                                 GlassButton(
-                                    text = "+85s Intro",
+                                    text = "Saltar Intro (+85s)",
                                     icon = ZuekoIcons.FastForward,
                                     onClick = {
                                         hudInteractionTick++
@@ -1932,11 +1987,10 @@ fun ProPlayerScreen(
                                 )
                             }
 
-                            // Labeled Multi-Track PRO Controls: Audio | Subtítulos | Fuentes | Siguiente
+                            // Labeled Multi-Track PRO Controls: Audio | Modo Noche | Subtítulos SRT/VTT | Fuentes | Siguiente
                             GlassButton(
                                 text = "Audio",
                                 icon = ZuekoIcons.AudioWave,
-                                accent = voiceBoostEnabled,
                                 onClick = {
                                     hudInteractionTick++
                                     showTracksDialog = true
@@ -1944,7 +1998,24 @@ fun ProPlayerScreen(
                             )
 
                             GlassButton(
-                                text = "Subtítulos",
+                                text = "Modo Noche",
+                                icon = ZuekoIcons.NightMoon,
+                                accent = voiceBoostEnabled,
+                                onClick = {
+                                    hudInteractionTick++
+                                    val nextState = !voiceBoostEnabled
+                                    onToggleVoiceBoost(nextState)
+                                    gestureOverlayText = if (nextState) {
+                                        "🌙 Modo Noche / Realce de Voces: Activo"
+                                    } else {
+                                        "🌙 Modo Noche: Desactivado"
+                                    }
+                                    gestureOverlayTick++
+                                }
+                            )
+
+                            GlassButton(
+                                text = "Subtítulos SRT/VTT",
                                 icon = ZuekoIcons.Subtitles,
                                 accent = subtitleSyncOffsetMs != 0L,
                                 onClick = {
@@ -1999,9 +2070,9 @@ fun ProPlayerScreen(
                                 }
                             )
 
-                            // Modo Cine Nocturno (Sleep Timer)
+                            // Temporizador de apagado
                             GlassButton(
-                                text = "Cine Nocturno",
+                                text = "Temporizador",
                                 icon = ZuekoIcons.SleepTimer,
                                 accent = sleepRemainingSec > 0 || sleepStopAtEnd,
                                 onClick = {

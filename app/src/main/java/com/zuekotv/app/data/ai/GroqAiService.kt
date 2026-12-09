@@ -410,7 +410,26 @@ Usa "MOVIE" o "SERIES" en el campo "type".
         model: String,
         mood: GroqMoodChip,
         userTasteTitles: List<String>,
-        excludedTitles: Set<String> = emptySet()
+        excludedTitles: Set<String> = emptySet(),
+        tasteDnaContext: String = ""
+    ): Result<AiSemanticTitleSuggestion> = recommendOrbitalRouletteWithDna(
+        apiKey = apiKey,
+        model = model,
+        filterLabel = mood.label,
+        filterPromptHint = mood.promptHint,
+        userTasteTitles = userTasteTitles,
+        excludedTitles = excludedTitles,
+        tasteDnaContext = tasteDnaContext
+    )
+
+    suspend fun recommendOrbitalRouletteWithDna(
+        apiKey: String,
+        model: String,
+        filterLabel: String,
+        filterPromptHint: String,
+        userTasteTitles: List<String>,
+        excludedTitles: Set<String> = emptySet(),
+        tasteDnaContext: String = ""
     ): Result<AiSemanticTitleSuggestion> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanKey = apiKey.trim()
@@ -418,21 +437,24 @@ Usa "MOVIE" o "SERIES" en el campo "type".
                 throw IllegalStateException("Configura tu API Key de Groq en Ajustes.")
             }
             val tasteSummary = userTasteTitles.take(15).joinToString(", ").ifBlank { "Cine variado de alta calificación" }
-            val avoidSummary = excludedTitles.take(12).joinToString(", ")
+            val avoidSummary = excludedTitles.take(16).joinToString(", ")
 
             val systemPrompt = """
-Eres el recomendador personal de ZUEKO TV. Elige UNA sola película o serie real sobresaliente según el humor elegido y los gustos recientes del usuario.
-No repitas ningún título del historial ni de la lista de excluidos.
+Eres el motor "ADN Cinéfilo" y Ruleta Orbital de ZUEKO TV. Elige UNA sola película o serie real sobresaliente aplicando 75% de afinidad al ADN Cinéfilo del usuario y 25% de descubrimiento/joya oculta.
+No repitas ningún título del historial completado, abandonado ni de la lista de excluidos.
 Devuelve EXCLUSIVAMENTE un objeto JSON válido:
-{"title":"Título en español","originalTitle":"Título original exacto para buscar en catálogo","year":"2023","type":"MOVIE","reason":"2 líneas breves en español neutro (sin spoilers) explicando por qué le encantará hoy"}
-Si el humor es "Corta (<95 min)" elige sí o sí una película de menos de 95 minutos. Si es "Anime", elige un anime destacado ("SERIES" o "MOVIE").
+{"title":"Título en español","originalTitle":"Título original exacto para buscar en catálogo","year":"2023","type":"MOVIE","reason":"2 líneas breves en español neutro (sin spoilers) explicando por qué encaja con su ADN Cinéfilo"}
+Si el filtro pide "< 95 min", elige sí o sí una película menor a 95 minutos. Si pide "Serie adictiva", elige "SERIES".
             """.trimIndent()
 
             val userPrompt = buildString {
-                append("Humor elegido: ").append(mood.label).append(" — ").append(mood.promptHint).append('\n')
-                append("Gustos del usuario (Seguir viendo / Mi Lista): ").append(tasteSummary).append('\n')
+                append("Filtro de Ruleta Orbital: ").append(filterLabel).append(" — ").append(filterPromptHint).append('\n')
+                if (tasteDnaContext.isNotBlank()) {
+                    append(tasteDnaContext).append('\n')
+                }
+                append("Títulos favoritos/recientes: ").append(tasteSummary).append('\n')
                 if (avoidSummary.isNotBlank()) {
-                    append("No repetir estos títulos: ").append(avoidSummary)
+                    append("NO repetir estos títulos: ").append(avoidSummary)
                 }
             }
 
@@ -442,7 +464,7 @@ Si el humor es "Corta (<95 min)" elige sí o sí una película de menos de 95 mi
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
                 jsonMode = true,
-                temperature = 0.75,
+                temperature = 0.8,
                 maxTokens = 900
             )
             val obj = extractJsonObject(raw)

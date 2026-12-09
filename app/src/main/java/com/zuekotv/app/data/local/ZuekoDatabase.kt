@@ -45,9 +45,11 @@ class ZuekoTypeConverters {
         AiSynopsisCacheEntity::class,
         AiChannelCleanCacheEntity::class,
         CategoryPrefEntity::class,
-        EpgProgramEntity::class
+        EpgProgramEntity::class,
+        TasteHistoryEventEntity::class,
+        WeeklyPlanItemEntity::class
     ],
-    version = 5,
+    version = 6,
     exportSchema = false
 )
 @TypeConverters(ZuekoTypeConverters::class)
@@ -245,6 +247,51 @@ abstract class ZuekoDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `taste_history_events` (
+                        `itemKey` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `mediaType` TEXT NOT NULL,
+                        `genresCsv` TEXT NOT NULL,
+                        `releaseYear` INTEGER NOT NULL,
+                        `durationMinutes` INTEGER NOT NULL,
+                        `languageTag` TEXT NOT NULL,
+                        `completionRatio` REAL NOT NULL,
+                        `hourOfDay` INTEGER NOT NULL,
+                        `quickFeedback` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`itemKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `weekly_plan_items` (
+                        `itemKey` TEXT NOT NULL,
+                        `imdbId` TEXT NOT NULL,
+                        `rawType` TEXT NOT NULL,
+                        `sourceAddonId` INTEGER NOT NULL,
+                        `mediaType` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `posterUrl` TEXT NOT NULL,
+                        `backdropUrl` TEXT NOT NULL,
+                        `year` TEXT NOT NULL,
+                        `rating` TEXT NOT NULL,
+                        `genres` TEXT NOT NULL,
+                        `priorityTier` TEXT NOT NULL,
+                        `knownEpisodeCount` INTEGER NOT NULL,
+                        `hasNewEpisodeBadge` INTEGER NOT NULL,
+                        `addedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`itemKey`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): ZuekoDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -252,7 +299,7 @@ abstract class ZuekoDatabase : RoomDatabase() {
                     ZuekoDatabase::class.java,
                     "zueko_tv.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

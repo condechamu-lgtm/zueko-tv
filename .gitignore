@@ -10,4 +10,5 @@
 .cxx/
 *.keystore
 *.jks
+!app/signing/zueko-fixed.jks
 .kotlin/

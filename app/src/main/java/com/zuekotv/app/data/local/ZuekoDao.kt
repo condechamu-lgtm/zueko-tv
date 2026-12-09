@@ -362,4 +362,49 @@ interface ZuekoDao {
         """
     )
     suspend fun getLiveChannelsForAiClean(limit: Int = 250): List<MediaItemEntity>
+
+    // --- Playlist Rename ---
+    @Query("UPDATE playlist_sources SET name = :newName WHERE id = :sourceId")
+    suspend fun renamePlaylistSource(sourceId: Long, newName: String)
+
+    // --- ZuekoTasteEngine ("ADN Cinéfilo") Local Viewing History ---
+    @Query("SELECT * FROM taste_history_events ORDER BY updatedAt DESC")
+    fun observeTasteEvents(): Flow<List<TasteHistoryEventEntity>>
+
+    @Query("SELECT * FROM taste_history_events ORDER BY updatedAt DESC")
+    suspend fun getAllTasteEvents(): List<TasteHistoryEventEntity>
+
+    @Query("SELECT * FROM taste_history_events WHERE itemKey = :itemKey LIMIT 1")
+    suspend fun getTasteEventByKey(itemKey: String): TasteHistoryEventEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertTasteEvent(event: TasteHistoryEventEntity)
+
+    @Query("UPDATE taste_history_events SET quickFeedback = :feedback, updatedAt = :updatedAt WHERE itemKey = :itemKey")
+    suspend fun updateQuickFeedback(itemKey: String, feedback: String, updatedAt: Long = System.currentTimeMillis())
+
+    @Query("DELETE FROM taste_history_events")
+    suspend fun clearAllTasteEvents()
+
+    // --- Weekly Plan ("Mi Plan de la Semana") ---
+    @Query("SELECT * FROM weekly_plan_items ORDER BY addedAt DESC")
+    fun observeWeeklyPlan(): Flow<List<WeeklyPlanItemEntity>>
+
+    @Query("SELECT * FROM weekly_plan_items ORDER BY addedAt DESC")
+    suspend fun getAllWeeklyPlanItems(): List<WeeklyPlanItemEntity>
+
+    @Query("SELECT * FROM weekly_plan_items WHERE itemKey = :itemKey LIMIT 1")
+    suspend fun getWeeklyPlanItem(itemKey: String): WeeklyPlanItemEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertWeeklyPlanItem(item: WeeklyPlanItemEntity)
+
+    @Query("UPDATE weekly_plan_items SET priorityTier = :priorityTier WHERE itemKey = :itemKey")
+    suspend fun updateWeeklyPriority(itemKey: String, priorityTier: String)
+
+    @Query("UPDATE weekly_plan_items SET knownEpisodeCount = :episodeCount, hasNewEpisodeBadge = :hasBadge WHERE itemKey = :itemKey")
+    suspend fun updateWeeklyNewEpisodeBadge(itemKey: String, episodeCount: Int, hasBadge: Boolean)
+
+    @Query("DELETE FROM weekly_plan_items WHERE itemKey = :itemKey")
+    suspend fun deleteWeeklyPlanItem(itemKey: String)
 }

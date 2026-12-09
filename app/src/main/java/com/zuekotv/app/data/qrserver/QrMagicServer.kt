@@ -25,7 +25,9 @@ class QrMagicServer(
     private val onSetGroqApiKey: suspend (apiKey: String) -> Result<String>,
     private val onUploadWallpaperBytes: suspend (bytes: ByteArray) -> Result<String>,
     private val onExportBackupJson: suspend (includeGroqKey: Boolean) -> Result<String>,
-    private val onImportBackupJson: suspend (rawJson: String) -> Result<String>
+    private val onImportBackupJson: suspend (rawJson: String) -> Result<String>,
+    private val onUploadGalleryBackgroundBytes: suspend (bytes: ByteArray) -> Result<String> = onUploadWallpaperBytes,
+    private val onSendRemoteSearch: suspend (query: String) -> Result<String> = { Result.success("Búsqueda enviada al TV") }
 ) {
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
@@ -251,7 +253,7 @@ class QrMagicServer(
                     )
                 }
 
-                method == "POST" && path == "/api/wallpaper" -> {
+                method == "POST" && (path == "/api/wallpaper" || path == "/api/wallpaper-gallery") -> {
                     val json = runCatching { JSONObject(bodyString) }.getOrDefault(JSONObject())
                     val base64Data = json.optString("imageBase64").substringAfter("base64,", json.optString("imageBase64"))
                     if (base64Data.isBlank()) {
@@ -263,10 +265,28 @@ class QrMagicServer(
                         writeJson(output, 400, false, "No se pudo decodificar la imagen")
                         return
                     }
-                    val res = onUploadWallpaperBytes(decoded)
+                    val res = if (path == "/api/wallpaper-gallery") {
+                        onUploadGalleryBackgroundBytes(decoded)
+                    } else {
+                        onUploadWallpaperBytes(decoded)
+                    }
                     res.fold(
-                        onSuccess = { writeJson(output, 200, true, "¡Fondo aplicado en ZUEKO TV al instante!") },
+                        onSuccess = { writeJson(output, 200, true, "¡Foto guardada en Fondos Dinámicos del TV!") },
                         onFailure = { err -> writeJson(output, 500, false, err.message ?: "Error guardando fondo") }
+                    )
+                }
+
+                method == "POST" && path == "/api/search" -> {
+                    val json = runCatching { JSONObject(bodyString) }.getOrDefault(JSONObject())
+                    val q = json.optString("query").trim()
+                    if (q.isBlank()) {
+                        writeJson(output, 400, false, "Escribe qué deseas buscar en el TV")
+                        return
+                    }
+                    val res = onSendRemoteSearch(q)
+                    res.fold(
+                        onSuccess = { msg -> writeJson(output, 200, true, msg) },
+                        onFailure = { err -> writeJson(output, 500, false, err.message ?: "Error enviando búsqueda") }
                     )
                 }
 
@@ -402,7 +422,7 @@ async function applyConfig(btn) {
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>ZUEKO TV — QR Celular</title>
+<title>ZUEKO TV PRO — Puente QR Móvil ↔ TV</title>
 <style>
   :root { color-scheme: dark; }
   * { box-sizing: border-box; font-family: system-ui, -apple-system, sans-serif; }
@@ -413,11 +433,11 @@ async function applyConfig(btn) {
   }
   .wrap { max-width: 500px; margin: 0 auto; }
   .brand { text-align: center; margin-bottom: 20px; }
-  .brand h1 { margin: 0; font-size: 26px; letter-spacing: 2px; background: linear-gradient(90deg,#00f0ff,#a855f7); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+  .brand h1 { margin: 0; font-size: 26px; letter-spacing: 2px; background: linear-gradient(90deg,#38bdf8,#a855f7); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
   .brand p { margin: 6px 0 0; color: #94a3b8; font-size: 14px; }
   .card {
-    background: rgba(30, 41, 59, 0.55);
-    border: 1px solid rgba(255,255,255,0.18);
+    background: rgba(10, 13, 24, 0.72);
+    border: 1px solid rgba(168,85,247,0.35);
     border-radius: 18px; padding: 18px; margin-bottom: 16px;
     backdrop-filter: blur(14px);
   }
@@ -450,12 +470,27 @@ async function applyConfig(btn) {
 <body>
 <div class="wrap">
   <div class="brand">
-    <h1>ZUEKO TV</h1>
-    <p>Enviar M3U, Add-on VOD, API Key Groq, Fondo o Respaldo &rarr; TV</p>
+    <h1>🪐 ZUEKO TV PRO</h1>
+    <p>Puente QR Celular &harr; Android TV (M3U, Add-ons, Fotos de Fondo, Búsqueda e IA)</p>
   </div>
 
   <div class="card">
-    <h2>1. Enviar Lista M3U / M3U8 (URL o Archivo)</h2>
+    <h2>🖼️ Subir fotos de fondo al TV (Rotación 1 min)</h2>
+    <label>Selecciona una o varias fotos de tu celular para enviarlas al almacenamiento del TV</label>
+    <input type="file" id="bgGalleryFiles" accept="image/*" multiple />
+    <button onclick="sendGalleryWallpapers(this)">Subir fotos de fondo al TV</button>
+    <button class="btn-secondary" onclick="sendSingleFixedWallpaper(this)">Fijar 1ª foto como fondo inmediato</button>
+  </div>
+
+  <div class="card">
+    <h2>🔍 Enviar Búsqueda Rápida al TV</h2>
+    <label>Busca películas, series o canales M3U sin usar el teclado del control remoto</label>
+    <input id="remoteQuery" placeholder="Ej: Dune, ESPN, película de ciencia ficción..." />
+    <button onclick="sendSearchToTv(this)">Buscar en el TV ahora</button>
+  </div>
+
+  <div class="card">
+    <h2>📺 + Añadir Lista M3U / M3U8 (URL o Archivo)</h2>
     <label>Nombre de la lista</label>
     <input id="m3uName" placeholder="Ej: Mi IPTV M3U" />
     <label>URL M3U / M3U8</label>
@@ -475,28 +510,21 @@ async function applyConfig(btn) {
   </div>
 
   <div class="card">
-    <h2>2. Enviar Extensión VOD (Add-on manifest.json)</h2>
-    <label>URL del Add-on (https://... o stremio://.../manifest.json)</label>
+    <h2>🧩 Instalar Complemento Stremio (manifest.json)</h2>
+    <label>URL del Add-on (Torrents, HTTP Directo o Debrid)</label>
     <input id="addonUrl" placeholder="https://ejemplo.com/manifest.json" />
-    <button onclick="sendAddon(this)">Instalar Add-on VOD en el TV</button>
+    <button onclick="sendAddon(this)">Instalar Complemento en el TV</button>
   </div>
 
   <div class="card">
-    <h2>3. Enviar API Key de IA Groq (Opcional)</h2>
-    <label>Clave Groq (gsk_...) para dictado por voz Whisper, traducción y recomendaciones</label>
+    <h2>🤖 Enviar API Key de IA Groq (Opcional)</h2>
+    <label>Clave Groq (gsk_...) para ADN Cinéfilo, Ruleta Orbital, Whisper y Mejor URL IA</label>
     <input id="groqKey" type="password" placeholder="gsk_..." autocomplete="off" />
     <button onclick="sendGroqKey(this)">Guardar API Key Groq en el TV</button>
   </div>
 
   <div class="card">
-    <h2>4. Enviar Fondo Personalizado (Liquid Glass)</h2>
-    <label>Elige cualquier imagen de tu galería</label>
-    <input type="file" id="bgFile" accept="image/*" />
-    <button onclick="sendWallpaper(this)">Aplicar Fondo en el TV</button>
-  </div>
-
-  <div class="card">
-    <h2>5. Respaldo / Restauración de Configuración (.json)</h2>
+    <h2>💾 Respaldo / Restauración de Configuración (.json)</h2>
     <label class="chk-row">
       <input type="checkbox" id="incGroqKey" />
       <span>Incluir API Key de Groq en el archivo .json</span>
@@ -532,6 +560,9 @@ async function postJson(path, body, btn) {
     btn.textContent = orig;
   }
 }
+function sendSearchToTv(btn) {
+  postJson('/api/search', { query: document.getElementById('remoteQuery').value }, btn);
+}
 function sendM3uUrl(btn) {
   postJson('/api/m3u', {
     name: document.getElementById('m3uName').value,
@@ -565,23 +596,57 @@ function downloadBackup() {
   const inc = document.getElementById('incGroqKey').checked ? '1' : '0';
   window.location.href = '/api/backup/export?includeGroqKey=' + inc;
 }
-function sendWallpaper(btn) {
-  const f = document.getElementById('bgFile').files[0];
+function compressImageFileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    const url = URL.createObjectURL(file);
+    img.onload = () => {
+      const maxW = 1920;
+      const maxH = 1080;
+      const scale = Math.min(1, Math.min(maxW / img.width, maxH / img.height));
+      const c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(img.width * scale));
+      c.height = Math.max(1, Math.round(img.height * scale));
+      c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+      const b64 = c.toDataURL('image/jpeg', 0.86);
+      URL.revokeObjectURL(url);
+      resolve(b64);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Imagen inválida')); };
+    img.src = url;
+  });
+}
+async function sendGalleryWallpapers(btn) {
+  const files = Array.from(document.getElementById('bgGalleryFiles').files || []);
+  if (!files.length) return showToast('Selecciona al menos una foto primero', false);
+  btn.disabled = true;
+  const orig = btn.textContent;
+  let okCount = 0;
+  try {
+    for (let i = 0; i < files.length; i++) {
+      btn.textContent = 'Subiendo foto ' + (i + 1) + ' de ' + files.length + '...';
+      const b64 = await compressImageFileToBase64(files[i]);
+      const r = await fetch('/api/wallpaper-gallery', {
+        method: 'POST',
+        headers: {'Content-Type':'application/json'},
+        body: JSON.stringify({ imageBase64: b64 })
+      });
+      const d = await r.json();
+      if (d.ok) okCount++;
+    }
+    showToast('¡' + okCount + ' foto(s) añadidas a la rotación del TV!', okCount > 0);
+  } catch (e) {
+    showToast('Error enviando fotos al TV', false);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
+}
+async function sendSingleFixedWallpaper(btn) {
+  const f = (document.getElementById('bgGalleryFiles').files || [])[0];
   if (!f) return showToast('Elige una imagen primero', false);
-  const img = new Image();
-  const url = URL.createObjectURL(f);
-  img.onload = () => {
-    const maxW = 1920;
-    const scale = Math.min(1, maxW / img.width);
-    const c = document.createElement('canvas');
-    c.width = Math.round(img.width * scale);
-    c.height = Math.round(img.height * scale);
-    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    const b64 = c.toDataURL('image/jpeg', 0.88);
-    URL.revokeObjectURL(url);
-    postJson('/api/wallpaper', { imageBase64: b64 }, btn);
-  };
-  img.src = url;
+  const b64 = await compressImageFileToBase64(f);
+  postJson('/api/wallpaper', { imageBase64: b64 }, btn);
 }
 function sendBackupJson(btn) {
   const f = document.getElementById('backupFile').files[0];

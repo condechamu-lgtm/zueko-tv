@@ -22,49 +22,85 @@ object WallpaperCacheManager {
 
     const val SHARP_FILENAME = "custom_wallpaper.jpg"
     const val BLUR_FILENAME = "custom_wallpaper_blur.jpg"
+    const val CUSTOM_BACKGROUNDS_DIR = "custom_backgrounds"
 
-    suspend fun importFromUri(context: Context, uri: Uri): CachedWallpaperPaths? =
+    @Suppress("DEPRECATION")
+    private fun webpFormat(): Bitmap.CompressFormat =
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
+            Bitmap.CompressFormat.WEBP_LOSSY
+        } else {
+            Bitmap.CompressFormat.WEBP
+        }
+
+    fun getCustomBackgroundsDir(context: Context): File {
+        val dir = File(context.filesDir, CUSTOM_BACKGROUNDS_DIR)
+        if (!dir.exists()) dir.mkdirs()
+        return dir
+    }
+
+    suspend fun importToCustomBackgroundsGallery(context: Context, uri: Uri): CachedWallpaperPaths? =
         withContext(Dispatchers.IO) {
             val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
                 ?: return@withContext null
-            importFromBytes(context, bytes)
+            importToCustomBackgroundsGallery(context, bytes)
         }
 
-    suspend fun importFromBytes(context: Context, bytes: ByteArray): CachedWallpaperPaths? =
+    suspend fun importToCustomBackgroundsGallery(context: Context, bytes: ByteArray): CachedWallpaperPaths? =
         withContext(Dispatchers.Default) {
             if (bytes.isEmpty()) return@withContext null
-
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
             if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return@withContext null
 
-            // Decode sharp full-HD wallpaper for crisp background rendering (0% blur default)
             var sampleSize = 1
             while (boundsOpts.outWidth / sampleSize > 2560 || boundsOpts.outHeight / sampleSize > 1440) {
                 sampleSize *= 2
             }
-
             val decodeOpts = BitmapFactory.Options().apply {
                 inSampleSize = sampleSize
                 inPreferredConfig = Bitmap.Config.ARGB_8888
             }
-            val sharpBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
+            val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
                 ?: return@withContext null
 
-            // Pre-generate blurred companion for smooth blur slider on Android < 12 TV Boxes
+            val maxW = 1920f
+            val maxH = 1080f
+            val ratio = min(1f, min(maxW / rawBitmap.width.toFloat(), maxH / rawBitmap.height.toFloat()))
+            val targetW = max(1, (rawBitmap.width * ratio).toInt())
+            val targetH = max(1, (rawBitmap.height * ratio).toInt())
+            val sharpBitmap = if (targetW != rawBitmap.width || targetH != rawBitmap.height) {
+                Bitmap.createScaledBitmap(rawBitmap, targetW, targetH, true).also {
+                    if (it !== rawBitmap) rawBitmap.recycle()
+                }
+            } else {
+                rawBitmap
+            }
+
+            val ts = System.currentTimeMillis()
+            val galleryDir = getCustomBackgroundsDir(context)
+            val sharpGalleryFile = File(galleryDir, "custom_bg_${ts}.webp")
+            val blurGalleryFile = File(context.filesDir, "custom_bg_${ts}_blur.jpg")
+
             val scaledW = max(120, sharpBitmap.width / 4)
             val scaledH = max(68, sharpBitmap.height / 4)
             val small = Bitmap.createScaledBitmap(sharpBitmap, scaledW, scaledH, true)
             val blurredBitmap = fastStackBlur(small, radius = 14)
 
-            val sharpFile = File(context.filesDir, SHARP_FILENAME)
-            val blurFile = File(context.filesDir, BLUR_FILENAME)
-
-            FileOutputStream(sharpFile).use { out ->
-                sharpBitmap.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            FileOutputStream(sharpGalleryFile).use { out ->
+                sharpBitmap.compress(webpFormat(), 82, out)
             }
-            FileOutputStream(blurFile).use { out ->
-                blurredBitmap.compress(Bitmap.CompressFormat.JPEG, 86, out)
+            FileOutputStream(blurGalleryFile).use { out ->
+                blurredBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+            }
+
+            // Also keep primary custom_wallpaper.jpg synced for backward compatibility
+            runCatching {
+                FileOutputStream(File(context.filesDir, SHARP_FILENAME)).use { out ->
+                    sharpBitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                }
+                FileOutputStream(File(context.filesDir, BLUR_FILENAME)).use { out ->
+                    blurredBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                }
             }
 
             if (small !== blurredBitmap) small.recycle()
@@ -72,11 +108,46 @@ object WallpaperCacheManager {
             blurredBitmap.recycle()
 
             CachedWallpaperPaths(
-                sharpPath = sharpFile.absolutePath,
-                blurredPath = blurFile.absolutePath,
-                timestamp = System.currentTimeMillis()
+                sharpPath = sharpGalleryFile.absolutePath,
+                blurredPath = blurGalleryFile.absolutePath,
+                timestamp = ts
             )
         }
+
+    suspend fun listCustomBackgroundsGallery(context: Context): List<File> =
+        withContext(Dispatchers.IO) {
+            val galleryDir = getCustomBackgroundsDir(context)
+            val files = galleryDir.listFiles { file ->
+                file.isFile && file.length() > 0L && (
+                    file.name.endsWith(".webp", ignoreCase = true) ||
+                        file.name.endsWith(".jpg", ignoreCase = true) ||
+                        file.name.endsWith(".jpeg", ignoreCase = true) ||
+                        file.name.endsWith(".png", ignoreCase = true)
+                    )
+            }?.sortedByDescending { it.lastModified() }.orEmpty().toMutableList()
+
+            if (files.isEmpty()) {
+                val legacy = File(context.filesDir, SHARP_FILENAME)
+                if (legacy.exists() && legacy.length() > 0L) {
+                    files.add(legacy)
+                }
+            }
+            files
+        }
+
+    suspend fun deleteFromCustomBackgroundsGallery(context: Context, filePath: String): Boolean =
+        withContext(Dispatchers.IO) {
+            val target = File(filePath)
+            val stem = target.nameWithoutExtension
+            runCatching { File(context.filesDir, "${stem}_blur.jpg").delete() }
+            runCatching { target.delete() }.getOrDefault(false)
+        }
+
+    suspend fun importFromUri(context: Context, uri: Uri): CachedWallpaperPaths? =
+        importToCustomBackgroundsGallery(context, uri)
+
+    suspend fun importFromBytes(context: Context, bytes: ByteArray): CachedWallpaperPaths? =
+        importToCustomBackgroundsGallery(context, bytes)
 
     suspend fun prepareBundledBlur(context: Context, resId: Int, keyName: String): String? =
         withContext(Dispatchers.Default) {
@@ -115,6 +186,9 @@ object WallpaperCacheManager {
     suspend fun removeCustomWallpaperFiles(context: Context) = withContext(Dispatchers.IO) {
         runCatching { File(context.filesDir, SHARP_FILENAME).delete() }
         runCatching { File(context.filesDir, BLUR_FILENAME).delete() }
+        runCatching {
+            getCustomBackgroundsDir(context).listFiles()?.forEach { it.delete() }
+        }
     }
 
     private fun fastStackBlur(sentBitmap: Bitmap, radius: Int): Bitmap {

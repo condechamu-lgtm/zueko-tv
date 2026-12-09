@@ -402,6 +402,10 @@ class VodCatalogAddonEngine(
             var addonGenres = ""
             var addonSynopsis = ""
             var addonYoutubeTrailer = ""
+            var addonRuntime = ""
+            var addonCertification = ""
+            var addonDirector = ""
+            var addonCast = ""
             val episodes = ArrayList<VodEpisodeInfo>()
             var resolvedMediaType = card.mediaType
 
@@ -443,6 +447,10 @@ class VodCatalogAddonEngine(
                         addonSynopsis = metaObj.optCleanString("description").ifBlank { metaObj.optCleanString("overview") }
                         addonGenres = parseGenresString(metaObj)
                         addonYoutubeTrailer = extractCinemetaYoutubeId(metaObj)
+                        addonRuntime = metaObj.optCleanString("runtime")
+                        addonCertification = metaObj.optCleanString("certification").ifBlank { metaObj.optCleanString("ageRating") }
+                        addonDirector = extractStringOrArrayCsv(metaObj, "director", maxItems = 2)
+                        addonCast = extractStringOrArrayCsv(metaObj, "cast", maxItems = 5)
                         val parsedEps = parseMetaVideos(metaObj, primaryId, card.mediaType)
                         if (parsedEps.isNotEmpty()) {
                             episodes.clear()
@@ -456,7 +464,7 @@ class VodCatalogAddonEngine(
             }
 
             // 2. Cinemeta `/meta/` when an IMDb `tt...` ID is known and episodes/details are still needed
-            if (resolvedImdbId.startsWith("tt") && (!customMetaFetched || (resolvedMediaType == MediaType.SERIES && episodes.isEmpty()))) {
+            if (resolvedImdbId.startsWith("tt") && (!customMetaFetched || (resolvedMediaType == MediaType.SERIES && episodes.isEmpty()) || addonCast.isBlank())) {
                 val cmTypeStr = stremioTypeString(resolvedMediaType)
                 val cmRaw = httpGet("$CINEMETA_BASE/meta/$cmTypeStr/${encodePathPart(resolvedImdbId)}.json")
                 val metaObj = cmRaw?.let { runCatching { JSONObject(it).optJSONObject("meta") }.getOrNull() }
@@ -469,6 +477,10 @@ class VodCatalogAddonEngine(
                     if (addonSynopsis.isBlank()) addonSynopsis = metaObj.optCleanString("description")
                     if (addonGenres.isBlank()) addonGenres = parseGenresString(metaObj)
                     if (addonYoutubeTrailer.isBlank()) addonYoutubeTrailer = extractCinemetaYoutubeId(metaObj)
+                    if (addonRuntime.isBlank()) addonRuntime = metaObj.optCleanString("runtime")
+                    if (addonCertification.isBlank()) addonCertification = metaObj.optCleanString("certification")
+                    if (addonDirector.isBlank()) addonDirector = extractStringOrArrayCsv(metaObj, "director", maxItems = 2)
+                    if (addonCast.isBlank()) addonCast = extractStringOrArrayCsv(metaObj, "cast", maxItems = 5)
                     if (episodes.isEmpty()) {
                         val parsedEps = parseMetaVideos(metaObj, resolvedImdbId, resolvedMediaType)
                         if (parsedEps.isNotEmpty()) {
@@ -487,6 +499,9 @@ class VodCatalogAddonEngine(
             var esRating = ""
             var esGenres = ""
             var esYoutubeTrailer = ""
+            var esRuntime = ""
+            var esDirector = ""
+            var esCast = ""
 
             if (cleanTmdb.isNotBlank() && (tmdbId != null || resolvedImdbId.startsWith("tt"))) {
                 val tmdbPathType = if (resolvedMediaType == MediaType.MOVIE) "movie" else "tv"
@@ -503,7 +518,7 @@ class VodCatalogAddonEngine(
                 }
 
                 if (tmdbId != null) {
-                    val detailUrl = "$TMDB_BASE/$tmdbPathType/$tmdbId?language=es-MX&append_to_response=external_ids,videos"
+                    val detailUrl = "$TMDB_BASE/$tmdbPathType/$tmdbId?language=es-MX&append_to_response=external_ids,videos,credits"
                     val detRaw = httpGet(detailUrl, cleanTmdb)
                     val det = detRaw?.let { runCatching { JSONObject(it) }.getOrNull() }
                     if (det != null) {
@@ -517,6 +532,29 @@ class VodCatalogAddonEngine(
                         if (rel.length >= 4) esYear = rel.take(4)
                         val vote = det.optDouble("vote_average", 0.0)
                         if (vote > 0.1) esRating = String.format(Locale.US, "%.1f", vote)
+                        val rt = det.optInt("runtime", 0)
+                        if (rt > 0) esRuntime = "$rt min"
+
+                        val creditsObj = det.optJSONObject("credits")
+                        creditsObj?.optJSONArray("crew")?.let { crewArr ->
+                            val dirs = ArrayList<String>()
+                            for (i in 0 until crewArr.length()) {
+                                val c = crewArr.optJSONObject(i) ?: continue
+                                if (c.optCleanString("job").equals("Director", ignoreCase = true)) {
+                                    val nm = c.optCleanString("name")
+                                    if (nm.isNotBlank()) dirs.add(nm)
+                                }
+                            }
+                            if (dirs.isNotEmpty()) esDirector = dirs.take(2).joinToString(", ")
+                        }
+                        creditsObj?.optJSONArray("cast")?.let { castArr ->
+                            val actors = ArrayList<String>()
+                            for (i in 0 until minOf(castArr.length(), 5)) {
+                                val nm = castArr.optJSONObject(i)?.optCleanString("name").orEmpty()
+                                if (nm.isNotBlank()) actors.add(nm)
+                            }
+                            if (actors.isNotEmpty()) esCast = actors.joinToString(", ")
+                        }
 
                         val gArr = det.optJSONArray("genres")
                         if (gArr != null && gArr.length() > 0) {
@@ -551,8 +589,6 @@ class VodCatalogAddonEngine(
             }
 
             val sortedEpisodes = episodes.sortedWith(compareBy<VodEpisodeInfo> { it.season }.thenBy { it.episode })
-            // Keep custom non-tt ID as primary if the card came from a custom prefix add-on (kitsu:, mal:, etc.),
-            // otherwise use resolvedImdbId when available.
             val finalUniversalId = when {
                 primaryId.isNotBlank() && !primaryId.startsWith("tt") && !primaryId.startsWith("tmdb:") -> primaryId
                 resolvedImdbId.isNotBlank() -> resolvedImdbId
@@ -572,7 +608,11 @@ class VodCatalogAddonEngine(
                 genres = esGenres.ifBlank { addonGenres }.ifBlank { card.genre },
                 synopsis = esSynopsis.ifBlank { addonSynopsis }.ifBlank { card.synopsis },
                 youtubeTrailerId = esYoutubeTrailer.ifBlank { addonYoutubeTrailer },
-                episodes = sortedEpisodes
+                episodes = sortedEpisodes,
+                runtime = esRuntime.ifBlank { addonRuntime },
+                ageCertification = addonCertification,
+                director = esDirector.ifBlank { addonDirector },
+                cast = esCast.ifBlank { addonCast }
             )
         }
     }
@@ -747,18 +787,21 @@ class VodCatalogAddonEngine(
                 val res = httpGetWithStatus(streamTestUrl)
                 val totalElapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
                 if (res.body != null) {
-                    val directCount = filterDirectHttpStreams(parseAddonStreamsResponse(refreshed.name, res.body)).size
+                    val allStreams = parseAddonStreamsResponse(refreshed.name, res.body)
+                    val directCount = allStreams.count { !it.isTorrent }
+                    val torrentCount = allStreams.count { it.isTorrent }
+                    val totalCount = allStreams.size
                     return@withContext refreshed to AddonDiagnosticResult(
                         addonId = existing.id,
                         isOk = true,
-                        summary = "✓ Stream HTTP activo (${totalElapsedMs} ms) · $directCount enlace(s) directos",
+                        summary = "✓ Stream híbrido activo (${totalElapsedMs} ms) · $totalCount fuente(s) ($directCount HTTP/Debrid, $torrentCount Torrent ⚡)",
                         latencyMs = totalElapsedMs,
                         typesDetected = typesDetected,
                         idPrefixesDetected = idPrefixesDetected,
                         catalogCount = allSpecs.size,
                         testedUrl = streamTestUrl,
                         httpCode = res.code,
-                        itemsReturned = directCount
+                        itemsReturned = totalCount
                     )
                 } else {
                     return@withContext refreshed to AddonDiagnosticResult(
@@ -789,19 +832,15 @@ class VodCatalogAddonEngine(
             )
         }
 
-    // --- 5. Parallel Direct-HTTP Add-on Stream Flow (5s Strict Timeout, Progressive UI Emission) ---
+    // --- 5. Parallel Hybrid Add-on Stream Flow (Torrents P2P + Direct HTTP + Debrid, 5s Strict Timeout) ---
 
-    /**
-     * Queries all active compatible add-ons in parallel (`async`/`channelFlow` with strict 5s timeout)
-     * and emits sorted direct HTTP streams progressively as each add-on responds without blocking the UI.
-     */
     fun observeStreamsForTargetFlow(
         enabledAddons: List<VodAddonEntity>,
         mediaType: MediaType,
         targetId: String,
         rawCatalogType: String = "",
         sourceAddonId: Long = 0L,
-        directHttpOnly: Boolean = true
+        directHttpOnly: Boolean = false
     ): Flow<List<VodAddonStream>> = channelFlow {
         if (targetId.isBlank()) {
             send(emptyList())
@@ -872,7 +911,7 @@ class VodCatalogAddonEngine(
         targetId: String,
         rawCatalogType: String = "",
         sourceAddonId: Long = 0L,
-        directHttpOnly: Boolean = true
+        directHttpOnly: Boolean = false
     ): List<VodAddonStream> = withContext(Dispatchers.IO) {
         if (targetId.isBlank()) return@withContext emptyList()
         val stdType = stremioTypeString(mediaType)
@@ -1990,6 +2029,7 @@ class VodCatalogAddonEngine(
                         directUrl.startsWith("http://", ignoreCase = true) ||
                             directUrl.startsWith("https://", ignoreCase = true) ||
                             directUrl.startsWith("rtsp://", ignoreCase = true) -> {
+                            val isDebrid = detectIsDebridStream(addonName, combinedText, directUrl)
                             out.add(
                                 VodAddonStream(
                                     addonName = addonName,
@@ -1998,6 +2038,7 @@ class VodCatalogAddonEngine(
                                     languageBadge = lang,
                                     directUrl = directUrl,
                                     isTorrent = false,
+                                    isDebrid = isDebrid,
                                     sizeGb = sizeGb,
                                     sizeLabel = sizeLabel,
                                     seeders = seeders,
@@ -2287,6 +2328,36 @@ class VodCatalogAddonEngine(
                 if (fallbackKey.isBlank()) fallbackKey = key
             }
             return fallbackKey
+        }
+
+        fun detectIsDebridStream(addonName: String, combinedText: String, directUrl: String): Boolean {
+            val hay = "$addonName $combinedText $directUrl".lowercase(Locale.ROOT)
+            return hay.contains("[rd") ||
+                hay.contains("[ad") ||
+                hay.contains("[tb") ||
+                hay.contains("[pm") ||
+                hay.contains("[dl") ||
+                hay.contains("[ed") ||
+                hay.contains("real-debrid") ||
+                hay.contains("realdebrid") ||
+                hay.contains("alldebrid") ||
+                hay.contains("torbox") ||
+                hay.contains("premiumize") ||
+                hay.contains("debrid-link") ||
+                hay.contains("easydebrid")
+        }
+
+        private fun extractStringOrArrayCsv(obj: JSONObject, key: String, maxItems: Int = 4): String {
+            val arr = obj.optJSONArray(key)
+            if (arr != null) {
+                val items = ArrayList<String>()
+                for (i in 0 until minOf(arr.length(), maxItems)) {
+                    val v = arr.optString(i).trim()
+                    if (v.isNotBlank() && !v.equals("null", true)) items.add(v)
+                }
+                if (items.isNotEmpty()) return items.joinToString(", ")
+            }
+            return obj.optCleanString(key)
         }
 
         fun headersToJsonString(headers: Map<String, String>): String {

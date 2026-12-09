@@ -13,8 +13,8 @@ android {
         applicationId = "com.zuekotv.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 9
-        versionName = "1.1.0"
+        versionCode = 10
+        versionName = "1.2.0"
 
         vectorDrawables {
             useSupportLibrary = true
@@ -25,17 +25,35 @@ android {
             "GITHUB_RELEASES_URL",
             "\"https://api.github.com/repos/condechamu-lgtm/zueko-tv/releases/latest\""
         )
+        buildConfigField(
+            "String",
+            "GITHUB_ROLLING_LATEST_URL",
+            "\"https://api.github.com/repos/condechamu-lgtm/zueko-tv/releases/tags/latest\""
+        )
+    }
+
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("signing/zueko-fixed.jks")
+            storePassword = "ZuekoTvFixed2026!"
+            keyAlias = "zueko_fixed_key"
+            keyPassword = "ZuekoTvFixed2026!"
+            enableV1Signing = true
+            enableV2Signing = true
+            enableV3Signing = true
+        }
     }
 
     buildTypes {
         debug {
             isMinifyEnabled = false
             isShrinkResources = false
+            signingConfig = signingConfigs.getByName("fixed")
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("fixed")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
                 "proguard-rules.pro"

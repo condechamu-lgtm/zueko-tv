@@ -26,6 +26,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
@@ -112,7 +113,9 @@ fun LiveTvScreen(
     onPlayMultiview: (MediaItemEntity) -> Unit,
     onToggleFavorite: (MediaItemEntity) -> Unit,
     onSetDeadSignal: (String, Boolean) -> Unit,
-    isCategoryLocked: (String) -> Boolean
+    isCategoryLocked: (String) -> Boolean,
+    onOpenAddM3uDialog: () -> Unit = {},
+    onSelectBestLiveUrlForTv: (MediaItemEntity?) -> Unit = {}
 ) {
     val isTv = LocalIsTvDevice.current
     val config = LocalConfiguration.current
@@ -137,7 +140,7 @@ fun LiveTvScreen(
             .fillMaxSize()
             .padding(horizontal = 18.dp, vertical = 14.dp)
     ) {
-        // Header + 1-Tap Instant View Switcher (Cuadrícula | Compacta Pro | Zapping Rápido)
+        // Header + Always-Visible "+ Añadir Lista M3U" + "⚡ Mejor URL para TV" (Saturn icon) + 1-Tap View Switcher
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -173,6 +176,23 @@ fun LiveTvScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
+                GlassButton(
+                    text = "+ Añadir Lista M3U",
+                    icon = androidx.compose.material.icons.Icons.Default.Add,
+                    accent = true,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    onClick = onOpenAddM3uDialog
+                )
+
+                if (visibleChannels.isNotEmpty()) {
+                    GlassButton(
+                        text = "⚡ Mejor URL TV",
+                        icon = ZuekoIcons.SaturnOrb,
+                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp),
+                        onClick = { onSelectBestLiveUrlForTv(previewedZappingChannel ?: visibleChannels.firstOrNull()) }
+                    )
+                }
+
                 InstantChannelViewSwitcher(
                     currentMode = viewMode,
                     allowSplit = canSplitScreen,
@@ -183,7 +203,7 @@ fun LiveTvScreen(
                     text = if (viewingDeadFolder) "Activos" else if (deadChannelCount > 0) "Caídos ($deadChannelCount)" else "Caídos",
                     icon = if (viewingDeadFolder) Icons.Default.Refresh else ZuekoIcons.SignalOff,
                     accent = viewingDeadFolder,
-                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 8.dp),
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
                     onClick = { onToggleDeadFolder(!viewingDeadFolder) }
                 )
             }

@@ -310,7 +310,7 @@ fun ExploreScreen(
 }
 
 @Composable
-private fun SmartFolderContentsBrowser(
+internal fun SmartFolderContentsBrowser(
     folder: SmartFolderKind,
     viewMode: ChannelViewMode,
     canSplit: Boolean,

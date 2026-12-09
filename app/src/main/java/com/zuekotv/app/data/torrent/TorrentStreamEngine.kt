@@ -88,7 +88,8 @@ class TorrentStreamEngine(private val context: Context) {
         magnetOrInfoHash: String,
         extraTrackers: List<String> = emptyList(),
         requestedFileIdx: Int? = null,
-        maxPeers: Int = 50
+        maxPeers: Int = 55,
+        maxCacheMb: Int = 1024
     ) {
         stopStream(cleanFiles = true)
         val gen = activeStreamGeneration.incrementAndGet()
@@ -107,7 +108,7 @@ class TorrentStreamEngine(private val context: Context) {
 
         _sessionState.value = TorrentSessionState(
             phase = TorrentStreamPhase.CONNECTING_PEERS,
-            statusText = "Iniciando motor P2P y conectando a trackers..."
+            statusText = "Conectando trackers UDP/HTTP/WSS + DHT + PEX..."
         )
 
         monitorJob = engineScope.launch {
@@ -118,13 +119,14 @@ class TorrentStreamEngine(private val context: Context) {
                 }
 
                 val clampedPeers = maxPeers.coerceIn(20, 100)
+                val maxCacheBytes = maxCacheMb.coerceIn(256, 4096).toLong() * 1024L * 1024L
                 val pack = SettingsPack()
                     .connectionsLimit(clampedPeers)
-                    .maxPeerlistSize(clampedPeers * 3)
+                    .maxPeerlistSize(clampedPeers * 4)
                     .activeDownloads(1)
                     .activeSeeds(1)
                     .activeLimit(2)
-                    .maxQueuedDiskBytes(4 * 1024 * 1024)
+                    .maxQueuedDiskBytes(6 * 1024 * 1024)
                     .sendBufferWatermark(1024 * 1024)
                     .seedingOutgoingConnections(false)
                 pack.setEnableDht(true)
@@ -145,15 +147,23 @@ class TorrentStreamEngine(private val context: Context) {
 
                 _sessionState.value = _sessionState.value.copy(
                     phase = TorrentStreamPhase.FETCHING_METADATA,
-                    statusText = "Descargando metadatos del torrent (DHT / Trackers)..."
+                    statusText = "Conectando seeders (<3s) y obteniendo índice de video..."
                 )
 
                 var handle: TorrentHandle? = null
                 var waitTicks = 0
+                var announcedImmediately = false
                 while (isActive && activeStreamGeneration.get() == gen) {
                     val found = session.find(targetSha1)
                     if (found != null && found.isValid) {
                         handle = found
+                        if (!announcedImmediately) {
+                            announcedImmediately = true
+                            runCatching {
+                                found.forceDHTAnnounce()
+                                found.forceReannounce()
+                            }
+                        }
                         val st = found.status()
                         _sessionState.value = _sessionState.value.copy(
                             peers = st.numPeers(),
@@ -164,17 +174,17 @@ class TorrentStreamEngine(private val context: Context) {
                             break
                         }
                     }
-                    if (waitTicks > 0 && waitTicks % 25 == 0) {
+                    if (waitTicks > 0 && waitTicks % 12 == 0) {
                         runCatching {
                             handle?.forceDHTAnnounce()
                             handle?.forceReannounce()
                         }
                     }
                     waitTicks++
-                    if (waitTicks > 150) { // ~60s without metadata
-                        throw IllegalStateException("Sin semillas disponibles para obtener metadatos (timeout)")
+                    if (waitTicks > 180) { // ~45s without metadata
+                        throw IllegalStateException("Sin seeders disponibles para obtener metadatos (timeout)")
                     }
-                    delay(400L)
+                    delay(250L)
                 }
 
                 if (!isActive || activeStreamGeneration.get() != gen) return@launch
@@ -207,12 +217,13 @@ class TorrentStreamEngine(private val context: Context) {
                 val localPort = startLocalRangeHttpServer(gen)
                 val streamUrl = "http://127.0.0.1:$localPort/video"
 
-                // Pre-buffer target: ~4% of file, clamped between 4 MB and 18 MB so TV starts fast without overflowing RAM/cache
-                val prebufferTarget = (fSize * 4L / 100L)
-                    .coerceIn(4L * 1024L * 1024L, 18L * 1024L * 1024L)
+                // Fast sequential pre-buffer: first 2% (clamped 3 MB .. 12 MB) for rapid start
+                val prebufferTarget = (fSize * 2L / 100L)
+                    .coerceIn(3L * 1024L * 1024L, 12L * 1024L * 1024L)
                     .coerceAtMost(fSize.coerceAtLeast(1L))
 
                 var isStreamingStarted = false
+                var isThrottledForCacheLimit = false
 
                 while (isActive && activeStreamGeneration.get() == gen && validHandle.isValid) {
                     val st = validHandle.status()
@@ -221,6 +232,12 @@ class TorrentStreamEngine(private val context: Context) {
                         fileProgArr[chosenIdx].coerceAtLeast(0L)
                     } else {
                         st.totalWantedDone().coerceAtLeast(0L)
+                    }
+
+                    // Enforce configurable max cache limit to protect Android TV storage
+                    if (!isThrottledForCacheLimit && downloadedInFile >= maxCacheBytes) {
+                        isThrottledForCacheLimit = true
+                        runCatching { session.downloadRateLimit(256 * 1024) }
                     }
 
                     val firstReady = validHandle.havePiece(fFirstPiece) &&
@@ -236,9 +253,9 @@ class TorrentStreamEngine(private val context: Context) {
                     _sessionState.value = TorrentSessionState(
                         phase = if (isStreamingStarted) TorrentStreamPhase.STREAMING else TorrentStreamPhase.PREBUFFERING,
                         statusText = if (isStreamingStarted) {
-                            "Reproduciendo en vivo vía P2P secuencial"
+                            "Streaming P2P secuencial activo (HTTP 206)"
                         } else {
-                            "Preparando búfer inicial de video..."
+                            "Cargando cabecera (2%) + índice moov (1%)..."
                         },
                         peers = st.numPeers(),
                         seeds = st.numSeeds(),
@@ -255,7 +272,7 @@ class TorrentStreamEngine(private val context: Context) {
                         fileName = fName
                     )
 
-                    delay(500L)
+                    delay(350L)
                 }
             }.onFailure { err ->
                 if (activeStreamGeneration.get() == gen) {
@@ -325,26 +342,25 @@ class TorrentStreamEngine(private val context: Context) {
         handle.prioritizeFiles(filePrios)
         handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
 
-        // Prioritize container header pieces (first 10 pieces) + container index/trailer pieces (last 3 pieces)
-        val headerEnd = (firstPiece + 9).coerceAtMost(lastPiece)
-        for (p in firstPiece..headerEnd) {
+        // Strict sequential priority: First 2% (container header) + Last 1% (moov / MKV cues index for instant seek)
+        val (headerRange, tailRange) = computeSequentialPriorityWindows(firstPiece, lastPiece)
+        for (p in headerRange) {
             handle.piecePriority(p, Priority.TOP_PRIORITY)
-            handle.setPieceDeadline(p, (p - firstPiece) * 120)
+            handle.setPieceDeadline(p, ((p - firstPiece) * 85).coerceAtMost(3500))
         }
-        val tailStart = (lastPiece - 2).coerceAtLeast(firstPiece)
-        for (p in tailStart..lastPiece) {
+        for (p in tailRange) {
             handle.piecePriority(p, Priority.TOP_PRIORITY)
-            handle.setPieceDeadline(p, 900 + (lastPiece - p) * 150)
+            handle.setPieceDeadline(p, (800 + (lastPiece - p) * 110).coerceAtMost(4500))
         }
     }
 
     private fun prioritizeSeekWindow(handle: TorrentHandle, centerPiece: Int) {
         runCatching {
-            val endPiece = (centerPiece + 12).coerceAtMost(lastPieceOfFile)
+            val endPiece = (centerPiece + 16).coerceAtMost(lastPieceOfFile)
             for (p in centerPiece..endPiece) {
                 if (!handle.havePiece(p)) {
                     handle.piecePriority(p, Priority.TOP_PRIORITY)
-                    handle.setPieceDeadline(p, (p - centerPiece) * 140)
+                    handle.setPieceDeadline(p, (p - centerPiece) * 110)
                 }
             }
         }
@@ -459,7 +475,6 @@ class TorrentStreamEngine(private val context: Context) {
                         val firstPieceNeeded = files.mapFile(fileIdx, currentPos, 1).piece()
                         val lastPieceNeeded = files.mapFile(fileIdx, currentPos + toRead - 1L, 1).piece()
 
-                        // Wait until all pieces covering [currentPos, currentPos + toRead - 1] are verified on disk
                         var waitPieceCount = 0
                         while (!hasAllPieces(handle, firstPieceNeeded, lastPieceNeeded)) {
                             if (!serverRunning.get() || activeStreamGeneration.get() != gen || !handle.isValid || client.isClosed) {
@@ -469,11 +484,10 @@ class TorrentStreamEngine(private val context: Context) {
                                 prioritizeSeekWindow(handle, firstPieceNeeded)
                             }
                             waitPieceCount++
-                            delay(110L)
+                            delay(90L)
                         }
 
                         if (raf == null) {
-                            // Wait briefly if libtorrent is still creating the file handle on disk
                             var diskWait = 0
                             while (!diskFile.exists() && diskWait < 30) {
                                 delay(80L)
@@ -519,8 +533,32 @@ class TorrentStreamEngine(private val context: Context) {
             "udp://tracker.openbittorrent.com:6969/announce",
             "udp://explodie.org:6969/announce",
             "udp://tracker.cyberia.is:6969/announce",
-            "http://tracker.openbittorrent.com:80/announce"
+            "udp://open.demonii.com:1337/announce",
+            "http://tracker.openbittorrent.com:80/announce",
+            "https://tracker.tamersunion.org:443/announce",
+            "wss://tracker.openwebtorrent.com",
+            "wss://tracker.btorrent.xyz",
+            "wss://tracker.webtorrent.dev"
         )
+
+        /**
+         * Computes the exact piece priority windows for instant P2P video playback and instant seeking:
+         * - Header window: first 2% of the file's pieces (minimum 8 pieces, clamped to file bounds)
+         * - Tail/moov window: last 1% of the file's pieces (minimum 3 pieces, clamped to file bounds)
+         */
+        fun computeSequentialPriorityWindows(firstPiece: Int, lastPiece: Int): Pair<IntRange, IntRange> {
+            val safeFirst = firstPiece.coerceAtLeast(0)
+            val safeLast = lastPiece.coerceAtLeast(safeFirst)
+            val totalPieces = (safeLast - safeFirst + 1).coerceAtLeast(1)
+
+            val headerCount = kotlin.math.max(8, kotlin.math.ceil(totalPieces * 0.02).toInt())
+            val tailCount = kotlin.math.max(3, kotlin.math.ceil(totalPieces * 0.01).toInt())
+
+            val headerEnd = (safeFirst + headerCount - 1).coerceAtMost(safeLast)
+            val tailStart = (safeLast - tailCount + 1).coerceAtLeast(safeFirst)
+
+            return (safeFirst..headerEnd) to (tailStart..safeLast)
+        }
 
         private val VIDEO_EXTENSIONS = setOf(
             "mkv", "mp4", "m4v", "avi", "webm", "ts", "mov", "mpeg", "mpg"
@@ -568,7 +606,6 @@ class TorrentStreamEngine(private val context: Context) {
             if (trimmed.isBlank()) return ""
 
             val baseMagnet = if (trimmed.startsWith("magnet:", ignoreCase = true)) {
-                // Strip internal x-zueko-fileidx before passing to libtorrent if not embedding
                 trimmed.replace(Regex("([?&])$EMBEDDED_FILE_IDX_PARAM=\\d+"), "")
                     .replace("?&", "?")
                     .trimEnd('&', '?')
@@ -583,7 +620,13 @@ class TorrentStreamEngine(private val context: Context) {
             val existingTrackersLower = baseMagnet.lowercase(Locale.ROOT)
             val allTrackers = (extraTrackers + DEFAULT_PUBLIC_TRACKERS)
                 .map { it.removePrefix("tracker:").trim() }
-                .filter { it.startsWith("udp://", true) || it.startsWith("http://", true) || it.startsWith("https://", true) }
+                .filter {
+                    it.startsWith("udp://", true) ||
+                        it.startsWith("http://", true) ||
+                        it.startsWith("https://", true) ||
+                        it.startsWith("wss://", true) ||
+                        it.startsWith("ws://", true)
+                }
                 .distinct()
 
             val sb = StringBuilder(baseMagnet)

@@ -78,6 +78,7 @@ fun SourcesScreen(
     onAddM3uUrl: (name: String, url: String, epgUrl: String, ua: UserAgentPreset, customUa: String, autoHours: Int) -> Unit,
     onAddM3uFile: (name: String, uri: Uri, ua: UserAgentPreset, customUa: String) -> Unit,
     onSyncSource: (PlaylistSourceEntity) -> Unit,
+    onRenameSource: (sourceId: Long, newName: String) -> Unit = { _, _ -> },
     onToggleEnableSource: (PlaylistSourceEntity) -> Unit = {},
     onToggleLockSource: (PlaylistSourceEntity) -> Unit,
     onDeleteSource: (Long) -> Unit,
@@ -93,6 +94,9 @@ fun SourcesScreen(
     var m3uUrl by remember { mutableStateOf("") }
     var m3uEpg by remember { mutableStateOf("") }
 
+    var renamingSource by remember { mutableStateOf<PlaylistSourceEntity?>(null) }
+    var renameText by remember { mutableStateOf("") }
+
     val dateFormatter = remember {
         SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("es", "ES"))
     }
@@ -102,6 +106,33 @@ fun SourcesScreen(
     ) { uri: Uri? ->
         if (uri != null) {
             onAddM3uFile(m3uName.ifBlank { "Archivo M3U Local" }, uri, uaPreset, customUa)
+        }
+    }
+
+    renamingSource?.let { target ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = { renamingSource = null }) {
+            GlassPanel(extraOpacityBoost = 0.64f, modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Text("Renombrar Lista M3U", color = Color.White, fontWeight = FontWeight.ExtraBold, fontSize = 18.sp)
+                    GlassInput(
+                        value = renameText,
+                        onValueChange = { renameText = it },
+                        label = "Nuevo nombre de la lista"
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        GlassButton(
+                            text = "Guardar nombre",
+                            accent = true,
+                            enabled = renameText.trim().isNotBlank(),
+                            onClick = {
+                                onRenameSource(target.id, renameText.trim())
+                                renamingSource = null
+                            }
+                        )
+                        GlassButton(text = "Cancelar", onClick = { renamingSource = null })
+                    }
+                }
+            }
         }
     }
 
@@ -383,6 +414,15 @@ fun SourcesScreen(
                                 enabled = !isSyncing,
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
                                 onClick = { onSyncSource(src) }
+                            )
+                            GlassButton(
+                                text = "Renombrar",
+                                icon = ZuekoIcons.EditPencil,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                onClick = {
+                                    renameText = src.name
+                                    renamingSource = src
+                                }
                             )
                             GlassButton(
                                 text = if (src.isEnabled) "Ocultar lista" else "Mostrar lista",

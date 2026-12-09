@@ -75,6 +75,8 @@ class ZuekoRepository(private val context: Context) {
     val allWatchProgressFlow: Flow<List<WatchProgressEntity>> = dao.observeAllWatchProgress()
     val categoryPrefsFlow: Flow<List<CategoryPrefEntity>> = dao.observeCategoryPrefs()
     val deadChannelCountFlow: Flow<Int> = dao.observeDeadChannelCount()
+    val tasteEventsFlow = dao.observeTasteEvents()
+    val weeklyPlanFlow = dao.observeWeeklyPlan()
 
     fun observeCountByType(type: MediaType): Flow<Int> = dao.observeCountByType(type)
 
@@ -296,6 +298,13 @@ class ZuekoRepository(private val context: Context) {
         dao.setSourceEnabled(sourceId, enabled)
     }
 
+    suspend fun renameSource(sourceId: Long, newName: String) = withContext(Dispatchers.IO) {
+        val clean = newName.trim()
+        if (clean.isNotBlank()) {
+            dao.renamePlaylistSource(sourceId, clean)
+        }
+    }
+
     suspend fun deleteSource(sourceId: Long) = withContext(Dispatchers.IO) {
         val src = dao.getSourceById(sourceId)
         if (src?.type == SourceType.M3U_FILE) {
@@ -306,6 +315,150 @@ class ZuekoRepository(private val context: Context) {
 
     suspend fun updateSourceConfig(updated: PlaylistSourceEntity) = withContext(Dispatchers.IO) {
         dao.updateSource(updated)
+    }
+
+    // --- ZuekoTasteEngine ("ADN Cinéfilo") & Weekly Plan ("Mi Plan de la Semana") ---
+
+    suspend fun recordTasteViewingSignal(
+        itemKey: String,
+        title: String,
+        mediaType: MediaType,
+        genresCsv: String,
+        releaseYear: Int,
+        durationMinutes: Int,
+        languageTag: String,
+        completionRatio: Float
+    ) = withContext(Dispatchers.IO) {
+        if (itemKey.isBlank()) return@withContext
+        val existing = dao.getTasteEventByKey(itemKey)
+        val cal = java.util.Calendar.getInstance()
+        val hour = cal.get(java.util.Calendar.HOUR_OF_DAY)
+        val mergedRatio = if (existing != null) {
+            kotlin.math.max(existing.completionRatio, completionRatio.coerceIn(0f, 1f))
+        } else {
+            completionRatio.coerceIn(0f, 1f)
+        }
+        val entity = com.zuekotv.app.data.local.TasteHistoryEventEntity(
+            itemKey = itemKey,
+            title = title.ifBlank { existing?.title.orEmpty() },
+            mediaType = mediaType,
+            genresCsv = genresCsv.ifBlank { existing?.genresCsv.orEmpty() },
+            releaseYear = if (releaseYear > 0) releaseYear else (existing?.releaseYear ?: 0),
+            durationMinutes = if (durationMinutes > 0) durationMinutes else (existing?.durationMinutes ?: 0),
+            languageTag = languageTag.ifBlank { existing?.languageTag.orEmpty() },
+            completionRatio = mergedRatio,
+            hourOfDay = hour,
+            quickFeedback = existing?.quickFeedback.orEmpty(),
+            updatedAt = System.currentTimeMillis()
+        )
+        dao.upsertTasteEvent(entity)
+    }
+
+    suspend fun setQuickTasteFeedback(
+        itemKey: String,
+        title: String,
+        mediaType: MediaType,
+        genresCsv: String,
+        releaseYear: Int,
+        feedbackCode: String
+    ) = withContext(Dispatchers.IO) {
+        if (itemKey.isBlank()) return@withContext
+        val existing = dao.getTasteEventByKey(itemKey)
+        if (existing != null) {
+            dao.updateQuickFeedback(itemKey, feedbackCode)
+        } else {
+            val hour = java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY)
+            dao.upsertTasteEvent(
+                com.zuekotv.app.data.local.TasteHistoryEventEntity(
+                    itemKey = itemKey,
+                    title = title,
+                    mediaType = mediaType,
+                    genresCsv = genresCsv,
+                    releaseYear = releaseYear,
+                    completionRatio = if (feedbackCode == "LOVED") 1.0f else 0.05f,
+                    hourOfDay = hour,
+                    quickFeedback = feedbackCode,
+                    updatedAt = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    suspend fun clearAllTasteHistory() = withContext(Dispatchers.IO) {
+        dao.clearAllTasteEvents()
+    }
+
+    suspend fun addOrUpdateWeeklyPlanItem(
+        card: com.zuekotv.app.data.model.VodCatalogCardItem,
+        priority: com.zuekotv.app.data.model.WeeklyPriorityTier = com.zuekotv.app.data.model.WeeklyPriorityTier.THIS_WEEK,
+        knownEpisodeCount: Int = 0
+    ) = withContext(Dispatchers.IO) {
+        val key = card.effectiveId
+        if (key.isBlank()) return@withContext
+        val existing = dao.getWeeklyPlanItem(key)
+        dao.upsertWeeklyPlanItem(
+            com.zuekotv.app.data.local.WeeklyPlanItemEntity(
+                itemKey = key,
+                imdbId = card.imdbId.ifBlank { card.id },
+                rawType = card.rawCatalogType,
+                sourceAddonId = card.sourceAddonId,
+                mediaType = card.mediaType,
+                title = card.title,
+                posterUrl = card.posterUrl,
+                backdropUrl = card.backdropUrl.ifBlank { card.posterUrl },
+                year = card.year,
+                rating = card.rating,
+                genres = card.genre,
+                priorityTier = priority.name,
+                knownEpisodeCount = if (knownEpisodeCount > 0) knownEpisodeCount else (existing?.knownEpisodeCount ?: 0),
+                hasNewEpisodeBadge = existing?.hasNewEpisodeBadge ?: false,
+                addedAt = existing?.addedAt ?: System.currentTimeMillis()
+            )
+        )
+    }
+
+    suspend fun setWeeklyPlanPriority(
+        itemKey: String,
+        priority: com.zuekotv.app.data.model.WeeklyPriorityTier
+    ) = withContext(Dispatchers.IO) {
+        dao.updateWeeklyPriority(itemKey, priority.name)
+    }
+
+    suspend fun removeWeeklyPlanItem(itemKey: String) = withContext(Dispatchers.IO) {
+        dao.deleteWeeklyPlanItem(itemKey)
+    }
+
+    suspend fun refreshWeeklySeriesNewEpisodeBadges(tmdbApiKey: String) = withContext(Dispatchers.IO) {
+        val seriesItems = dao.getAllWeeklyPlanItems().filter { it.mediaType == MediaType.SERIES }
+        if (seriesItems.isEmpty()) return@withContext
+        val addons = dao.getEnabledVodAddons()
+        for (item in seriesItems.take(8)) {
+            runCatching {
+                val card = com.zuekotv.app.data.model.VodCatalogCardItem(
+                    id = item.imdbId.ifBlank { item.itemKey },
+                    imdbId = item.imdbId,
+                    rawCatalogType = item.rawType,
+                    mediaType = MediaType.SERIES,
+                    title = item.title,
+                    posterUrl = item.posterUrl,
+                    backdropUrl = item.backdropUrl,
+                    year = item.year,
+                    rating = item.rating,
+                    genre = item.genres,
+                    sourceAddonId = item.sourceAddonId
+                )
+                val meta = vodEngine.fetchDetailedMeta(card, tmdbApiKey, addons).getOrNull() ?: return@runCatching
+                val currentEpCount = meta.episodes.size
+                if (currentEpCount > 0) {
+                    val hasNew = item.knownEpisodeCount in 1 until currentEpCount
+                    dao.updateWeeklyNewEpisodeBadge(
+                        itemKey = item.itemKey,
+                        episodeCount = currentEpCount,
+                        hasBadge = hasNew || item.hasNewEpisodeBadge
+                    )
+                }
+            }
+        }
     }
 
     /**

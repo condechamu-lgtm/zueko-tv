@@ -35,9 +35,10 @@ data class AppSettingsState(
     val cineOnlyMode: Boolean = false,
     val hideBaseCatalog: Boolean = false,
     val channelViewMode: ChannelViewMode = ChannelViewMode.GRID,
-    val directHttpOnlyAddons: Boolean = true,
+    val directHttpOnlyAddons: Boolean = false,
     val bufferProfile: BufferProfile = BufferProfile.TURBO_INSTANT,
-    val torrentMaxPeers: Int = 50,
+    val torrentMaxPeers: Int = 55,
+    val torrentMaxCacheMb: Int = 1024,
     val voiceBoostEnabled: Boolean = false,
     val preferredAudioLang: PreferredAudioLang = PreferredAudioLang.LATINO_ES,
     val preferredSubtitleLang: PreferredSubtitleLang = PreferredSubtitleLang.SPANISH,
@@ -48,14 +49,16 @@ data class AppSettingsState(
     val glassOpacity: Float = 0.22f,
     val backgroundDim: Float = 0.56f,
     val backgroundBlur: Float = 0.0f,
-    val presetWallpaper: PresetWallpaper = PresetWallpaper.COSMIC_NEBULA,
-    val bundledWallpaper: BundledWallpaper = BundledWallpaper.WALLPAPER_01,
+    val presetWallpaper: PresetWallpaper = PresetWallpaper.BUNDLED_IMAGE,
+    val bundledWallpaper: BundledWallpaper = BundledWallpaper.PACK_01,
     val bundledBlurredPath: String = "",
     val customWallpaperPath: String = "",
     val customBlurredPath: String = "",
     val wallpaperTimestamp: Long = 0L,
-    val randomWallpaperEnabled: Boolean = false,
-    val randomWallpaperInterval: RandomWallpaperInterval = RandomWallpaperInterval.EVERY_15_MIN,
+    val randomWallpaperEnabled: Boolean = true,
+    val randomWallpaperInterval: RandomWallpaperInterval = RandomWallpaperInterval.EVERY_1_MIN,
+    val excludedWallpaperKeys: Set<String> = emptySet(),
+    val activeProfileMood: String = "Equilibrado",
     val dynamicAccentEnabled: Boolean = true,
     val enableRealBlurAndroid12: Boolean = true,
     val parentalPinHash: String = "",
@@ -106,9 +109,10 @@ class AppSettingsRepository(private val context: Context) {
         val CINE_ONLY_MODE = booleanPreferencesKey("cine_only_mode")
         val HIDE_BASE_CATALOG = booleanPreferencesKey("hide_base_catalog")
         val CHANNEL_VIEW_MODE = stringPreferencesKey("channel_view_mode")
-        val DIRECT_HTTP_ONLY_ADDONS = booleanPreferencesKey("direct_http_only_addons")
+        val DIRECT_HTTP_ONLY_ADDONS = booleanPreferencesKey("direct_http_only_addons_v120")
         val BUFFER_PROFILE = stringPreferencesKey("buffer_profile")
         val TORRENT_MAX_PEERS = intPreferencesKey("torrent_max_peers")
+        val TORRENT_MAX_CACHE_MB = intPreferencesKey("torrent_max_cache_mb")
         val VOICE_BOOST = booleanPreferencesKey("voice_boost_enabled")
         val PREF_AUDIO_LANG = stringPreferencesKey("preferred_audio_lang")
         val PREF_SUBTITLE_LANG = stringPreferencesKey("preferred_subtitle_lang")
@@ -119,14 +123,16 @@ class AppSettingsRepository(private val context: Context) {
         val GLASS_OPACITY = floatPreferencesKey("glass_opacity")
         val BACKGROUND_DIM = floatPreferencesKey("background_dim")
         val BACKGROUND_BLUR = floatPreferencesKey("background_blur")
-        val PRESET_WALLPAPER = stringPreferencesKey("preset_wallpaper")
-        val BUNDLED_WALLPAPER = stringPreferencesKey("bundled_wallpaper")
+        val PRESET_WALLPAPER = stringPreferencesKey("preset_wallpaper_v120")
+        val BUNDLED_WALLPAPER = stringPreferencesKey("bundled_wallpaper_v120")
         val BUNDLED_BLURRED = stringPreferencesKey("bundled_blurred_path")
         val CUSTOM_WALLPAPER = stringPreferencesKey("custom_wallpaper_path")
         val CUSTOM_BLURRED = stringPreferencesKey("custom_blurred_path")
         val WALLPAPER_TIMESTAMP = longPreferencesKey("wallpaper_timestamp")
-        val RANDOM_WALLPAPER_ENABLED = booleanPreferencesKey("random_wallpaper_enabled")
-        val RANDOM_WALLPAPER_INTERVAL = stringPreferencesKey("random_wallpaper_interval")
+        val RANDOM_WALLPAPER_ENABLED = booleanPreferencesKey("random_wallpaper_enabled_v120")
+        val RANDOM_WALLPAPER_INTERVAL = stringPreferencesKey("random_wallpaper_interval_v120")
+        val EXCLUDED_WALLPAPER_KEYS = stringPreferencesKey("excluded_wallpaper_keys")
+        val ACTIVE_PROFILE_MOOD = stringPreferencesKey("active_profile_mood")
         val DYNAMIC_ACCENT_ENABLED = booleanPreferencesKey("dynamic_accent_enabled")
         val REAL_BLUR_12 = booleanPreferencesKey("enable_real_blur_12")
         val PARENTAL_PIN_HASH = stringPreferencesKey("parental_pin_hash")
@@ -180,17 +186,24 @@ class AppSettingsRepository(private val context: Context) {
         val subBg = runCatching { SubtitleBgOption.valueOf(subBgName) }
             .getOrDefault(SubtitleBgOption.DARK)
 
-        val presetName = prefs[Keys.PRESET_WALLPAPER] ?: PresetWallpaper.COSMIC_NEBULA.name
+        val presetName = prefs[Keys.PRESET_WALLPAPER] ?: PresetWallpaper.BUNDLED_IMAGE.name
         val preset = runCatching { PresetWallpaper.valueOf(presetName) }
-            .getOrDefault(PresetWallpaper.COSMIC_NEBULA)
+            .getOrDefault(PresetWallpaper.BUNDLED_IMAGE)
 
-        val bundledName = prefs[Keys.BUNDLED_WALLPAPER] ?: BundledWallpaper.WALLPAPER_01.name
+        val bundledName = prefs[Keys.BUNDLED_WALLPAPER] ?: BundledWallpaper.PACK_01.name
         val bundled = runCatching { BundledWallpaper.valueOf(bundledName) }
-            .getOrDefault(BundledWallpaper.WALLPAPER_01)
+            .getOrDefault(BundledWallpaper.PACK_01)
 
-        val randIntervalName = prefs[Keys.RANDOM_WALLPAPER_INTERVAL] ?: RandomWallpaperInterval.EVERY_15_MIN.name
+        val randIntervalName = prefs[Keys.RANDOM_WALLPAPER_INTERVAL] ?: RandomWallpaperInterval.EVERY_1_MIN.name
         val randInterval = runCatching { RandomWallpaperInterval.valueOf(randIntervalName) }
-            .getOrDefault(RandomWallpaperInterval.EVERY_15_MIN)
+            .getOrDefault(RandomWallpaperInterval.EVERY_1_MIN)
+
+        val excludedKeysRaw = prefs[Keys.EXCLUDED_WALLPAPER_KEYS]?.trim().orEmpty()
+        val excludedSet = if (excludedKeysRaw.isBlank()) {
+            emptySet()
+        } else {
+            excludedKeysRaw.split("|").map { it.trim() }.filter { it.isNotBlank() }.toSet()
+        }
 
         val storedGroqModel = prefs[Keys.GROQ_MODEL]?.trim().orEmpty()
         val effectiveGroqModel = when {
@@ -209,9 +222,10 @@ class AppSettingsRepository(private val context: Context) {
             cineOnlyMode = prefs[Keys.CINE_ONLY_MODE] ?: false,
             hideBaseCatalog = prefs[Keys.HIDE_BASE_CATALOG] ?: false,
             channelViewMode = chViewMode,
-            directHttpOnlyAddons = prefs[Keys.DIRECT_HTTP_ONLY_ADDONS] ?: true,
+            directHttpOnlyAddons = prefs[Keys.DIRECT_HTTP_ONLY_ADDONS] ?: false,
             bufferProfile = bufProfile,
-            torrentMaxPeers = (prefs[Keys.TORRENT_MAX_PEERS] ?: 50).coerceIn(20, 100),
+            torrentMaxPeers = (prefs[Keys.TORRENT_MAX_PEERS] ?: 55).coerceIn(20, 100),
+            torrentMaxCacheMb = (prefs[Keys.TORRENT_MAX_CACHE_MB] ?: 1024).coerceIn(256, 4096),
             voiceBoostEnabled = prefs[Keys.VOICE_BOOST] ?: false,
             preferredAudioLang = prefAudio,
             preferredSubtitleLang = prefSub,
@@ -228,8 +242,10 @@ class AppSettingsRepository(private val context: Context) {
             customWallpaperPath = prefs[Keys.CUSTOM_WALLPAPER] ?: "",
             customBlurredPath = prefs[Keys.CUSTOM_BLURRED] ?: "",
             wallpaperTimestamp = prefs[Keys.WALLPAPER_TIMESTAMP] ?: 0L,
-            randomWallpaperEnabled = prefs[Keys.RANDOM_WALLPAPER_ENABLED] ?: false,
+            randomWallpaperEnabled = prefs[Keys.RANDOM_WALLPAPER_ENABLED] ?: true,
             randomWallpaperInterval = randInterval,
+            excludedWallpaperKeys = excludedSet,
+            activeProfileMood = prefs[Keys.ACTIVE_PROFILE_MOOD] ?: "Equilibrado",
             dynamicAccentEnabled = prefs[Keys.DYNAMIC_ACCENT_ENABLED] ?: true,
             enableRealBlurAndroid12 = prefs[Keys.REAL_BLUR_12] ?: true,
             parentalPinHash = prefs[Keys.PARENTAL_PIN_HASH] ?: "",
@@ -277,6 +293,29 @@ class AppSettingsRepository(private val context: Context) {
 
     suspend fun setTorrentMaxPeers(maxPeers: Int) {
         context.dataStore.edit { it[Keys.TORRENT_MAX_PEERS] = maxPeers.coerceIn(20, 100) }
+    }
+
+    suspend fun setTorrentMaxCacheMb(maxCacheMb: Int) {
+        context.dataStore.edit { it[Keys.TORRENT_MAX_CACHE_MB] = maxCacheMb.coerceIn(256, 4096) }
+    }
+
+    suspend fun toggleWallpaperRotationExclusion(wallpaperKey: String) {
+        context.dataStore.edit { prefs ->
+            val currentRaw = prefs[Keys.EXCLUDED_WALLPAPER_KEYS]?.trim().orEmpty()
+            val set = if (currentRaw.isBlank()) {
+                mutableSetOf()
+            } else {
+                currentRaw.split("|").map { it.trim() }.filter { it.isNotBlank() }.toMutableSet()
+            }
+            if (!set.remove(wallpaperKey)) {
+                set.add(wallpaperKey)
+            }
+            prefs[Keys.EXCLUDED_WALLPAPER_KEYS] = set.joinToString("|")
+        }
+    }
+
+    suspend fun setActiveProfileMood(mood: String) {
+        context.dataStore.edit { it[Keys.ACTIVE_PROFILE_MOOD] = mood.trim().ifBlank { "Equilibrado" } }
     }
 
     suspend fun setVoiceBoostEnabled(enabled: Boolean) {

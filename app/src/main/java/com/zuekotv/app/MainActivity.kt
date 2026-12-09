@@ -17,10 +17,14 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -38,6 +42,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
@@ -52,6 +57,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -64,62 +73,53 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.zuekotv.app.data.model.CineProSubTab
 import com.zuekotv.app.data.model.DeviceUiMode
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.ui.components.CosmicBackgroundLayer
 import com.zuekotv.app.ui.components.GlassFocusableCard
+import com.zuekotv.app.ui.components.GlassIconButton
 import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.ZuekoIcons
 import com.zuekotv.app.ui.components.optionalKeyPanelBlur
 import com.zuekotv.app.ui.player.ProPlayerScreen
+import com.zuekotv.app.ui.screens.AddM3uQuickDialog
 import com.zuekotv.app.ui.screens.AddonConfigureDialog
 import com.zuekotv.app.ui.screens.AddonHubScreenModal
 import com.zuekotv.app.ui.screens.AiExplanationDialog
+import com.zuekotv.app.ui.screens.CineProScreen
 import com.zuekotv.app.ui.screens.GitHubUpdateDialog
 import com.zuekotv.app.ui.screens.HomeScreen
 import com.zuekotv.app.ui.screens.LiveTvScreen
 import com.zuekotv.app.ui.screens.LowStorageTorrentWarningDialog
 import com.zuekotv.app.ui.screens.MediaDetailDialog
-import com.zuekotv.app.ui.screens.MoviesScreen
+import com.zuekotv.app.ui.screens.OrbitalRouletteDialog
 import com.zuekotv.app.ui.screens.ParentalPinDialog
+import com.zuekotv.app.ui.screens.ProfileAiScreen
 import com.zuekotv.app.ui.screens.QrMagicDialog
-import com.zuekotv.app.ui.screens.SeriesScreen
 import com.zuekotv.app.ui.screens.SettingsScreen
-import com.zuekotv.app.ui.screens.SourcesScreen
 import com.zuekotv.app.ui.screens.VodDetailScreenModal
 import com.zuekotv.app.ui.screens.VoiceDictationOverlayDialog
 import com.zuekotv.app.ui.screens.WhatIsItAboutAiDialog
 import com.zuekotv.app.ui.screens.WhatToWatchAiDialog
+import com.zuekotv.app.ui.screens.ZuekoAiAssistantDialog
+import com.zuekotv.app.ui.screens.ZuekoAiOrbitalFab
 import com.zuekotv.app.ui.splash.CometSplashScreen
 import com.zuekotv.app.ui.splash.DeviceModeSetupScreen
 import com.zuekotv.app.ui.theme.LocalDynamicAccentColor
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoCyan
+import com.zuekotv.app.ui.theme.ZuekoCyberGlass
+import com.zuekotv.app.ui.theme.ZuekoCyberGlassElevated
+import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoSpaceDark
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoTheme
+import com.zuekotv.app.ui.theme.ZuekoViolet
 import com.zuekotv.app.ui.viewmodel.AppDestination
 import com.zuekotv.app.ui.viewmodel.MainViewModel
 import com.zuekotv.app.ui.viewmodel.VoiceTargetScreen
 import com.zuekotv.app.util.DynamicAccentExtractor
-import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
-import androidx.compose.foundation.border
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.shadow
-import androidx.compose.ui.focus.onFocusChanged
-import androidx.compose.ui.graphics.Brush
-import com.zuekotv.app.data.model.ExploreSubTab
-import com.zuekotv.app.ui.components.GlassIconButton
-import com.zuekotv.app.ui.screens.ExploreScreen
-import com.zuekotv.app.ui.screens.ZuekoAiAssistantDialog
-import com.zuekotv.app.ui.screens.ZuekoAiOrbitalFab
-import com.zuekotv.app.ui.theme.ZuekoCyberGlass
-import com.zuekotv.app.ui.theme.ZuekoCyberGlassElevated
-import com.zuekotv.app.ui.theme.ZuekoSky
-import com.zuekotv.app.ui.theme.ZuekoViolet
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -204,9 +204,13 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val activePlayback by viewModel.activePlayback.collectAsStateWithLifecycle()
     val torrentSessionState by viewModel.torrentSessionState.collectAsStateWithLifecycle()
     val isInPipMode by viewModel.isInPipMode.collectAsStateWithLifecycle()
+    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
 
     val vodAddons by viewModel.vodAddons.collectAsStateWithLifecycle()
     val vodWatchlist by viewModel.vodWatchlist.collectAsStateWithLifecycle()
+    val weeklyPlanItems by viewModel.weeklyPlanItems.collectAsStateWithLifecycle()
+    val tasteEvents by viewModel.tasteEvents.collectAsStateWithLifecycle()
+    val tasteSnapshot by viewModel.tasteSnapshot.collectAsStateWithLifecycle()
     val watchProgressMap by viewModel.watchProgressMap.collectAsStateWithLifecycle()
 
     val activeHubAddon by viewModel.activeHubAddon.collectAsStateWithLifecycle()
@@ -250,6 +254,12 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val zuekoAiMatchedM3u by viewModel.zuekoAiMatchedM3u.collectAsStateWithLifecycle()
     val zuekoAiMatchedVod by viewModel.zuekoAiMatchedVod.collectAsStateWithLifecycle()
     val isCleaningM3uWithAi by viewModel.isCleaningM3uWithAi.collectAsStateWithLifecycle()
+
+    val showAddM3uQuickDialog by viewModel.showAddM3uQuickDialog.collectAsStateWithLifecycle()
+    val showOrbitalRouletteDialog by viewModel.showOrbitalRouletteDialog.collectAsStateWithLifecycle()
+    val orbitalRouletteMode by viewModel.orbitalRouletteMode.collectAsStateWithLifecycle()
+    val orbitalRoulettePick by viewModel.orbitalRoulettePick.collectAsStateWithLifecycle()
+    val isLoadingOrbitalRoulette by viewModel.isLoadingOrbitalRoulette.collectAsStateWithLifecycle()
 
     val aiErrorTitle by viewModel.aiErrorExplanationTitle.collectAsStateWithLifecycle()
     val aiErrorExplanation by viewModel.aiErrorExplanationText.collectAsStateWithLifecycle()
@@ -366,7 +376,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
         return
     }
 
-    // 3. Fullscreen Pro Player when active (unmounts background & grids completely for 100% GPU/RAM focus)
+    // 3. Fullscreen Pro Player when active (unmounts background & pauses 1-min atmosphere rotation for 100% GPU/RAM focus)
     val currentPlay = activePlayback
     if (currentPlay != null) {
         Box(modifier = Modifier.fillMaxSize()) {
@@ -388,6 +398,8 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                 onSwitchRequest = { viewModel.switchPlaybackRequest(it) },
                 onTryNextStreamFromQueue = { viewModel.tryNextStreamInActivePlayer() },
                 onSelectStreamIndexFromQueue = { idx -> viewModel.selectStreamByIndexInActivePlayer(idx) },
+                onSelectBestUrlAiInPlayer = { viewModel.selectBestUrlInActivePlayer() },
+                onAutoRescueStream = { viewModel.autoRescueLiveM3uInPlayer() },
                 onTranslateSubtitleToSpanish = { trk, prog ->
                     viewModel.translateSubtitleTrackToSpanish(trk, prog)
                 },
@@ -441,11 +453,12 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val showVodDetailModal = isLoadingVodMeta || activeVodDetail != null
     // Real-time blur reserved strictly for active modals (60 FPS rule)
     val hasActiveModal = detailItem != null || qrUrl.isNotBlank() || showPinDialog || showAiDialog ||
-        showZuekoAiModal || availableUpdate != null || configuringAddon != null ||
+        showZuekoAiModal || showAddM3uQuickDialog || showOrbitalRouletteDialog ||
+        availableUpdate != null || configuringAddon != null ||
         isRecordingVoice || isTranscribingVoice || aiErrorTitle != null || lowStorageTorrentPrompt != null
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 4. Cached 60 FPS Cosmic / Bundled / Custom Background + Cyber-Orbital Navigation Layout
+        // 4. Global Dynamic Atmosphere Background (1-min shuffle + 1200ms Crossfade) + 5-Section Adaptive Cyber-Orbital Layout
         Box(modifier = Modifier.fillMaxSize().optionalKeyPanelBlur(hasActiveModal)) {
             CosmicBackgroundLayer(settings = settings)
 
@@ -482,14 +495,14 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                         onStartVoiceDictation = triggerVoiceSearch
                     )
 
-                    // Floating Capsule Dock (4 Sections: Inicio, TV en Vivo, Explorar, Ajustes)
+                    // Floating Capsule Dock (5 Sections: Inicio, TV en Vivo, Cine PRO, Mi Perfil IA, Fuentes & Ajustes)
                     CyberOrbitalFloatingDock(
                         destinations = visibleDestinations,
                         selected = destination,
                         onSelect = { viewModel.navigateTo(it) },
                         modifier = Modifier
                             .align(Alignment.BottomCenter)
-                            .padding(horizontal = 16.dp, vertical = 10.dp)
+                            .padding(horizontal = 10.dp, vertical = 8.dp)
                     )
                 }
             }
@@ -538,6 +551,37 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
+        // 5B. Global "+ Añadir Lista M3U" Quick Modal
+        if (showAddM3uQuickDialog) {
+            AddM3uQuickDialog(
+                isSyncing = isSyncing,
+                onAddM3uUrl = { name, url, epg, ua ->
+                    viewModel.addM3uUrl(name, url, epg, ua, "", 12)
+                },
+                onAddM3uFile = { name, uri, ua ->
+                    viewModel.addM3uFile(name, uri, ua, "")
+                },
+                onOpenQrMagic = { viewModel.startQrMagicServer() },
+                onShowToast = { viewModel.emitToast(it) },
+                onDismiss = { viewModel.closeAddM3uQuickDialog() }
+            )
+        }
+
+        // 5C. Orbital AI Roulette Modal ("Sorpréndeme al Azar según mi Historial" — 75% ADN + 25% Sorpresa)
+        if (showOrbitalRouletteDialog) {
+            OrbitalRouletteDialog(
+                pick = orbitalRoulettePick,
+                selectedMode = orbitalRouletteMode,
+                tasteSnapshot = tasteSnapshot,
+                isLoading = isLoadingOrbitalRoulette,
+                onSelectMode = { viewModel.selectOrbitalRouletteMode(it) },
+                onSpinAgain = { viewModel.spinOrbitalRouletteAgain() },
+                onPlayBestUrlAi = { viewModel.playOrbitalRouletteBestUrl(it) },
+                onOpenFullSheet = { viewModel.openOrbitalRouletteFullSheet(it) },
+                onDismiss = { viewModel.closeOrbitalRoulette() }
+            )
+        }
+
         // 6. Dedicated Stremio-Style Add-on Hub Modal (Category/Genre filters + Infinite skip pagination)
         activeHubAddon?.let { hubAddon ->
             AddonHubScreenModal(
@@ -558,7 +602,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
-        // 7. Fullscreen VOD Detail Modal (Liquid Glass + D-Pad + Seasons/Episodes + Parallel Add-on Streams + AI)
+        // 7. Fullscreen Cinematographic VOD Detail Modal (Liquid Glass + Mejor URL IA + Lista Semanal + ADN Feedback + Hybrid Streams)
         if (showVodDetailModal) {
             val enabledStreamAddonCount = remember(vodAddons) {
                 vodAddons.count { it.isEnabled && it.supportsStream }
@@ -566,6 +610,14 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             val inWatchlist = remember(activeVodDetail?.imdbId, vodWatchlist) {
                 val id = activeVodDetail?.imdbId.orEmpty()
                 id.isNotBlank() && vodWatchlist.any { it.imdbId == id }
+            }
+            val inWeeklyPlan = remember(activeVodDetail?.imdbId, weeklyPlanItems) {
+                val id = activeVodDetail?.imdbId.orEmpty()
+                id.isNotBlank() && weeklyPlanItems.any { it.itemKey == id || it.imdbId == id }
+            }
+            val curTasteFeedback = remember(activeVodDetail?.imdbId, tasteEvents) {
+                val id = activeVodDetail?.imdbId.orEmpty()
+                tasteEvents.firstOrNull { it.itemKey == id }?.quickFeedback.orEmpty()
             }
             VodDetailScreenModal(
                 meta = activeVodDetail,
@@ -575,6 +627,8 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                 isLoadingStreams = isLoadingVodStreams,
                 installedAddonCount = enabledStreamAddonCount,
                 isInWatchlist = inWatchlist,
+                isInWeeklyPlan = inWeeklyPlan,
+                currentTasteFeedback = curTasteFeedback,
                 isGroqReady = settings.isGroqReady,
                 isStreamAssistantReady = settings.isStreamAssistantReady,
                 isAskingStreamAssistant = isAskingStreamAssistant,
@@ -584,9 +638,12 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                 onSelectEpisode = { viewModel.selectVodEpisode(it) },
                 onPlayStream = { stream, fromStart -> viewModel.playVodStream(stream, forceFromStart = fromStart) },
                 onResumeQuick = { fromStart -> viewModel.resumeCurrentVodDetail(forceFromStart = fromStart) },
+                onPlayBestUrlForTvAi = { viewModel.selectAndPlayBestVodUrlForTv(playImmediately = true) },
+                onAddToWeeklyPlan = { viewModel.toggleActiveVodWeeklyPlan() },
+                onRateTasteFeedback = { viewModel.rateActiveVodTaste(it) },
                 onToggleWatchlist = { viewModel.toggleActiveVodWatchlist() },
                 onOpenWhatIsItAboutAi = { viewModel.openWhatIsItAboutForActive() },
-                onAskAiBestStream = { viewModel.askAiBestStreamForCurrent() },
+                onAskAiBestStream = { viewModel.selectAndPlayBestVodUrlForTv(playImmediately = false) },
                 onToggleEpisodeWatched = { ep, watched -> viewModel.toggleVodEpisodeWatched(ep, watched) },
                 onRefreshStreams = { viewModel.refreshActiveVodStreams() },
                 onGoToAddonSettings = { viewModel.navigateToVodAddonSettings() },
@@ -607,7 +664,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
-        // 9. "Resumen IA sin spoilers" Dialog + Low Storage Torrent Guard Dialog
+        // 9. "Análisis IA sin spoilers" Dialog + Low Storage Torrent Guard Dialog
         if (showWhatIsItAboutDialog) {
             WhatIsItAboutAiDialog(
                 info = whatIsItAboutInfo,
@@ -627,7 +684,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
-        // 10. M3U Detail, Voice Dictation, QR Magic, Parental PIN, Mood Roulette, AI Explainer & Auto-Updater
+        // 10. M3U Detail (+ Mejor URL TV IA), Voice Dictation, QR Bridge, Parental PIN, Mood Roulette, AI Explainer & In-Place Auto-Updater
         detailItem?.let { item ->
             val savedPos = watchProgressMap[item.streamKey]
                 ?.takeIf { !it.isCompleted }
@@ -639,6 +696,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                 savedProgressMs = savedPos,
                 onPlayDirect = { viewModel.playMediaItem(item, forceFromStart = false) },
                 onPlayFromStart = { viewModel.playMediaItem(item, forceFromStart = true) },
+                onSelectBestUrlForTv = { viewModel.selectBestUrlForSelectedM3uDetail() },
                 onToggleFavorite = { viewModel.toggleFavorite(item) },
                 onGenerateAiSynopsis = { viewModel.generateMissingSynopsisForSelected() },
                 onDismiss = { viewModel.closeItemDetail() }
@@ -750,10 +808,20 @@ private fun DestinationHost(
     val globalSmartFolders by viewModel.globalSmartFolderSummaries.collectAsStateWithLifecycle()
     val liveSmartFolders by viewModel.liveSmartFolderSummaries.collectAsStateWithLifecycle()
     val selectedLiveSmartFolder by viewModel.selectedLiveSmartFolder.collectAsStateWithLifecycle()
-    val exploreSubTab by viewModel.exploreSubTab.collectAsStateWithLifecycle()
     val openedExploreFolder by viewModel.openedExploreFolder.collectAsStateWithLifecycle()
     val allActiveMediaItems by viewModel.allActiveMediaItems.collectAsStateWithLifecycle()
     val recentStreamKeys by viewModel.recentStreamKeys.collectAsStateWithLifecycle()
+
+    val cineProSubTab by viewModel.cineProSubTab.collectAsStateWithLifecycle()
+    val settingsHubSubTab by viewModel.settingsHubSubTab.collectAsStateWithLifecycle()
+    val atmosphereCatalog by viewModel.atmosphereCatalog.collectAsStateWithLifecycle()
+    val tasteSnapshot by viewModel.tasteSnapshot.collectAsStateWithLifecycle()
+    val weeklyPlanItems by viewModel.weeklyPlanItems.collectAsStateWithLifecycle()
+    val semanaZuekoRows by viewModel.semanaZuekoRows.collectAsStateWithLifecycle()
+    val topYearMovies by viewModel.topYearMovies.collectAsStateWithLifecycle()
+    val topMonthMovies by viewModel.topMonthMovies.collectAsStateWithLifecycle()
+    val bestRemakes by viewModel.bestRemakes.collectAsStateWithLifecycle()
+    val upcomingReleases by viewModel.upcomingReleases.collectAsStateWithLifecycle()
 
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
@@ -831,6 +899,7 @@ private fun DestinationHost(
             onOpenAddonHub = { viewModel.openAddonHub(it) },
             continueWatching = continueWatching,
             vodWatchlist = vodWatchlist,
+            weeklyPlanItems = weeklyPlanItems,
             favorites = favorites,
             liveCount = liveCount,
             movieCount = movieCount,
@@ -845,6 +914,8 @@ private fun DestinationHost(
             onRemoveProgress = { viewModel.removeFromContinueWatching(it) },
             onOpenQrMagic = { viewModel.startQrMagicServer() },
             onOpenWhatToWatchAi = { viewModel.openWhatToWatchDialog() },
+            onOpenOrbitalRoulette = { viewModel.openOrbitalRoulette() },
+            onOpenAddM3uDialog = { viewModel.openAddM3uQuickDialog() },
             onLoadDemoCatalog = { viewModel.loadOpenDemoContent() }
         )
 
@@ -870,15 +941,26 @@ private fun DestinationHost(
             },
             onToggleFavorite = { viewModel.toggleFavorite(it) },
             onSetDeadSignal = { key, dead -> viewModel.markChannelDeadSignal(key, dead) },
-            isCategoryLocked = { viewModel.isCategoryLocked(MediaType.LIVE, it) }
+            isCategoryLocked = { viewModel.isCategoryLocked(MediaType.LIVE, it) },
+            onOpenAddM3uDialog = { viewModel.openAddM3uQuickDialog() },
+            onSelectBestLiveUrlForTv = { ch -> viewModel.selectBestLiveM3uUrlForTv(ch) }
         )
 
+        AppDestination.CINE_PRO,
         AppDestination.EXPLORE,
         AppDestination.MOVIES,
-        AppDestination.SERIES,
-        AppDestination.SOURCES -> ExploreScreen(
-            activeSubTab = exploreSubTab,
-            onSelectSubTab = { viewModel.selectExploreSubTab(it) },
+        AppDestination.SERIES -> CineProScreen(
+            activeSubTab = cineProSubTab,
+            onSelectSubTab = { viewModel.selectCineProSubTab(it) },
+            semanaZuekoRows = semanaZuekoRows,
+            weeklyPlanItems = weeklyPlanItems,
+            topYearMovies = topYearMovies,
+            topMonthMovies = topMonthMovies,
+            bestRemakes = bestRemakes,
+            upcomingReleases = upcomingReleases,
+            onRefreshWeeklyCurated = { viewModel.refreshWeeklyCuratedLists() },
+            onOpenOrbitalRoulette = { viewModel.openOrbitalRoulette() },
+            onAddCardToWeeklyPlan = { viewModel.addCardToWeeklyPlan(it) },
             smartFolders = globalSmartFolders,
             openedFolder = openedExploreFolder,
             onOpenFolder = { viewModel.openExploreSmartFolder(it) },
@@ -890,9 +972,12 @@ private fun DestinationHost(
             onOpenAddonHub = { viewModel.openAddonHub(it) },
             onStartVoiceDictation = { sub ->
                 val target = when (sub) {
-                    ExploreSubTab.SERIES -> VoiceTargetScreen.SERIES
-                    ExploreSubTab.MOVIES -> VoiceTargetScreen.MOVIES
-                    else -> VoiceTargetScreen.ZUEKO_AI
+                    CineProSubTab.SERIES_CATALOG -> VoiceTargetScreen.SERIES
+                    CineProSubTab.MOVIES_CATALOG -> VoiceTargetScreen.MOVIES
+                    else -> {
+                        viewModel.openZuekoAiModal()
+                        VoiceTargetScreen.ZUEKO_AI
+                    }
                 }
                 onStartVoiceDictation(target)
             },
@@ -928,30 +1013,64 @@ private fun DestinationHost(
             onOpenSeriesGroup = { viewModel.openSeriesGroup(it) },
             onCloseSeriesGroup = { viewModel.closeSeriesGroup() },
             onToggleEpisodeWatched = { ep, w -> viewModel.toggleEpisodeWatched(ep, w) },
-            sources = sources,
-            isSyncing = isSyncing,
-            isCleaningM3uWithAi = isCleaningM3uWithAi,
-            onOpenQrMagic = { viewModel.startQrMagicServer() },
-            onAddM3uUrl = { n, u, epg, ua, cua, hrs -> viewModel.addM3uUrl(n, u, epg, ua, cua, hrs) },
-            onAddM3uFile = { n, uri, ua, cua -> viewModel.addM3uFile(n, uri, ua, cua) },
-            onSyncSource = { viewModel.syncSingleSource(it) },
-            onToggleEnableSource = { viewModel.toggleSourceEnabled(it) },
-            onToggleLockSource = { src ->
-                viewModel.requireParentalUnlock { viewModel.toggleSourceParentalLock(src) }
-            },
-            onDeleteSource = { viewModel.deleteSource(it) },
-            onAutoCleanM3uWithAi = { viewModel.autoCleanM3uWithAi() },
             onOpenVodCatalogItem = { viewModel.openVodCatalogItem(it) },
             onGoToAddonSettings = { viewModel.navigateToVodAddonSettings() },
             onPlayM3uItem = { viewModel.playMediaItem(it) },
             onOpenM3uDetail = { viewModel.openItemDetail(it) },
             onToggleFavoriteM3u = { viewModel.toggleFavorite(it) },
-            isCategoryLocked = { type, cat -> viewModel.isCategoryLocked(type, cat) },
+            isCategoryLocked = { type, cat -> viewModel.isCategoryLocked(type, cat) }
+        )
+
+        AppDestination.PROFILE_AI -> ProfileAiScreen(
+            settings = settings,
+            tasteSnapshot = tasteSnapshot,
+            weeklyPlanItems = weeklyPlanItems,
+            atmosphereCatalog = atmosphereCatalog,
+            onUploadGalleryPhoto = { viewModel.uploadPhotoToDynamicGallery(it) },
+            onOpenQrBridge = { viewModel.startQrMagicServer() },
+            onToggleRandomWallpaper = { viewModel.setRandomWallpaperEnabled(it) },
+            onSelectRandomInterval = { viewModel.setRandomWallpaperInterval(it) },
+            onNextBackgroundNow = { viewModel.rotateRandomWallpaperNow() },
+            onLockCurrentBackground = { viewModel.lockCurrentAtmosphereBackground() },
+            onTogglePhotoInRotation = { viewModel.toggleWallpaperInRotation(it) },
+            onSelectSpecificAtmosphereItem = { viewModel.selectSpecificAtmosphereItem(it) },
+            onDeleteCustomGalleryPhoto = { viewModel.deleteCustomGalleryWallpaper(it) },
+            onUpdateBackgroundDim = { viewModel.updateBackgroundDim(it) },
+            onSelectProfileMood = { viewModel.setActiveProfileMood(it) },
+            onOpenOrbitalRoulette = { viewModel.openOrbitalRoulette() },
+            onResetTasteDna = { viewModel.resetTasteDna() },
+            onCycleWeeklyPriority = { viewModel.cycleWeeklyPlanPriority(it) },
+            onRemoveWeeklyItem = { viewModel.removeWeeklyPlanItem(it) },
+            onRefreshWeeklyEpisodes = { viewModel.refreshWeeklySeriesEpisodes() },
+            onOpenVodItem = { viewModel.openVodCatalogItem(it) },
             onShowToast = { viewModel.emitToast(it) }
         )
 
-        AppDestination.SETTINGS -> SettingsScreen(
+        AppDestination.SETTINGS,
+        AppDestination.SOURCES -> SettingsScreen(
             settings = settings,
+            activeHubTab = settingsHubSubTab,
+            onSelectHubTab = { viewModel.selectSettingsHubSubTab(it) },
+            m3uSources = sources,
+            isSyncingM3u = isSyncing,
+            isCleaningM3uWithAi = isCleaningM3uWithAi,
+            onAddM3uUrl = { n, u, epg, ua, cua, hrs -> viewModel.addM3uUrl(n, u, epg, ua, cua, hrs) },
+            onAddM3uFile = { n, uri, ua, cua -> viewModel.addM3uFile(n, uri, ua, cua) },
+            onSyncM3uSource = { viewModel.syncSingleSource(it) },
+            onRenameM3uSource = { id, newName -> viewModel.renameM3uSource(id, newName) },
+            onToggleEnableM3uSource = { viewModel.toggleSourceEnabled(it) },
+            onToggleLockM3uSource = { src ->
+                viewModel.requireParentalUnlock { viewModel.toggleSourceParentalLock(src) }
+            },
+            onDeleteM3uSource = { viewModel.deleteSource(it) },
+            onAutoCleanM3uWithAi = { viewModel.autoCleanM3uWithAi() },
+            atmosphereCatalog = atmosphereCatalog,
+            onUploadCustomGalleryWallpaper = { viewModel.uploadPhotoToDynamicGallery(it) },
+            onSelectSpecificAtmosphereItem = { viewModel.selectSpecificAtmosphereItem(it) },
+            onToggleWallpaperInRotation = { viewModel.toggleWallpaperInRotation(it) },
+            onDeleteCustomGalleryPhoto = { viewModel.deleteCustomGalleryWallpaper(it) },
+            onLockCurrentBackground = { viewModel.lockCurrentAtmosphereBackground() },
+            onSelectTorrentMaxCacheMb = { viewModel.setTorrentMaxCacheMb(it) },
             vodAddons = vodAddons,
             addonDiagnostics = addonDiagnostics,
             addonQuickPing = addonQuickPing,
@@ -1015,11 +1134,22 @@ private fun DestinationHost(
 private fun iconForDestination(dest: AppDestination): ImageVector = when (dest) {
     AppDestination.HOME -> Icons.Default.Home
     AppDestination.LIVE_TV -> ZuekoIcons.LiveTv
+    AppDestination.CINE_PRO -> ZuekoIcons.CompassExplore
+    AppDestination.PROFILE_AI -> ZuekoIcons.ProfileDna
+    AppDestination.SETTINGS -> Icons.Default.Settings
     AppDestination.EXPLORE -> ZuekoIcons.CompassExplore
     AppDestination.MOVIES -> ZuekoIcons.Movie
     AppDestination.SERIES -> ZuekoIcons.Series
     AppDestination.SOURCES -> ZuekoIcons.Playlists
-    AppDestination.SETTINGS -> Icons.Default.Settings
+}
+
+private fun compactDockLabel(dest: AppDestination): String = when (dest) {
+    AppDestination.HOME -> "Inicio"
+    AppDestination.LIVE_TV -> "TV Vivo"
+    AppDestination.CINE_PRO -> "Cine PRO"
+    AppDestination.PROFILE_AI -> "Perfil IA"
+    AppDestination.SETTINGS -> "Ajustes"
+    else -> dest.label
 }
 
 /**
@@ -1040,7 +1170,7 @@ private fun CyberOrbitalSideRail(
     val isExpanded = pinnedExpanded || railHasFocus
 
     val railWidth by animateDpAsState(
-        targetValue = if (isExpanded) 216.dp else 82.dp,
+        targetValue = if (isExpanded) 222.dp else 82.dp,
         animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
         label = "orbital_rail_width"
     )
@@ -1076,7 +1206,7 @@ private fun CyberOrbitalSideRail(
         ) {
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -1089,7 +1219,7 @@ private fun CyberOrbitalSideRail(
                         contentDescription = "ZUEKO TV",
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
-                            .height(if (isExpanded) 48.dp else 36.dp)
+                            .height(if (isExpanded) 46.dp else 36.dp)
                             .weight(1f, fill = false)
                     )
                     if (isExpanded) {
@@ -1104,7 +1234,7 @@ private fun CyberOrbitalSideRail(
                     }
                 }
 
-                Spacer(Modifier.height(4.dp))
+                Spacer(Modifier.height(2.dp))
 
                 destinations.forEach { dest ->
                     val isSel = selected == dest
@@ -1118,7 +1248,7 @@ private fun CyberOrbitalSideRail(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = if (isExpanded) 12.dp else 0.dp, vertical = 11.dp),
+                                .padding(horizontal = if (isExpanded) 12.dp else 0.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = if (isExpanded) Arrangement.Start else Arrangement.Center
                         ) {
@@ -1209,8 +1339,8 @@ private fun CyberOrbitalSideRail(
 }
 
 /**
- * Mobile Translucent Floating Capsule Dock with 4 clear sections:
- * Inicio, TV en Vivo, Explorar, Ajustes.
+ * Mobile Translucent Floating Capsule Dock with 5 Adaptive Sections:
+ * Inicio, TV en Vivo, Cine PRO, Mi Perfil IA, Fuentes & Ajustes.
  */
 @Composable
 private fun CyberOrbitalFloatingDock(
@@ -1241,7 +1371,7 @@ private fun CyberOrbitalFloatingDock(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 5.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -1250,26 +1380,30 @@ private fun CyberOrbitalFloatingDock(
                 GlassFocusableCard(
                     onClick = { onSelect(dest) },
                     selected = isSel,
-                    shape = RoundedCornerShape(50),
-                    focusScale = 1.04f
+                    shape = RoundedCornerShape(22.dp),
+                    focusScale = 1.04f,
+                    modifier = Modifier.weight(1f)
                 ) { isFocused ->
-                    Row(
-                        modifier = Modifier.padding(horizontal = if (isSel) 14.dp else 11.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp, vertical = 6.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         Icon(
                             imageVector = iconForDestination(dest),
                             contentDescription = dest.label,
                             tint = if (isSel || isFocused) ZuekoSky else ZuekoTextSecondary,
-                            modifier = Modifier.size(19.dp)
+                            modifier = Modifier.size(18.dp)
                         )
                         Text(
-                            text = dest.label,
+                            text = compactDockLabel(dest),
                             color = if (isSel || isFocused) Color.White else ZuekoTextSecondary,
-                            fontSize = 11.sp,
+                            fontSize = 10.sp,
                             fontWeight = if (isSel || isFocused) FontWeight.ExtraBold else FontWeight.Medium,
-                            maxLines = 1
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

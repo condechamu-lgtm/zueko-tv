@@ -89,14 +89,14 @@ fun QrMagicDialog(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "QR Celular → ZUEKO TV",
+                    text = "🪐 Puente QR Celular ↔ Android TV",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Escanea este Código QR desde tu celular (misma red Wi-Fi) para enviar listas M3U, Extensiones VOD (manifest.json), API Key de Groq, fondos o respaldos (.json).",
+                    text = "Escanea este QR desde tu celular (misma red Wi-Fi) para subir fotos de fondo al TV (rotación 1 min), enviar listas M3U, complementos Stremio (manifest.json), búsquedas rápidas o API Key de Groq.",
                     color = ZuekoTextSecondary,
                     fontSize = 13.sp,
                     textAlign = TextAlign.Center
@@ -133,7 +133,7 @@ fun QrMagicDialog(
                 if (recentLogs.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))
                     Column(modifier = Modifier.fillMaxWidth()) {
-                        recentLogs.take(3).forEach { log ->
+                        recentLogs.take(4).forEach { log ->
                             Text("✓ $log", color = ZuekoEmerald, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
                         }
                     }
@@ -154,6 +154,7 @@ fun MediaDetailDialog(
     savedProgressMs: Long = 0L,
     onPlayDirect: () -> Unit,
     onPlayFromStart: () -> Unit = onPlayDirect,
+    onSelectBestUrlForTv: () -> Unit = onPlayDirect,
     onToggleFavorite: () -> Unit,
     onGenerateAiSynopsis: () -> Unit,
     onDismiss: () -> Unit
@@ -186,6 +187,7 @@ fun MediaDetailDialog(
                         Spacer(Modifier.height(4.dp))
                         Text(
                             text = listOfNotNull(
+                                "M3U",
                                 item.year.takeIf { it.isNotBlank() },
                                 item.rating.takeIf { it.isNotBlank() }?.let { "★ $it" },
                                 item.genre.ifBlank { item.category }.takeIf { it.isNotBlank() }
@@ -228,11 +230,16 @@ fun MediaDetailDialog(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     if (item.streamUrl.isNotBlank()) {
+                        GlassButton(
+                            text = "⚡ Elegir Mejor URL para TV",
+                            icon = ZuekoIcons.SaturnOrb,
+                            accent = true,
+                            onClick = onSelectBestUrlForTv
+                        )
                         if (savedProgressMs > 5_000L) {
                             GlassButton(
                                 text = "Continuar (${formatDurationMs(savedProgressMs)})",
                                 icon = Icons.Default.PlayArrow,
-                                accent = true,
                                 onClick = onPlayDirect
                             )
                             GlassButton(
@@ -241,9 +248,8 @@ fun MediaDetailDialog(
                             )
                         } else {
                             GlassButton(
-                                text = "Reproducir ahora",
+                                text = "Reproducir directo",
                                 icon = Icons.Default.PlayArrow,
-                                accent = true,
                                 onClick = onPlayDirect
                             )
                         }
@@ -699,7 +705,7 @@ fun GitHubUpdateDialog(
                     Spacer(Modifier.height(18.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassButton(
-                            text = "Actualizar ahora",
+                            text = "Actualizar ahora (In-Place)",
                             accent = true,
                             onClick = onConfirmUpdate
                         )
@@ -708,6 +714,396 @@ fun GitHubUpdateDialog(
                             onClick = onDismiss
                         )
                     }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Global "+ Añadir Lista M3U" quick modal accessible from Inicio, TV en Vivo, and Fuentes & Ajustes.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun AddM3uQuickDialog(
+    isSyncing: Boolean,
+    onAddM3uUrl: (name: String, url: String, epgUrl: String, ua: com.zuekotv.app.data.model.UserAgentPreset) -> Unit,
+    onAddM3uFile: (name: String, uri: Uri, ua: com.zuekotv.app.data.model.UserAgentPreset) -> Unit,
+    onOpenQrMagic: () -> Unit,
+    onShowToast: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val context = LocalContext.current
+    var name by remember { mutableStateOf("") }
+    var url by remember { mutableStateOf("") }
+    var epg by remember { mutableStateOf("") }
+    var uaPreset by remember { mutableStateOf(com.zuekotv.app.data.model.UserAgentPreset.DEFAULT) }
+
+    val filePicker = androidx.activity.compose.rememberLauncherForActivityResult(
+        contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onAddM3uFile(name.ifBlank { "Lista M3U Local" }, uri, uaPreset)
+            onDismiss()
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        GlassPanel(extraOpacityBoost = 0.64f, modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "+ Añadir Lista M3U / M3U8",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 19.sp
+                        )
+                        Text(
+                            text = "Importa canales de TV en Vivo, películas y series por URL, archivo local o Puente QR",
+                            color = com.zuekotv.app.ui.theme.ZuekoSky,
+                            fontSize = 12.sp
+                        )
+                    }
+                    GlassButton(
+                        text = "Pegar desde portapapeles",
+                        icon = ZuekoIcons.ClipboardPaste,
+                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                        onClick = {
+                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                            val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                            if (clip.isNotBlank()) {
+                                url = clip
+                                onShowToast("URL M3U pegada desde portapapeles")
+                            } else {
+                                onShowToast("Portapapeles vacío")
+                            }
+                        }
+                    )
+                }
+
+                androidx.compose.material3.OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Nombre de la lista (Ej: Deportes / IPTV Casa)", fontSize = 12.sp) },
+                    singleLine = true,
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = com.zuekotv.app.ui.theme.ZuekoSky,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                androidx.compose.material3.OutlinedTextField(
+                    value = url,
+                    onValueChange = { url = it },
+                    label = { Text("URL .m3u / .m3u8 (https://...)", fontSize = 12.sp) },
+                    singleLine = true,
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = com.zuekotv.app.ui.theme.ZuekoSky,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                androidx.compose.material3.OutlinedTextField(
+                    value = epg,
+                    onValueChange = { epg = it },
+                    label = { Text("Guía EPG XMLTV opcional", fontSize = 12.sp) },
+                    singleLine = true,
+                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                        focusedTextColor = Color.White,
+                        unfocusedTextColor = Color.White,
+                        focusedBorderColor = ZuekoViolet,
+                        unfocusedBorderColor = Color.White.copy(alpha = 0.20f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GlassButton(
+                        text = if (isSyncing) "Cargando..." else "Cargar URL M3U",
+                        icon = Icons.Default.PlayArrow,
+                        accent = true,
+                        enabled = url.isNotBlank() && !isSyncing,
+                        onClick = {
+                            onAddM3uUrl(name.ifBlank { "Lista M3U" }, url.trim(), epg.trim(), uaPreset)
+                            onDismiss()
+                        }
+                    )
+                    GlassButton(
+                        text = "Archivo .m3u / .m3u8",
+                        icon = ZuekoIcons.FolderHolo,
+                        onClick = {
+                            runCatching { filePicker.launch(arrayOf("*/*")) }
+                                .onFailure { onShowToast("Usa Enviar desde Celular (QR) en este TV") }
+                        }
+                    )
+                    GlassButton(
+                        text = "Enviar por QR",
+                        icon = ZuekoIcons.QrCode,
+                        onClick = {
+                            onDismiss()
+                            onOpenQrMagic()
+                        }
+                    )
+                    GlassButton(text = "Cerrar", onClick = onDismiss)
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Orbital AI Roulette ("Sorpréndeme al Azar según mi Historial"):
+ * Crosses Mi ADN Cinéfilo (75% DNA Affinity + 25% Hidden Gem Surprise) with Groq AI,
+ * excluding already watched (>80%) or abandoned (<15%) titles, with 1-tap filters
+ * and "⚡ Reproducir Mejor URL IA" button featuring the Saturn icon.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun OrbitalRouletteDialog(
+    pick: RoulettePick?,
+    selectedMode: com.zuekotv.app.data.model.OrbitalRouletteMode,
+    tasteSnapshot: com.zuekotv.app.data.model.UserTasteSnapshot,
+    isLoading: Boolean,
+    onSelectMode: (com.zuekotv.app.data.model.OrbitalRouletteMode) -> Unit,
+    onSpinAgain: () -> Unit,
+    onPlayBestUrlAi: (RoulettePick) -> Unit,
+    onOpenFullSheet: (RoulettePick) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val isTv = LocalIsTvDevice.current
+    val dynAccent = LocalDynamicAccentColor.current
+    val playFocus = remember { FocusRequester() }
+    var spinTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(pick?.key, isLoading) {
+        if (!isLoading && pick != null && isTv) {
+            delay(80L)
+            runCatching { playFocus.requestFocus() }
+        }
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        GlassPanel(extraOpacityBoost = 0.66f, modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    androidx.compose.material3.Icon(
+                        imageVector = ZuekoIcons.SaturnOrb,
+                        contentDescription = "Saturno",
+                        tint = com.zuekotv.app.ui.theme.ZuekoSky,
+                        modifier = Modifier.size(30.dp)
+                    )
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Ruleta Orbital IA • Mi ADN Cinéfilo",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 19.sp
+                        )
+                        Text(
+                            text = "75% Afinidad a tu Historial + 25% Joya Sorpresa • ${tasteSnapshot.paceAndTone}",
+                            color = dynAccent,
+                            fontSize = 12.sp
+                        )
+                    }
+                }
+
+                // 1-Tap Orbital Filters
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    com.zuekotv.app.data.model.OrbitalRouletteMode.entries.forEach { mode ->
+                        GlassFilterChip(
+                            label = mode.label,
+                            selected = selectedMode == mode,
+                            onClick = {
+                                spinTick++
+                                onSelectMode(mode)
+                            }
+                        )
+                    }
+                }
+
+                if (isLoading) {
+                    GlassPanel(modifier = Modifier.fillMaxWidth(), extraOpacityBoost = 0.14f) {
+                        Row(
+                            modifier = Modifier.padding(22.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            CircularProgressIndicator(color = com.zuekotv.app.ui.theme.ZuekoSky, modifier = Modifier.size(26.dp))
+                            Text(
+                                text = "Cruzando tu ADN Cinéfilo con Groq AI (${selectedMode.label})...",
+                                color = Color.White,
+                                fontSize = 13.sp
+                            )
+                        }
+                    }
+                } else {
+                    AnimatedContent(
+                        targetState = pick to spinTick,
+                        transitionSpec = {
+                            (fadeIn(tween(260)) + scaleIn(tween(260), initialScale = 0.94f))
+                                .togetherWith(fadeOut(tween(150)))
+                        },
+                        label = "orbital_roulette_reveal"
+                    ) { (currentPick, _) ->
+                        if (currentPick == null) {
+                            GlassPanel(modifier = Modifier.fillMaxWidth(), extraOpacityBoost = 0.12f) {
+                                Text(
+                                    text = "Pulsa 'Girar otra vez' para descubrir una película o serie según tu historial.",
+                                    color = ZuekoTextSecondary,
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(18.dp)
+                                )
+                            }
+                        } else {
+                            GlassPanel(modifier = Modifier.fillMaxWidth(), extraOpacityBoost = 0.18f) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                                ) {
+                                    MediaArtwork(
+                                        imageUrl = currentPick.posterUrl,
+                                        title = currentPick.title,
+                                        modifier = Modifier
+                                            .width(108.dp)
+                                            .height(160.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(
+                                                        if (currentPick.isSurpriseGem) ZuekoAmber.copy(alpha = 0.25f)
+                                                        else ZuekoEmerald.copy(alpha = 0.25f)
+                                                    )
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp)
+                                            ) {
+                                                Text(
+                                                    text = if (currentPick.isSurpriseGem) {
+                                                        "✨ JOYA SORPRESA (25%)"
+                                                    } else {
+                                                        "🧬 ${currentPick.affinityMatchPercent}% ADN AFINIDAD"
+                                                    },
+                                                    color = if (currentPick.isSurpriseGem) ZuekoAmber else ZuekoEmerald,
+                                                    fontSize = 10.sp,
+                                                    fontWeight = FontWeight.ExtraBold
+                                                )
+                                            }
+                                            if (currentPick.rating.isNotBlank()) {
+                                                Text(
+                                                    text = "★ ${currentPick.rating}",
+                                                    color = ZuekoAmber,
+                                                    fontSize = 11.sp,
+                                                    fontWeight = FontWeight.Bold
+                                                )
+                                            }
+                                            if (currentPick.year.isNotBlank()) {
+                                                Text(
+                                                    text = currentPick.year,
+                                                    color = ZuekoTextSecondary,
+                                                    fontSize = 11.sp
+                                                )
+                                            }
+                                        }
+
+                                        Text(
+                                            text = currentPick.title,
+                                            color = Color.White,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 17.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+
+                                        Text(
+                                            text = currentPick.aiReason.ifBlank {
+                                                "Seleccionada especialmente según tu historial de visualización."
+                                            },
+                                            color = com.zuekotv.app.ui.theme.ZuekoSky,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            lineHeight = 17.sp,
+                                            maxLines = 3,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+
+                                        if (currentPick.synopsis.isNotBlank()) {
+                                            Text(
+                                                text = currentPick.synopsis,
+                                                color = ZuekoTextSecondary,
+                                                fontSize = 12.sp,
+                                                maxLines = 3,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (pick != null && !isLoading) {
+                        GlassButton(
+                            text = "⚡ Reproducir Mejor URL IA",
+                            icon = ZuekoIcons.SaturnOrb,
+                            accent = true,
+                            modifier = Modifier.focusRequester(playFocus),
+                            onClick = { onPlayBestUrlAi(pick) }
+                        )
+                        GlassButton(
+                            text = "Ver Ficha / Fuentes",
+                            onClick = { onOpenFullSheet(pick) }
+                        )
+                    }
+                    GlassButton(
+                        text = "Girar otra vez",
+                        icon = Icons.Default.Refresh,
+                        enabled = !isLoading,
+                        onClick = {
+                            spinTick++
+                            onSpinAgain()
+                        }
+                    )
+                    GlassButton(text = "Cerrar", onClick = onDismiss)
                 }
             }
         }

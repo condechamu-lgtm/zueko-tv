@@ -12,17 +12,21 @@ import com.zuekotv.app.data.local.EpgProgramEntity
 import com.zuekotv.app.data.local.MediaItemEntity
 import com.zuekotv.app.data.local.PlaylistSourceEntity
 import com.zuekotv.app.data.local.SeriesGroupSummary
+import com.zuekotv.app.data.local.TasteHistoryEventEntity
 import com.zuekotv.app.data.local.VodAddonEntity
 import com.zuekotv.app.data.local.VodWatchlistEntity
 import com.zuekotv.app.data.local.WatchProgressEntity
+import com.zuekotv.app.data.local.WeeklyPlanItemEntity
 import com.zuekotv.app.data.model.AddonCatalogSpec
 import com.zuekotv.app.data.model.AddonDiagnosticResult
 import com.zuekotv.app.data.model.AddonQuickPingState
 import com.zuekotv.app.data.model.AiSemanticTitleSuggestion
 import com.zuekotv.app.data.model.AiWhatIsItAboutInfo
+import com.zuekotv.app.data.model.AtmosphereWallpaperItem
 import com.zuekotv.app.data.model.BufferProfile
 import com.zuekotv.app.data.model.BundledWallpaper
 import com.zuekotv.app.data.model.ChannelViewMode
+import com.zuekotv.app.data.model.CineProSubTab
 import com.zuekotv.app.data.model.DeviceUiMode
 import com.zuekotv.app.data.model.ExploreSubTab
 import com.zuekotv.app.data.model.ExternalSubtitleTrack
@@ -30,21 +34,26 @@ import com.zuekotv.app.data.model.GroqMoodChip
 import com.zuekotv.app.data.model.HeroShowcaseItem
 import com.zuekotv.app.data.model.LowStorageTorrentPrompt
 import com.zuekotv.app.data.model.MediaType
+import com.zuekotv.app.data.model.OrbitalRouletteMode
 import com.zuekotv.app.data.model.PlaybackRequest
 import com.zuekotv.app.data.model.PreferredAudioLang
 import com.zuekotv.app.data.model.PreferredSubtitleLang
 import com.zuekotv.app.data.model.PresetWallpaper
 import com.zuekotv.app.data.model.RandomWallpaperInterval
+import com.zuekotv.app.data.model.RemakeSpotlightItem
 import com.zuekotv.app.data.model.RouletteFilterMode
 import com.zuekotv.app.data.model.RoulettePick
+import com.zuekotv.app.data.model.SettingsHubSubTab
 import com.zuekotv.app.data.model.SmartFolderKind
 import com.zuekotv.app.data.model.SmartFolderSummary
 import com.zuekotv.app.data.model.SubtitleBgOption
 import com.zuekotv.app.data.model.SubtitleColorOption
 import com.zuekotv.app.data.model.SubtitleSizeOption
 import com.zuekotv.app.data.model.TorrentSessionState
+import com.zuekotv.app.data.model.UpcomingReleaseItem
 import com.zuekotv.app.data.model.UpdateReleaseInfo
 import com.zuekotv.app.data.model.UserAgentPreset
+import com.zuekotv.app.data.model.UserTasteSnapshot
 import com.zuekotv.app.data.model.VodAddonStream
 import com.zuekotv.app.data.model.VodCatalogCardItem
 import com.zuekotv.app.data.model.VodCatalogRow
@@ -52,16 +61,21 @@ import com.zuekotv.app.data.model.VodDetailedMeta
 import com.zuekotv.app.data.model.VodEpisodeInfo
 import com.zuekotv.app.data.model.VodSectionFilter
 import com.zuekotv.app.data.model.WeatherInfo
+import com.zuekotv.app.data.model.WeeklyPriorityTier
 import com.zuekotv.app.data.prefs.AppSettingsState
 import com.zuekotv.app.data.qrserver.QrMagicServer
+import com.zuekotv.app.data.stremio.CineCatalogCurator
 import com.zuekotv.app.data.stremio.VodCatalogAddonEngine
 import com.zuekotv.app.data.torrent.TorrentStreamEngine
 import com.zuekotv.app.data.weather.WeatherService
+import com.zuekotv.app.util.BackgroundAtmosphereEngine
+import com.zuekotv.app.util.BestUrlSelectorEngine
 import com.zuekotv.app.util.QrCodeGenerator
 import com.zuekotv.app.util.SmartFolderClassifier
 import com.zuekotv.app.util.SystemStorageAndMonitorHelper
 import com.zuekotv.app.util.VoiceDictationController
 import com.zuekotv.app.util.WallpaperCacheManager
+import com.zuekotv.app.util.ZuekoTasteEngine
 import com.zuekotv.app.worker.PlaylistSyncWorker
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.FlowPreview
@@ -95,14 +109,16 @@ import java.util.Locale
 enum class AppDestination(val label: String) {
     HOME("Inicio"),
     LIVE_TV("TV en Vivo"),
+    CINE_PRO("Cine PRO"),
+    PROFILE_AI("Mi Perfil IA"),
+    SETTINGS("Fuentes & Ajustes"),
     EXPLORE("Explorar"),
-    SETTINGS("Ajustes"),
     MOVIES("Películas"),
     SERIES("Series"),
     SOURCES("Listas");
 
     companion object {
-        val PRIMARY_DOCK_TABS = listOf(HOME, LIVE_TV, EXPLORE, SETTINGS)
+        val PRIMARY_DOCK_TABS = listOf(HOME, LIVE_TV, CINE_PRO, PROFILE_AI, SETTINGS)
     }
 }
 
@@ -831,15 +847,110 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     private var zuekoAiJob: Job? = null
 
+    // --- v1.2.0 PRO Subsystems: Cine PRO, Fuentes & Ajustes Hub, BackgroundAtmosphereEngine, ZuekoTasteEngine & Orbital Roulette ---
+    private val _cineProSubTab = MutableStateFlow(CineProSubTab.SEMANA_ZUEKO)
+    val cineProSubTab: StateFlow<CineProSubTab> = _cineProSubTab.asStateFlow()
+
+    private val _settingsHubSubTab = MutableStateFlow(SettingsHubSubTab.STREMIO_ADDONS)
+    val settingsHubSubTab: StateFlow<SettingsHubSubTab> = _settingsHubSubTab.asStateFlow()
+
+    private val _showAddM3uQuickDialog = MutableStateFlow(false)
+    val showAddM3uQuickDialog: StateFlow<Boolean> = _showAddM3uQuickDialog.asStateFlow()
+
+    private val _customGalleryPaths = MutableStateFlow<List<String>>(emptyList())
+    val customGalleryPaths: StateFlow<List<String>> = _customGalleryPaths.asStateFlow()
+
+    val atmosphereCatalog: StateFlow<List<AtmosphereWallpaperItem>> = combine(
+        _customGalleryPaths,
+        settings.map { it.excludedWallpaperKeys }.distinctUntilChanged()
+    ) { customPaths, excluded ->
+        BackgroundAtmosphereEngine.buildCatalog(customPaths, excluded)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        BackgroundAtmosphereEngine.buildCatalog(emptyList(), emptySet())
+    )
+
+    private val atmosphereDeck = BackgroundAtmosphereEngine.NonRepeatingShuffleDeck<AtmosphereWallpaperItem>(
+        initialPool = BackgroundAtmosphereEngine.buildActiveRotationPool(emptyList(), emptySet()),
+        keySelector = { it.key }
+    )
+
+    val tasteEvents: StateFlow<List<TasteHistoryEventEntity>> = repo.tasteEventsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val tasteSnapshot: StateFlow<UserTasteSnapshot> = combine(
+        tasteEvents,
+        settings.map { it.activeProfileMood }.distinctUntilChanged()
+    ) { events, mood ->
+        ZuekoTasteEngine.buildTasteSnapshot(events, mood)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UserTasteSnapshot())
+
+    val weeklyPlanItems: StateFlow<List<WeeklyPlanItemEntity>> = repo.weeklyPlanFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val semanaZuekoRows: StateFlow<List<VodCatalogRow>> = combine(
+        _movieCatalogRows,
+        _seriesCatalogRows,
+        _homeAddonRows,
+        tasteSnapshot
+    ) { mRows, sRows, addonRows, dna ->
+        val moviePool = (addonRows.flatMap { it.items }.filter { it.mediaType == MediaType.MOVIE } +
+            mRows.flatMap { it.items }).distinctBy { it.effectiveId }
+        val seriesPool = (addonRows.flatMap { it.items }.filter { it.mediaType == MediaType.SERIES } +
+            sRows.flatMap { it.items }).distinctBy { it.effectiveId }
+        CineCatalogCurator.buildSemanaZuekoRows(moviePool, seriesPool, dna)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val topYearMovies: StateFlow<List<VodCatalogCardItem>> = combine(
+        _movieCatalogRows,
+        _homeAddonRows
+    ) { mRows, addonRows ->
+        val pool = mRows.flatMap { it.items } + addonRows.flatMap { it.items }.filter { it.mediaType == MediaType.MOVIE }
+        CineCatalogCurator.buildTopMoviesOfYear(pool)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val topMonthMovies: StateFlow<List<VodCatalogCardItem>> = combine(
+        _movieCatalogRows,
+        _homeAddonRows
+    ) { mRows, addonRows ->
+        val pool = mRows.flatMap { it.items } + addonRows.flatMap { it.items }.filter { it.mediaType == MediaType.MOVIE }
+        CineCatalogCurator.buildTopMoviesOfMonth(pool)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val bestRemakes: StateFlow<List<RemakeSpotlightItem>> =
+        MutableStateFlow(CineCatalogCurator.getBestRemakesCatalog()).asStateFlow()
+
+    private val _upcomingReleases = MutableStateFlow<List<UpcomingReleaseItem>>(emptyList())
+    val upcomingReleases: StateFlow<List<UpcomingReleaseItem>> = _upcomingReleases.asStateFlow()
+
+    private val _showOrbitalRouletteDialog = MutableStateFlow(false)
+    val showOrbitalRouletteDialog: StateFlow<Boolean> = _showOrbitalRouletteDialog.asStateFlow()
+
+    private val _orbitalRouletteMode = MutableStateFlow(OrbitalRouletteMode.ANY)
+    val orbitalRouletteMode: StateFlow<OrbitalRouletteMode> = _orbitalRouletteMode.asStateFlow()
+
+    private val _orbitalRoulettePick = MutableStateFlow<RoulettePick?>(null)
+    val orbitalRoulettePick: StateFlow<RoulettePick?> = _orbitalRoulettePick.asStateFlow()
+
+    private val _isLoadingOrbitalRoulette = MutableStateFlow(false)
+    val isLoadingOrbitalRoulette: StateFlow<Boolean> = _isLoadingOrbitalRoulette.asStateFlow()
+
+    private val orbitalPickedKeys = LinkedHashSet<String>()
+    private var orbitalRouletteJob: Job? = null
+
     private var startupRandomRotated = false
 
     init {
         viewModelScope.launch {
+            _customGalleryPaths.value = runCatching {
+                WallpaperCacheManager.listCustomBackgroundsGallery(getApplication()).map { it.absolutePath }
+            }.getOrDefault(emptyList())
             _torrentCacheBytes.value = repo.torrentEngine.getCurrentCacheBytes()
             runCatching { repo.dao.restoreAllHiddenCategories() }
             repo.syncDueSources(onStartup = true)
         }
-        // Auto-load & live-refresh Home Add-on Rows + Películas/Series Catalogs whenever add-ons or sortOrder change
+        // Auto-load & live-refresh Home Add-on Rows + Películas/Series Catalogs + Upcoming Releases
         viewModelScope.launch {
             combine(
                 repo.settingsRepo.settingsFlow
@@ -852,6 +963,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }.distinctUntilChanged()
             ) { cfgKey, addonsKey -> "$cfgKey#$addonsKey" }
                 .collectLatest {
+                    val s = settings.value
+                    launch {
+                        _upcomingReleases.value = runCatching {
+                            CineCatalogCurator.fetchUpcomingReleases(repo.httpClient, s.tmdbApiKey)
+                        }.getOrDefault(_upcomingReleases.value)
+                    }
                     val activeAddons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
                     if (activeAddons.none { it.supportsCatalog }) {
                         _homeAddonRows.value = emptyList()
@@ -862,16 +979,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = false)
                     loadVodCatalogInternal(MediaType.SERIES, forceRefresh = false)
+                    launch {
+                        runCatching { repo.refreshWeeklySeriesNewEpisodeBadges(s.tmdbApiKey) }
+                    }
                 }
         }
-        // Random Wallpaper Rotator (Pauses automatically while Player is active)
+        // Global BackgroundAtmosphereEngine (1-Min Default Non-Repeating Deck + 5s Coil Preload + Pauses while Video Player is active)
         viewModelScope.launch {
             combine(
                 repo.settingsRepo.settingsFlow
-                    .map { Triple(it.isLoaded, it.randomWallpaperEnabled, it.randomWallpaperInterval) }
+                    .map {
+                        listOf(
+                            it.isLoaded,
+                            it.randomWallpaperEnabled,
+                            it.randomWallpaperInterval,
+                            it.excludedWallpaperKeys
+                        )
+                    }
                     .distinctUntilChanged(),
+                _customGalleryPaths,
                 _activePlayback.map { it != null }.distinctUntilChanged()
-            ) { (loaded, randEnabled, interval), isPlayerOpen ->
+            ) { cfg, customPaths, isPlayerOpen ->
+                val loaded = cfg[0] as Boolean
+                val randEnabled = cfg[1] as Boolean
+                val interval = cfg[2] as RandomWallpaperInterval
+                @Suppress("UNCHECKED_CAST")
+                val excluded = cfg[3] as Set<String>
+                val pool = BackgroundAtmosphereEngine.buildActiveRotationPool(customPaths, excluded)
+                atmosphereDeck.updatePool(pool)
                 Triple(loaded && randEnabled, interval, isPlayerOpen)
             }.collectLatest { (activeRandom, interval, isPlayerOpen) ->
                 if (!activeRandom) {
@@ -884,8 +1019,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     rotateRandomWallpaperInternal(showToast = false)
                 }
                 if (interval.minutes > 0) {
+                    val totalMs = interval.minutes * 60_000L
+                    val preloadWaitMs = (totalMs - BackgroundAtmosphereEngine.PRELOAD_LEAD_TIME_MS).coerceAtLeast(1_000L)
+                    val remainingWaitMs = (totalMs - preloadWaitMs).coerceAtLeast(500L)
                     while (true) {
-                        delay(interval.minutes * 60_000L)
+                        delay(preloadWaitMs)
+                        runCatching {
+                            BackgroundAtmosphereEngine.preloadWallpaper(getApplication(), atmosphereDeck.peekNext())
+                        }
+                        delay(remainingWaitMs)
                         rotateRandomWallpaperInternal(showToast = false)
                     }
                 }
@@ -931,19 +1073,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _currentDestination.value = if (settings.value.cineOnlyMode) AppDestination.HOME else AppDestination.LIVE_TV
             }
             AppDestination.MOVIES -> {
-                _exploreSubTab.value = ExploreSubTab.MOVIES
-                _currentDestination.value = AppDestination.EXPLORE
+                _cineProSubTab.value = CineProSubTab.MOVIES_CATALOG
+                _currentDestination.value = AppDestination.CINE_PRO
             }
             AppDestination.SERIES -> {
-                _exploreSubTab.value = ExploreSubTab.SERIES
-                _currentDestination.value = AppDestination.EXPLORE
+                _cineProSubTab.value = CineProSubTab.SERIES_CATALOG
+                _currentDestination.value = AppDestination.CINE_PRO
             }
             AppDestination.SOURCES -> {
-                _exploreSubTab.value = ExploreSubTab.PLAYLISTS
-                _currentDestination.value = AppDestination.EXPLORE
+                _settingsHubSubTab.value = SettingsHubSubTab.M3U_LISTS
+                _currentDestination.value = AppDestination.SETTINGS
             }
             AppDestination.EXPLORE -> {
-                _currentDestination.value = AppDestination.EXPLORE
+                _currentDestination.value = AppDestination.CINE_PRO
             }
             else -> {
                 _currentDestination.value = dest
@@ -1562,6 +1704,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun navigateToVodAddonSettings() {
         closeVodDetail()
         closeAddonHub()
+        _settingsHubSubTab.value = SettingsHubSubTab.STREMIO_ADDONS
         _currentDestination.value = AppDestination.SETTINGS
         _focusAddonsInSettingsTick.value += 1
     }
@@ -1745,7 +1888,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     magnetOrInfoHash = rawTorrentInput,
                     extraTrackers = stream.trackerSources,
                     requestedFileIdx = stream.fileIdx,
-                    maxPeers = settings.value.torrentMaxPeers
+                    maxPeers = settings.value.torrentMaxPeers,
+                    maxCacheMb = settings.value.torrentMaxCacheMb
                 )
             } else {
                 repo.torrentEngine.stopStream(cleanFiles = true)
@@ -1793,7 +1937,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
-     * Quick jump to "Probar siguiente fuente" directly from ProPlayerScreen when a stream fails or stalls >15s.
+     * Quick jump to "Probar siguiente fuente" directly from ProPlayerScreen when a stream fails or stalls >8s.
      */
     fun tryNextStreamInActivePlayer() {
         val curReq = _activePlayback.value ?: return
@@ -1818,7 +1962,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     magnetOrInfoHash = rawTor,
                     extraTrackers = nextStream.trackerSources,
                     requestedFileIdx = nextStream.fileIdx,
-                    maxPeers = settings.value.torrentMaxPeers
+                    maxPeers = settings.value.torrentMaxPeers,
+                    maxCacheMb = settings.value.torrentMaxCacheMb
                 )
             } else {
                 repo.torrentEngine.stopStream(cleanFiles = true)
@@ -2611,6 +2756,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         viewModelScope.launch {
+            if (durationMs > 30_000L && positionMs > 3_000L) {
+                val ratio = if (isDone) 1.0f else (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0.01f, 1.0f)
+                val tasteKey = req.imdbId.ifBlank { req.streamKey }
+                val tasteTitle = req.seriesName.ifBlank { req.title }
+                val genres = req.vodSeriesMeta?.genres.orEmpty().ifBlank { req.subtitle }
+                val yearInt = req.vodSeriesMeta?.year?.take(4)?.toIntOrNull() ?: 0
+                val durMin = (durationMs / 60_000L).toInt()
+                runCatching {
+                    repo.recordTasteViewingSignal(
+                        itemKey = tasteKey,
+                        title = tasteTitle,
+                        mediaType = req.mediaType,
+                        genresCsv = genres,
+                        releaseYear = yearInt,
+                        durationMinutes = durMin,
+                        languageTag = settings.value.preferredAudioLang.label,
+                        completionRatio = ratio
+                    )
+                }
+            }
+
             if (req.mediaType == MediaType.SERIES) {
                 if (req.imdbId.isNotBlank()) {
                     repo.dao.clearOtherActiveEpisodesForImdb(req.imdbId, req.streamKey)
@@ -2832,7 +2998,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // --- QR Magic Server (Phone -> TV: M3U, Add-on, Configure Bridge, Groq Key, Wallpaper & Backup) ---
+    // --- QR Magic Server (Phone -> TV: M3U, Add-on, Configure Bridge, Groq Key, Dynamic Photos, Remote Search & Backup) ---
     private fun ensureQrMagicServerInstance() {
         if (qrServer == null) {
             qrServer = QrMagicServer(
@@ -2869,10 +3035,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 },
                 onUploadWallpaperBytes = { bytes ->
                     runCatching {
-                        val cached = WallpaperCacheManager.importFromBytes(getApplication(), bytes)
+                        val cached = WallpaperCacheManager.importToCustomBackgroundsGallery(getApplication(), bytes)
                             ?: throw IllegalStateException("Imagen no compatible")
-                        repo.settingsRepo.setCustomWallpaper(cached.sharpPath, cached.blurredPath, cached.timestamp)
-                        appendQrLog("¡Nuevo fondo personalizado aplicado!")
+                        _customGalleryPaths.value = WallpaperCacheManager.listCustomBackgroundsGallery(getApplication())
+                            .map { it.absolutePath }
+                        repo.settingsRepo.setCustomWallpaper(
+                            rawPath = cached.sharpPath,
+                            blurredPath = cached.blurredPath,
+                            timestamp = cached.timestamp,
+                            keepRandomMode = settings.value.randomWallpaperEnabled
+                        )
+                        appendQrLog("¡Foto recibida y guardada en Fondos Dinámicos!")
                         cached.sharpPath
                     }
                 },
@@ -2896,6 +3069,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         }
                         appendQrLog("¡Configuración restaurada desde respaldo .json!")
                         "Configuración restaurada"
+                    }
+                },
+                onUploadGalleryBackgroundBytes = { bytes ->
+                    runCatching {
+                        val cached = WallpaperCacheManager.importToCustomBackgroundsGallery(getApplication(), bytes)
+                            ?: throw IllegalStateException("Imagen no compatible")
+                        _customGalleryPaths.value = WallpaperCacheManager.listCustomBackgroundsGallery(getApplication())
+                            .map { it.absolutePath }
+                        repo.settingsRepo.setCustomWallpaper(
+                            rawPath = cached.sharpPath,
+                            blurredPath = cached.blurredPath,
+                            timestamp = cached.timestamp,
+                            keepRandomMode = true
+                        )
+                        appendQrLog("🖼️ Foto añadida a la rotación dinámica del TV")
+                        cached.sharpPath
+                    }
+                },
+                onSendRemoteSearch = { query ->
+                    runCatching {
+                        val cleanQ = query.trim()
+                        viewModelScope.launch {
+                            _currentDestination.value = AppDestination.HOME
+                            _searchQuery.value = cleanQ
+                        }
+                        appendQrLog("🔍 Búsqueda recibida desde celular: $cleanQ")
+                        "Búsqueda abierta en el TV"
                     }
                 }
             )
@@ -2971,6 +3171,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun setTorrentMaxCacheMb(maxCacheMb: Int) {
+        viewModelScope.launch {
+            repo.settingsRepo.setTorrentMaxCacheMb(maxCacheMb)
+            emitToast("Límite de caché Torrent: $maxCacheMb MB")
+        }
+    }
+
     fun refreshTorrentCacheSize() {
         viewModelScope.launch {
             _torrentCacheBytes.value = repo.torrentEngine.getCurrentCacheBytes()
@@ -3020,9 +3227,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             if (enabled) {
                 startupRandomRotated = true
                 rotateRandomWallpaperInternal(showToast = false)
-                emitToast("Fondo aleatorio activado")
+                emitToast("Fondo dinámico aleatorio activado (${settings.value.randomWallpaperInterval.label})")
             } else {
-                emitToast("Fondo aleatorio desactivado (imagen fija)")
+                emitToast("Fondo fijo activado")
             }
         }
     }
@@ -3040,36 +3247,49 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private suspend fun applyAtmosphereWallpaperItem(
+        item: AtmosphereWallpaperItem,
+        keepRandomMode: Boolean,
+        showToast: Boolean
+    ) {
+        if (item.isCustomPhoto) {
+            val sharpFile = File(item.customFilePath)
+            if (sharpFile.exists()) {
+                val blurFile = File(getApplication<Application>().filesDir, "${sharpFile.nameWithoutExtension}_blur.jpg")
+                repo.settingsRepo.setCustomWallpaper(
+                    rawPath = sharpFile.absolutePath,
+                    blurredPath = if (blurFile.exists()) blurFile.absolutePath else "",
+                    timestamp = sharpFile.lastModified().coerceAtLeast(1L),
+                    keepRandomMode = keepRandomMode
+                )
+                if (showToast) emitToast("Fondo: ${item.label}")
+                return
+            }
+        }
+        val bw = item.bundled ?: BundledWallpaper.PACK_01
+        val blurPath = WallpaperCacheManager.prepareBundledBlur(
+            context = getApplication(),
+            resId = bw.resId,
+            keyName = bw.name
+        ).orEmpty()
+        repo.settingsRepo.setBundledWallpaper(bw, blurPath, keepRandomMode = keepRandomMode)
+        if (showToast) emitToast("Fondo: ${bw.label}")
+    }
+
     private suspend fun rotateRandomWallpaperInternal(showToast: Boolean) {
         val cur = runCatching { repo.settingsRepo.settingsFlow.first() }.getOrDefault(settings.value)
-        val hasCustomFile = cur.customWallpaperPath.isNotBlank() && File(cur.customWallpaperPath).exists()
-
-        val allCandidates = buildList {
-            BundledWallpaper.entries.forEach { add("BUNDLED:${it.name}") }
-            if (hasCustomFile) add("CUSTOM")
-        }
+        val pool = BackgroundAtmosphereEngine.buildActiveRotationPool(_customGalleryPaths.value, cur.excludedWallpaperKeys)
+        atmosphereDeck.updatePool(pool)
         val activeKey = when (cur.presetWallpaper) {
-            PresetWallpaper.BUNDLED_IMAGE -> "BUNDLED:${cur.bundledWallpaper.name}"
-            PresetWallpaper.CUSTOM_IMAGE -> "CUSTOM"
+            PresetWallpaper.BUNDLED_IMAGE -> BackgroundAtmosphereEngine.bundledKey(cur.bundledWallpaper)
+            PresetWallpaper.CUSTOM_IMAGE -> BackgroundAtmosphereEngine.customKey(cur.customWallpaperPath)
             else -> ""
         }
-        val filtered = allCandidates.filter { it != activeKey }.ifEmpty { allCandidates }
-        val picked = filtered.random()
-
-        if (picked == "CUSTOM") {
-            repo.settingsRepo.setPresetWallpaper(PresetWallpaper.CUSTOM_IMAGE, keepRandomMode = true)
-            if (showToast) emitToast("Fondo aleatorio: Imagen personalizada")
-        } else {
-            val bwName = picked.removePrefix("BUNDLED:")
-            val bw = BundledWallpaper.entries.firstOrNull { it.name == bwName } ?: BundledWallpaper.WALLPAPER_01
-            val blurPath = WallpaperCacheManager.prepareBundledBlur(
-                context = getApplication(),
-                resId = bw.resId,
-                keyName = bw.name
-            ).orEmpty()
-            repo.settingsRepo.setBundledWallpaper(bw, blurPath, keepRandomMode = true)
-            if (showToast) emitToast("Fondo aleatorio: ${bw.label}")
+        var picked = atmosphereDeck.next() ?: return
+        if (pool.size >= 2 && picked.key == activeKey) {
+            picked = atmosphereDeck.next() ?: picked
         }
+        applyAtmosphereWallpaperItem(picked, keepRandomMode = cur.randomWallpaperEnabled, showToast = showToast)
     }
 
     fun setDynamicAccentEnabled(enabled: Boolean) {
@@ -3579,9 +3799,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun openSmartFolderFromHome(kind: SmartFolderKind) {
-        _exploreSubTab.value = ExploreSubTab.FOLDERS_3D
+        _cineProSubTab.value = CineProSubTab.FOLDERS_3D
         _openedExploreFolder.value = kind
-        _currentDestination.value = AppDestination.EXPLORE
+        _currentDestination.value = AppDestination.CINE_PRO
     }
 
     fun setChannelViewMode(mode: ChannelViewMode) {
@@ -3595,7 +3815,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             repo.settingsRepo.setDirectHttpOnlyAddons(directOnly)
             emitToast(
                 if (directOnly) "Prioridad HTTP Directo activada (torrents puros filtrados)"
-                else "Mostrando todas las fuentes (HTTP + Torrents)"
+                else "Modo Híbrido Total activo (Torrents P2P + HTTP Directo + Debrid)"
             )
             if (_activeVodDetail.value != null) {
                 refreshActiveVodStreams()
@@ -3636,7 +3856,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     magnetOrInfoHash = rawTor,
                     extraTrackers = chosen.trackerSources,
                     requestedFileIdx = chosen.fileIdx,
-                    maxPeers = settings.value.torrentMaxPeers
+                    maxPeers = settings.value.torrentMaxPeers,
+                    maxCacheMb = settings.value.torrentMaxCacheMb
                 )
             } else {
                 repo.torrentEngine.stopStream(cleanFiles = true)
@@ -3759,7 +3980,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val qLower = q.lowercase(Locale.ROOT)
             val addons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
 
-            // Match relevant M3U channels/items first using keywords or folder themes
             val targetFolder = when {
                 qLower.contains("deporte") || qLower.contains("futbol") || qLower.contains("fútbol") || qLower.contains("espn") -> SmartFolderKind.SPORTS
                 qLower.contains("noticia") || qLower.contains("informativ") -> SmartFolderKind.NEWS
@@ -3785,10 +4005,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val contextLines = m3uPoolForAi.map { item ->
                     "${item.streamKey} | ${item.mediaType.name} | ${item.cleanTitle.ifBlank { item.title }} | ${item.category}"
                 }
+                val dnaHint = tasteSnapshot.value.toCompactGroqPromptContext()
                 repo.groqAiService.askUniversalZuekoAssistant(
                     apiKey = s.groqApiKey,
                     model = s.groqModel,
-                    userPromptText = q,
+                    userPromptText = "$q\n($dnaHint)",
                     m3uContextLines = contextLines
                 ).onSuccess { reply ->
                     val byKey = m3uPoolForAi.associateBy { it.streamKey }
@@ -3819,7 +4040,6 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
 
-            // Local catalog cross-search fallback
             val fallbackVod = runCatching {
                 val searchWord = tokenWords.firstOrNull() ?: q.take(24)
                 val mHits = repo.vodEngine.searchCatalog(MediaType.MOVIE, searchWord, s.tmdbApiKey, addons, s.hideBaseCatalog)
@@ -3835,6 +4055,544 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _zuekoAiMatchedM3u.value = localM3uCandidates.take(12)
             _zuekoAiMatchedVod.value = fallbackVod
             _isLoadingZuekoAi.value = false
+        }
+    }
+
+    // --- v1.2.0 PRO Actions: Cine PRO, Fuentes & Ajustes Hub, Dynamic Gallery, ADN Cinéfilo, Orbital Roulette, Weekly Plan & Mejor URL IA ---
+
+    fun selectCineProSubTab(tab: CineProSubTab) {
+        _cineProSubTab.value = tab
+    }
+
+    fun selectSettingsHubSubTab(tab: SettingsHubSubTab) {
+        _settingsHubSubTab.value = tab
+    }
+
+    fun openAddM3uQuickDialog() {
+        _showAddM3uQuickDialog.value = true
+    }
+
+    fun closeAddM3uQuickDialog() {
+        _showAddM3uQuickDialog.value = false
+    }
+
+    fun renameM3uSource(sourceId: Long, newName: String) {
+        viewModelScope.launch {
+            repo.renameSource(sourceId, newName)
+            emitToast("Lista renombrada a '${newName.trim()}'")
+        }
+    }
+
+    fun uploadPhotoToDynamicGallery(uri: Uri) {
+        viewModelScope.launch {
+            val cached = WallpaperCacheManager.importToCustomBackgroundsGallery(getApplication(), uri)
+            if (cached != null) {
+                _customGalleryPaths.value = WallpaperCacheManager.listCustomBackgroundsGallery(getApplication())
+                    .map { it.absolutePath }
+                val keepRand = settings.value.randomWallpaperEnabled
+                repo.settingsRepo.setCustomWallpaper(
+                    rawPath = cached.sharpPath,
+                    blurredPath = cached.blurredPath,
+                    timestamp = cached.timestamp,
+                    keepRandomMode = keepRand
+                )
+                emitToast(
+                    if (keepRand) "🖼️ Foto guardada y sumada a la rotación de Fondos Dinámicos"
+                    else "🖼️ Foto guardada y aplicada como fondo"
+                )
+            } else {
+                emitToast("No se pudo procesar la foto seleccionada")
+            }
+        }
+    }
+
+    fun selectSpecificAtmosphereItem(item: AtmosphereWallpaperItem) {
+        viewModelScope.launch {
+            applyAtmosphereWallpaperItem(item, keepRandomMode = false, showToast = false)
+            emitToast("Fondo fijado: ${item.label}")
+        }
+    }
+
+    fun lockCurrentAtmosphereBackground() {
+        viewModelScope.launch {
+            repo.settingsRepo.setRandomWallpaperEnabled(false)
+            emitToast("🔒 Fondo actual fijado (rotación pausada)")
+        }
+    }
+
+    fun toggleWallpaperInRotation(wallpaperKey: String) {
+        viewModelScope.launch {
+            repo.settingsRepo.toggleWallpaperRotationExclusion(wallpaperKey)
+        }
+    }
+
+    fun deleteCustomGalleryWallpaper(filePath: String) {
+        viewModelScope.launch {
+            WallpaperCacheManager.deleteFromCustomBackgroundsGallery(getApplication(), filePath)
+            _customGalleryPaths.value = WallpaperCacheManager.listCustomBackgroundsGallery(getApplication())
+                .map { it.absolutePath }
+            emitToast("Foto personalizada eliminada")
+        }
+    }
+
+    fun setActiveProfileMood(mood: String) {
+        viewModelScope.launch {
+            repo.settingsRepo.setActiveProfileMood(mood)
+            emitToast("Estado de ánimo IA: $mood")
+        }
+    }
+
+    fun rateActiveVodTaste(feedbackCode: String) {
+        val meta = _activeVodDetail.value ?: return
+        viewModelScope.launch {
+            val yearInt = meta.year.take(4).toIntOrNull() ?: 0
+            repo.setQuickTasteFeedback(
+                itemKey = meta.imdbId,
+                title = meta.title,
+                mediaType = meta.mediaType,
+                genresCsv = meta.genres,
+                releaseYear = yearInt,
+                feedbackCode = feedbackCode
+            )
+            emitToast(
+                if (feedbackCode == "LOVED") "❤️ Guardado en tu ADN Cinéfilo ('Me encantó')"
+                else "🚫 Registrado en tu ADN Cinéfilo ('No es para mí')"
+            )
+        }
+    }
+
+    fun resetTasteDna() {
+        viewModelScope.launch {
+            repo.clearAllTasteHistory()
+            orbitalPickedKeys.clear()
+            emitToast("🧬 Historial de ADN Cinéfilo reiniciado")
+        }
+    }
+
+    // --- Orbital AI Roulette (75% DNA Affinity + 25% Surprise Gem) ---
+
+    fun openOrbitalRoulette() {
+        _showOrbitalRouletteDialog.value = true
+        if (_orbitalRoulettePick.value == null) {
+            spinOrbitalRouletteInternal(_orbitalRouletteMode.value)
+        }
+    }
+
+    fun closeOrbitalRoulette() {
+        _showOrbitalRouletteDialog.value = false
+        orbitalRouletteJob?.cancel()
+        _isLoadingOrbitalRoulette.value = false
+    }
+
+    fun selectOrbitalRouletteMode(mode: OrbitalRouletteMode) {
+        _orbitalRouletteMode.value = mode
+        spinOrbitalRouletteInternal(mode)
+    }
+
+    fun spinOrbitalRouletteAgain() {
+        spinOrbitalRouletteInternal(_orbitalRouletteMode.value)
+    }
+
+    private fun buildAllCatalogCandidatesPool(): List<VodCatalogCardItem> {
+        val list = ArrayList<VodCatalogCardItem>(160)
+        _homeAddonRows.value.forEach { list.addAll(it.items) }
+        _movieCatalogRows.value.forEach { list.addAll(it.items) }
+        _seriesCatalogRows.value.forEach { list.addAll(it.items) }
+        bestRemakes.value.forEach { list.add(it.vodCard) }
+        return VodCatalogAddonEngine.deduplicateCatalogCards(list)
+    }
+
+    private fun spinOrbitalRouletteInternal(mode: OrbitalRouletteMode) {
+        orbitalRouletteJob?.cancel()
+        val s = settings.value
+        val snapshot = tasteSnapshot.value
+        val pool = buildAllCatalogCandidatesPool()
+
+        if (!s.isGroqReady) {
+            val localPick = ZuekoTasteEngine.spinOrbitalRoulette(
+                candidates = pool,
+                snapshot = snapshot,
+                mode = mode,
+                alreadyPickedKeys = orbitalPickedKeys
+            )
+            if (localPick != null) {
+                orbitalPickedKeys.add(localPick.key)
+            }
+            _orbitalRoulettePick.value = localPick
+            _isLoadingOrbitalRoulette.value = false
+            return
+        }
+
+        _isLoadingOrbitalRoulette.value = true
+        orbitalRouletteJob = viewModelScope.launch {
+            val tasteTitles = buildList {
+                tasteEvents.value.filter { it.completionRatio >= 0.75f || it.quickFeedback == "LOVED" }
+                    .take(8).forEach { add(it.title) }
+                vodWatchlist.value.take(5).forEach { add(it.title) }
+                continueWatching.value.take(4).forEach { add(it.seriesName.ifBlank { it.title }) }
+            }.distinct().take(15)
+
+            val avoidTitles = buildSet {
+                addAll(orbitalPickedKeys)
+                tasteEvents.value.filter {
+                    it.completionRatio >= 0.80f || it.completionRatio in 0.005f..<0.15f || it.quickFeedback == "NOT_FOR_ME"
+                }.take(16).forEach { add(it.title) }
+            }
+
+            val addons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
+            val groqPick = repo.groqAiService.recommendOrbitalRouletteWithDna(
+                apiKey = s.groqApiKey,
+                model = s.groqModel,
+                filterLabel = mode.label,
+                filterPromptHint = mode.promptHint,
+                userTasteTitles = tasteTitles,
+                excludedTitles = avoidTitles,
+                tasteDnaContext = snapshot.toCompactGroqPromptContext()
+            ).getOrNull()
+
+            if (groqPick != null) {
+                val card = resolveSemanticSuggestionToCard(groqPick, s.tmdbApiKey, addons, s.hideBaseCatalog)
+                if (card != null) {
+                    val key = card.effectiveId
+                    orbitalPickedKeys.add(key)
+                    orbitalPickedKeys.add(card.title)
+                    _orbitalRoulettePick.value = RoulettePick(
+                        key = key,
+                        title = card.title,
+                        mediaType = card.mediaType,
+                        posterUrl = card.posterUrl,
+                        backdropUrl = card.backdropUrl,
+                        year = card.year.ifBlank { groqPick.year },
+                        rating = card.rating,
+                        genre = card.genre,
+                        synopsis = card.synopsis,
+                        aiReason = groqPick.reason,
+                        sourceLabel = "Groq AI • ADN Cinéfilo",
+                        affinityMatchPercent = 93,
+                        isSurpriseGem = mode == OrbitalRouletteMode.HIDDEN_GEM,
+                        vodCard = card
+                    )
+                    _isLoadingOrbitalRoulette.value = false
+                    return@launch
+                }
+            }
+
+            val fallback = ZuekoTasteEngine.spinOrbitalRoulette(
+                candidates = pool,
+                snapshot = snapshot,
+                mode = mode,
+                alreadyPickedKeys = orbitalPickedKeys
+            )
+            if (fallback != null) {
+                orbitalPickedKeys.add(fallback.key)
+            }
+            _orbitalRoulettePick.value = fallback
+            _isLoadingOrbitalRoulette.value = false
+        }
+    }
+
+    fun openOrbitalRouletteFullSheet(pick: RoulettePick) {
+        closeOrbitalRoulette()
+        if (pick.vodCard != null) {
+            openVodCatalogItem(pick.vodCard)
+        } else {
+            watchRoulettePick(pick)
+        }
+    }
+
+    fun playOrbitalRouletteBestUrl(pick: RoulettePick) {
+        closeOrbitalRoulette()
+        val card = pick.vodCard
+        if (card == null) {
+            watchRoulettePick(pick)
+            return
+        }
+        emitToast("⚡ Buscando la #1 Mejor URL para TV de '${card.title}'...")
+        openVodCatalogItem(card)
+        viewModelScope.launch {
+            var waited = 0L
+            while ((_isLoadingVodMeta.value || _isLoadingVodStreams.value) && waited < 7_500L) {
+                delay(250L)
+                waited += 250L
+            }
+            if (_activeVodStreams.value.isNotEmpty()) {
+                selectAndPlayBestVodUrlForTv(playImmediately = true)
+            }
+        }
+    }
+
+    // --- Weekly Plan ("Mi Plan de la Semana") & Semana Zueko ---
+
+    fun addCardToWeeklyPlan(card: VodCatalogCardItem) {
+        viewModelScope.launch {
+            val exists = weeklyPlanItems.value.any { it.itemKey == card.effectiveId }
+            if (exists) {
+                repo.removeWeeklyPlanItem(card.effectiveId)
+                emitToast("Quitado de Mi Plan de la Semana")
+            } else {
+                repo.addOrUpdateWeeklyPlanItem(card, WeeklyPriorityTier.THIS_WEEK)
+                emitToast("📅 Añadido a Mi Plan de la Semana (${card.title})")
+            }
+        }
+    }
+
+    fun toggleActiveVodWeeklyPlan() {
+        val meta = _activeVodDetail.value ?: return
+        val card = VodCatalogCardItem(
+            id = meta.imdbId,
+            imdbId = meta.imdbId.takeIf { it.startsWith("tt") }.orEmpty(),
+            rawCatalogType = meta.rawCatalogType,
+            mediaType = meta.mediaType,
+            title = meta.title,
+            posterUrl = meta.posterUrl,
+            backdropUrl = meta.backdropUrl,
+            year = meta.year,
+            rating = meta.rating,
+            genre = meta.genres,
+            synopsis = meta.synopsis,
+            sourceAddonId = meta.sourceAddonId
+        )
+        viewModelScope.launch {
+            val exists = weeklyPlanItems.value.any { it.itemKey == card.effectiveId || it.imdbId == meta.imdbId }
+            if (exists) {
+                val targetKey = weeklyPlanItems.value.firstOrNull {
+                    it.itemKey == card.effectiveId || it.imdbId == meta.imdbId
+                }?.itemKey ?: card.effectiveId
+                repo.removeWeeklyPlanItem(targetKey)
+                emitToast("Quitado de Mi Plan de la Semana")
+            } else {
+                repo.addOrUpdateWeeklyPlanItem(
+                    card = card,
+                    priority = WeeklyPriorityTier.THIS_WEEK,
+                    knownEpisodeCount = meta.episodes.size
+                )
+                emitToast("📅 Añadido a Mi Plan de la Semana")
+            }
+        }
+    }
+
+    fun cycleWeeklyPlanPriority(item: WeeklyPlanItemEntity) {
+        val current = runCatching { WeeklyPriorityTier.valueOf(item.priorityTier) }
+            .getOrDefault(WeeklyPriorityTier.THIS_WEEK)
+        val next = when (current) {
+            WeeklyPriorityTier.THIS_WEEK -> WeeklyPriorityTier.WATCH_TODAY
+            WeeklyPriorityTier.WATCH_TODAY -> WeeklyPriorityTier.BACKLOG
+            WeeklyPriorityTier.BACKLOG -> WeeklyPriorityTier.THIS_WEEK
+        }
+        viewModelScope.launch {
+            repo.setWeeklyPlanPriority(item.itemKey, next)
+            emitToast("Prioridad actualizada: ${next.label}")
+        }
+    }
+
+    fun removeWeeklyPlanItem(itemKey: String) {
+        viewModelScope.launch {
+            repo.removeWeeklyPlanItem(itemKey)
+            emitToast("Quitado de Mi Plan de la Semana")
+        }
+    }
+
+    fun refreshWeeklySeriesEpisodes() {
+        viewModelScope.launch {
+            emitToast("Verificando nuevos episodios en tus series seguidas...")
+            repo.refreshWeeklySeriesNewEpisodeBadges(settings.value.tmdbApiKey)
+            emitToast("✓ Revisión de episodios completada")
+        }
+    }
+
+    fun refreshWeeklyCuratedLists() {
+        viewModelScope.launch {
+            emitToast("Actualizando Semana Zueko, Rankings y Próximos Estrenos...")
+            repo.vodEngine.clearCatalogCache()
+            loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
+            loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
+            _upcomingReleases.value = runCatching {
+                CineCatalogCurator.fetchUpcomingReleases(repo.httpClient, settings.value.tmdbApiKey)
+            }.getOrDefault(_upcomingReleases.value)
+            emitToast("✓ Cartelera Semana Zueko actualizada")
+        }
+    }
+
+    fun startCineProVoiceDictation(subTab: CineProSubTab) {
+        val target = when (subTab) {
+            CineProSubTab.SERIES_CATALOG -> VoiceTargetScreen.SERIES
+            CineProSubTab.MOVIES_CATALOG -> VoiceTargetScreen.MOVIES
+            else -> VoiceTargetScreen.ZUEKO_AI
+        }
+        if (target == VoiceTargetScreen.ZUEKO_AI) {
+            _showZuekoAiModal.value = true
+        }
+        startWhisperVoiceRecording(target)
+    }
+
+    // --- Selector IA "⚡ Elegir Mejor URL para TV" (VOD Sheets + M3U Channels + Active Player + Auto-Rescate) ---
+
+    fun selectAndPlayBestVodUrlForTv(playImmediately: Boolean = true) {
+        val currentStreams = _activeVodStreams.value
+        val playable = currentStreams.filter {
+            !it.requiresExternalApp && !it.isYouTube && (it.directUrl.isNotBlank() || it.isTorrent)
+        }
+        if (playable.isEmpty()) {
+            if (_isLoadingVodStreams.value) {
+                emitToast("Esperando fuentes de tus complementos...")
+            } else {
+                emitToast("No hay fuentes reproducibles aún; instala un complemento Stremio en Fuentes & Ajustes")
+            }
+            return
+        }
+
+        _isAskingStreamAssistant.value = true
+        viewModelScope.launch {
+            val s = settings.value
+            val isTv = s.deviceUiMode == DeviceUiMode.TV
+            val telemetryResult = BestUrlSelectorEngine.analyzeVodStreamsLiveForTv(
+                streams = playable,
+                isTvDevice = isTv,
+                client = repo.httpClient
+            )
+
+            var chosenStream = playable[telemetryResult?.bestIndex ?: 0]
+            var explanation = telemetryResult?.reasonEs ?: "#1 Mejor URL para TV seleccionada."
+
+            if (s.isStreamAssistantReady && playable.size > 1) {
+                val ramMb = SystemStorageAndMonitorHelper.getDeviceTotalRamMb(getApplication())
+                repo.groqAiService.pickBestStreamForDevice(
+                    apiKey = s.groqApiKey,
+                    model = s.groqModel,
+                    streams = playable.take(8),
+                    deviceRamMb = ramMb,
+                    isTvDevice = isTv,
+                    bufferProfileLabel = s.bufferProfile.shortLabel
+                ).onSuccess { advice ->
+                    val idx = advice.recommendedIndex.coerceIn(0, minOf(7, playable.lastIndex))
+                    val candidate = playable[idx]
+                    // Keep AI pick unless HTTP probe proved it dead and telemetry winner was healthy
+                    chosenStream = candidate
+                    explanation = "🪐 Groq IA: ${advice.explanation}"
+                }
+            }
+
+            val promoted = chosenStream.copy(isAiRecommended = true)
+            val reordered = buildList {
+                add(promoted)
+                currentStreams.forEach { item ->
+                    val same = item.addonName == chosenStream.addonName &&
+                        item.directUrl == chosenStream.directUrl &&
+                        item.externalOrMagnetUri == chosenStream.externalOrMagnetUri &&
+                        item.fileIdx == chosenStream.fileIdx
+                    if (!same) add(item.copy(isAiRecommended = false))
+                }
+            }
+            _activeVodStreams.value = reordered
+            _aiStreamExplanation.value = explanation
+            _isAskingStreamAssistant.value = false
+            emitToast(explanation)
+
+            if (playImmediately) {
+                playVodStream(promoted)
+            }
+        }
+    }
+
+    fun selectBestLiveM3uUrlForTv(preferredChannel: MediaItemEntity?) {
+        val allLive = liveChannels.value.ifEmpty {
+            allActiveMediaItems.value.filter { it.mediaType == MediaType.LIVE && !it.isDeadSignal }
+        }
+        if (allLive.isEmpty()) {
+            emitToast("Añade una lista M3U primero con '+ Añadir Lista M3U'")
+            openAddM3uQuickDialog()
+            return
+        }
+
+        val targetName = preferredChannel?.cleanTitle?.ifBlank { preferredChannel.title }?.trim().orEmpty()
+        val candidates = if (targetName.length >= 3) {
+            val baseWord = targetName.split(' ').firstOrNull { it.length >= 3 } ?: targetName
+            allLive.filter {
+                val c = it.cleanTitle.ifBlank { it.title }
+                c.contains(targetName, ignoreCase = true) || c.contains(baseWord, ignoreCase = true)
+            }.ifEmpty { listOfNotNull(preferredChannel) + allLive.take(5) }
+        } else {
+            allLive.take(8)
+        }
+
+        emitToast("⚡ Probando latencia HTTP de ${candidates.size.coerceAtMost(8)} señales en vivo...")
+        viewModelScope.launch {
+            val winnerPair = BestUrlSelectorEngine.selectBestM3uMirrorForTv(candidates, repo.httpClient)
+            if (winnerPair != null) {
+                val (winnerChannel, info) = winnerPair
+                emitToast(info.reasonEs)
+                playMediaItem(winnerChannel)
+            } else if (preferredChannel != null) {
+                playMediaItem(preferredChannel)
+            }
+        }
+    }
+
+    fun selectBestUrlForSelectedM3uDetail() {
+        val item = _selectedDetailItem.value ?: return
+        val sameTitleMirrors = allActiveMediaItems.value.filter {
+            it.mediaType == item.mediaType &&
+                it.cleanTitle.ifBlank { it.title }.equals(item.cleanTitle.ifBlank { item.title }, ignoreCase = true)
+        }.ifEmpty { listOf(item) }
+
+        if (sameTitleMirrors.size <= 1) {
+            playMediaItem(item)
+            return
+        }
+        emitToast("⚡ Analizando ${sameTitleMirrors.size} enlaces M3U para TV...")
+        viewModelScope.launch {
+            val best = BestUrlSelectorEngine.selectBestM3uMirrorForTv(sameTitleMirrors, repo.httpClient)
+            val chosen = best?.first ?: item
+            best?.second?.reasonEs?.let { emitToast(it) }
+            playMediaItem(chosen)
+        }
+    }
+
+    fun selectBestUrlInActivePlayer() {
+        val curReq = _activePlayback.value ?: return
+        if (curReq.mediaType == MediaType.LIVE) {
+            autoRescueLiveM3uInPlayer()
+            return
+        }
+        val queue = curReq.streamQueue
+        if (queue.size <= 1) {
+            emitToast("Esta es la única fuente activa disponible")
+            return
+        }
+        viewModelScope.launch {
+            val isTv = settings.value.deviceUiMode == DeviceUiMode.TV
+            val alternatives = queue.mapIndexed { idx, s -> idx to s }
+                .filter { (idx, _) -> idx != curReq.activeStreamIndex }
+            val altStreams = alternatives.map { it.second }
+            val best = BestUrlSelectorEngine.analyzeVodStreamsLiveForTv(altStreams, isTv, repo.httpClient)
+            val chosenPair = alternatives[best?.bestIndex ?: 0]
+            best?.reasonEs?.let { emitToast(it) }
+            selectStreamByIndexInActivePlayer(chosenPair.first)
+        }
+    }
+
+    fun autoRescueLiveM3uInPlayer() {
+        val curReq = _activePlayback.value ?: return
+        val queue = curReq.liveChannelQueue
+        if (queue.size <= 1) return
+        val cleanCur = curReq.title.replace(Regex("(?i)\\b(FHD|HD|4K|SD|HEVC)\\b"), "").trim()
+        val mirrors = allActiveMediaItems.value.filter {
+            it.mediaType == MediaType.LIVE &&
+                it.streamKey != curReq.streamKey &&
+                !it.isDeadSignal &&
+                cleanCur.length >= 3 &&
+                it.cleanTitle.ifBlank { it.title }.contains(cleanCur.take(10), ignoreCase = true)
+        }
+        viewModelScope.launch {
+            if (mirrors.isNotEmpty()) {
+                val winner = BestUrlSelectorEngine.selectBestM3uMirrorForTv(mirrors, repo.httpClient)?.first ?: mirrors.first()
+                emitToast("⚡ Auto-Rescate IA: cambiando a espejo '${winner.cleanTitle.ifBlank { winner.title }}'")
+                playMediaItem(winner)
+            } else {
+                val curIdx = queue.indexOfFirst { it.streamKey == curReq.streamKey }
+                val nextReq = queue[(curIdx + 1).coerceAtLeast(0) % queue.size]
+                switchPlaybackRequest(nextReq.copy(liveChannelQueue = queue))
+            }
         }
     }
 

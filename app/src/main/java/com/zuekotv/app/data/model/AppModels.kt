@@ -98,14 +98,17 @@ enum class VodStreamFilterChip(val label: String) {
     LATIN_ESP("Latino/Esp"),
     Q_1080P("1080p"),
     Q_4K("4K"),
-    DIRECT("Directo")
+    DIRECT("Directo"),
+    TORRENT("Torrent ⚡")
 }
 
 enum class RandomWallpaperInterval(val label: String, val minutes: Int) {
-    ON_APP_OPEN("Al abrir la app", 0),
+    EVERY_1_MIN("Aleatorio 1 min (Predeterminado)", 1),
+    EVERY_3_MIN("Cada 3 min", 3),
     EVERY_5_MIN("Cada 5 min", 5),
     EVERY_15_MIN("Cada 15 min", 15),
-    EVERY_30_MIN("Cada 30 min", 30)
+    EVERY_30_MIN("Cada 30 min", 30),
+    ON_APP_OPEN("Al abrir la app", 0)
 }
 
 enum class BufferProfile(
@@ -119,7 +122,7 @@ enum class BufferProfile(
     TURBO_INSTANT(
         label = "Arranque Instantáneo (1.5s • Recomendado)",
         shortLabel = "Instantáneo",
-        minBufferMs = 12_000,
+        minBufferMs = 15_000,
         maxBufferMs = 50_000,
         bufferForPlaybackMs = 1_500,
         bufferForPlaybackAfterRebufferMs = 2_500
@@ -278,7 +281,22 @@ enum class BundledWallpaper(
     WALLPAPER_27("Fondo 27", R.drawable.bg_gallery_27),
     WALLPAPER_28("Fondo 28", R.drawable.bg_gallery_28),
     WALLPAPER_29("Fondo 29", R.drawable.bg_gallery_29),
-    WALLPAPER_30("Fondo 30", R.drawable.bg_gallery_30)
+    WALLPAPER_30("Fondo 30", R.drawable.bg_gallery_30),
+    PACK_01("Pack 31", R.drawable.bg_pack_1),
+    PACK_02("Pack 32", R.drawable.bg_pack_2),
+    PACK_03("Pack 33", R.drawable.bg_pack_3),
+    PACK_04("Pack 34", R.drawable.bg_pack_4),
+    PACK_05("Pack 35", R.drawable.bg_pack_5),
+    PACK_06("Pack 36", R.drawable.bg_pack_6),
+    PACK_07("Pack 37", R.drawable.bg_pack_7),
+    PACK_08("Pack 38", R.drawable.bg_pack_8),
+    PACK_09("Pack 39", R.drawable.bg_pack_9),
+    PACK_10("Pack 40", R.drawable.bg_pack_10),
+    PACK_11("Pack 41", R.drawable.bg_pack_11),
+    PACK_12("Pack 42", R.drawable.bg_pack_12),
+    PACK_13("Pack 43", R.drawable.bg_pack_13),
+    PACK_14("Pack 44", R.drawable.bg_pack_14),
+    PACK_15("Pack 45", R.drawable.bg_pack_15)
 }
 
 // --- Universal VOD Catalog & Open Add-on Models ---
@@ -349,7 +367,11 @@ data class VodDetailedMeta(
     val synopsis: String,
     val isSynopsisAiTranslated: Boolean = false,
     val youtubeTrailerId: String = "",
-    val episodes: List<VodEpisodeInfo> = emptyList()
+    val episodes: List<VodEpisodeInfo> = emptyList(),
+    val runtime: String = "",
+    val ageCertification: String = "",
+    val director: String = "",
+    val cast: String = ""
 )
 
 data class VodAddonStream(
@@ -360,6 +382,7 @@ data class VodAddonStream(
     val directUrl: String = "",
     val externalOrMagnetUri: String = "",
     val isTorrent: Boolean = false,
+    val isDebrid: Boolean = false,
     val isYouTube: Boolean = false,
     val ytId: String = "",
     val infoHash: String = "",
@@ -374,7 +397,15 @@ data class VodAddonStream(
     val requiresExternalApp: Boolean = false,
     val requestHeaders: Map<String, String> = emptyMap(),
     val videoHash: String = ""
-)
+) {
+    val sourceKindBadge: String
+        get() = when {
+            isDebrid -> "DEBRID ⚡"
+            isTorrent -> "TORRENT ⚡"
+            isYouTube -> "YOUTUBE"
+            else -> "DIRECTO"
+        }
+}
 
 data class AddonDiagnosticResult(
     val addonId: Long,
@@ -416,7 +447,7 @@ data class LivePlayerMonitorMetrics(
         get() = freeDiskBytes in 1L..(500L * 1024L * 1024L)
 }
 
-// --- Smart Roulette ("¿Qué veo hoy?") & Groq AI Models ---
+// --- Smart Roulette ("¿Qué veo hoy?") & Orbital Taste DNA Models ---
 
 enum class RouletteFilterMode(val label: String) {
     ALL("Todo (7.0+)"),
@@ -424,6 +455,126 @@ enum class RouletteFilterMode(val label: String) {
     SERIES("Series"),
     MY_LIST("Mi Lista")
 }
+
+enum class OrbitalRouletteMode(val label: String, val promptHint: String) {
+    ANY("Cualquiera", "Equilibrio 75% afinidad a mi ADN Cinéfilo + 25% sorpresa imperdible"),
+    FAST_UNDER_95("Rápida < 95 min", "Película ágil y directa de menos de 95 minutos sin relleno"),
+    HIDDEN_GEM("Joya oculta", "Joya oculta o de culto muy bien valorada y sorprendente"),
+    ADDICTIVE_SERIES("Serie adictiva", "Serie adictiva con capítulos que enganchan desde el minuto 1"),
+    FAMILY("En familia", "Aventura, animación o cine ideal para disfrutar en familia")
+}
+
+enum class QuickTasteFeedback(val code: String, val label: String) {
+    NONE("", "Sin valorar"),
+    LOVED("LOVED", "Me encantó"),
+    NOT_FOR_ME("NOT_FOR_ME", "No es para mí")
+}
+
+data class GenreAffinityScore(
+    val genre: String,
+    val weight: Float,
+    val percentage: Int
+)
+
+data class UserTasteSnapshot(
+    val totalInteractions: Int = 0,
+    val completedCount: Int = 0,
+    val abandonedCount: Int = 0,
+    val lovedCount: Int = 0,
+    val topGenres: List<GenreAffinityScore> = emptyList(),
+    val paceAndTone: String = "Equilibrado • Explorador",
+    val idealDurationMinutes: Int = 110,
+    val movieAffinityPercent: Int = 55,
+    val seriesAffinityPercent: Int = 45,
+    val peakViewingSlot: String = "Noche Estelar (20:00 - 23:59)",
+    val preferredLanguage: String = "Español Latino",
+    val activeMood: String = "Equilibrado",
+    val excludedKeys: Set<String> = emptySet()
+) {
+    fun toCompactGroqPromptContext(): String {
+        val topG = if (topGenres.isEmpty()) {
+            "Ciencia Ficción, Acción, Thriller, Aventura"
+        } else {
+            topGenres.take(5).joinToString(", ") { "${it.genre} (${it.percentage}%)" }
+        }
+        return "ADN Cinéfilo: Top géneros=[$topG] | Ritmo/Tono=$paceAndTone | " +
+            "Duración ideal=~${idealDurationMinutes}min | Afinidad=${movieAffinityPercent}% Cine / ${seriesAffinityPercent}% Series | " +
+            "Horario pico=$peakViewingSlot | Idioma=$preferredLanguage | Ánimo actual=$activeMood | " +
+            "Completados=$completedCount, Favoritos=$lovedCount."
+    }
+}
+
+enum class WeeklyPriorityTier(val label: String, val sortRank: Int) {
+    WATCH_TODAY("Ver Hoy", 0),
+    THIS_WEEK("Esta Semana", 1),
+    BACKLOG("Pendientes", 2)
+}
+
+enum class CineProSubTab(val label: String) {
+    SEMANA_ZUEKO("Semana Zueko"),
+    TOP_RANKINGS("Top Año & Mes"),
+    INTERACTIVE_RANKING("Ranking Detallado"),
+    BEST_REMAKES("Mejores Remakes"),
+    RELEASES_UPCOMING("Estrenos & Próximos"),
+    MOVIES_CATALOG("Películas"),
+    SERIES_CATALOG("Series"),
+    FOLDERS_3D("Carpetas 3D")
+}
+
+enum class SettingsHubSubTab(val label: String) {
+    STREMIO_ADDONS("Complementos Stremio"),
+    M3U_LISTS("Listas M3U"),
+    QR_BRIDGE("Puente QR Móvil↔TV"),
+    DYNAMIC_BACKGROUNDS("Fondos Dinámicos"),
+    SYSTEM_AI_PLAYER("Sistema, Caché & Groq AI")
+}
+
+data class AtmosphereWallpaperItem(
+    val key: String,
+    val label: String,
+    val bundled: BundledWallpaper? = null,
+    val customFilePath: String = "",
+    val isIncludedInRotation: Boolean = true
+) {
+    val isCustomPhoto: Boolean get() = customFilePath.isNotBlank()
+}
+
+data class RemakeSpotlightItem(
+    val id: String,
+    val title: String,
+    val originalYear: String,
+    val remakeYear: String,
+    val rating: String,
+    val genre: String,
+    val posterUrl: String,
+    val backdropUrl: String,
+    val director: String,
+    val aiComparisonEs: String,
+    val vodCard: VodCatalogCardItem
+)
+
+data class UpcomingReleaseItem(
+    val id: String,
+    val title: String,
+    val releaseDateIso: String,
+    val releaseDateDisplay: String,
+    val daysRemaining: Int,
+    val genre: String,
+    val synopsisEs: String,
+    val posterUrl: String,
+    val backdropUrl: String,
+    val youtubeTrailerId: String,
+    val vodCard: VodCatalogCardItem? = null
+)
+
+data class BestUrlSelectionResult(
+    val bestIndex: Int,
+    val score: Int,
+    val latencyMs: Long = 0L,
+    val httpStatus: Int = 0,
+    val reasonEs: String,
+    val isAiVerified: Boolean = false
+)
 
 data class RoulettePick(
     val key: String,
@@ -437,6 +588,8 @@ data class RoulettePick(
     val synopsis: String = "",
     val aiReason: String = "",
     val sourceLabel: String = "",
+    val affinityMatchPercent: Int = 88,
+    val isSurpriseGem: Boolean = false,
     val vodCard: VodCatalogCardItem? = null,
     val m3uStreamKey: String = ""
 )
@@ -516,6 +669,8 @@ sealed class QrUploadEvent {
     data class M3uAdded(val name: String, val url: String) : QrUploadEvent()
     data class AddonAdded(val name: String, val manifestUrl: String) : QrUploadEvent()
     data class WallpaperUpdated(val filePath: String) : QrUploadEvent()
+    data class GalleryWallpaperAdded(val count: Int, val latestPath: String) : QrUploadEvent()
+    data class RemoteSearchSent(val query: String) : QrUploadEvent()
 }
 
 data class PlaybackRequest(

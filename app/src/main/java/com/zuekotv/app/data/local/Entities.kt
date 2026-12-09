@@ -179,3 +179,37 @@ data class SeriesGroupSummary(
     val sourceId: Long,
     val representativeKey: String
 )
+
+@Entity(tableName = "taste_history_events")
+data class TasteHistoryEventEntity(
+    @PrimaryKey val itemKey: String,
+    val title: String,
+    val mediaType: MediaType,
+    val genresCsv: String = "",
+    val releaseYear: Int = 0,
+    val durationMinutes: Int = 0,
+    val languageTag: String = "",
+    val completionRatio: Float = 0f,
+    val hourOfDay: Int = 20,
+    val quickFeedback: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+@Entity(tableName = "weekly_plan_items")
+data class WeeklyPlanItemEntity(
+    @PrimaryKey val itemKey: String,
+    val imdbId: String = "",
+    val rawType: String = "",
+    val sourceAddonId: Long = 0L,
+    val mediaType: MediaType,
+    val title: String,
+    val posterUrl: String = "",
+    val backdropUrl: String = "",
+    val year: String = "",
+    val rating: String = "",
+    val genres: String = "",
+    val priorityTier: String = "THIS_WEEK",
+    val knownEpisodeCount: Int = 0,
+    val hasNewEpisodeBadge: Boolean = false,
+    val addedAt: Long = System.currentTimeMillis()
+)

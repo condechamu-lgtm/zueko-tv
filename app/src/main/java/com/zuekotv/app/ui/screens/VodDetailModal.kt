@@ -91,6 +91,7 @@ import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoViolet
 import com.zuekotv.app.util.DynamicAccentExtractor
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -102,6 +103,8 @@ fun VodDetailScreenModal(
     isLoadingStreams: Boolean,
     installedAddonCount: Int,
     isInWatchlist: Boolean,
+    isInWeeklyPlan: Boolean = false,
+    currentTasteFeedback: String = "",
     isGroqReady: Boolean,
     isStreamAssistantReady: Boolean,
     isAskingStreamAssistant: Boolean,
@@ -111,6 +114,9 @@ fun VodDetailScreenModal(
     onSelectEpisode: (VodEpisodeInfo) -> Unit,
     onPlayStream: (VodAddonStream, forceFromStart: Boolean) -> Unit,
     onResumeQuick: (forceFromStart: Boolean) -> Unit,
+    onPlayBestUrlForTvAi: () -> Unit = {},
+    onAddToWeeklyPlan: () -> Unit = {},
+    onRateTasteFeedback: (String) -> Unit = {},
     onToggleWatchlist: () -> Unit,
     onOpenWhatIsItAboutAi: () -> Unit,
     onAskAiBestStream: () -> Unit,
@@ -229,7 +235,11 @@ fun VodDetailScreenModal(
                 mutableIntStateOf(selectedEpisode?.season ?: seasons.firstOrNull() ?: 1)
             }
 
+            val listState = androidx.compose.foundation.lazy.rememberLazyListState()
+            val coroutineScope = androidx.compose.runtime.rememberCoroutineScope()
+
             LazyColumn(
+                state = listState,
                 modifier = Modifier
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.systemBars),
@@ -251,7 +261,8 @@ fun VodDetailScreenModal(
                         )
 
                         Text(
-                            text = if (detail.imdbId.startsWith("tt")) "IMDb ${detail.imdbId}" else "ID ${detail.imdbId}",
+                            text = "Ficha Cinematográfica PRO • " +
+                                (if (detail.imdbId.startsWith("tt")) "IMDb ${detail.imdbId}" else "ID ${detail.imdbId}"),
                             color = ZuekoTextMuted,
                             fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold,
@@ -261,8 +272,13 @@ fun VodDetailScreenModal(
                     }
                 }
 
-                // 2. Hero Poster + Metadata + Auto-Translated Synopsis + "¿De qué trata? (IA)"
+                // 2. Hero Poster + Cinematographic Metadata + 5 Primary PRO Actions
                 item {
+                    val scrollToStreams: () -> Unit = {
+                        coroutineScope.launch {
+                            runCatching { listState.animateScrollToItem(2) }
+                        }
+                    }
                     GlassPanel(modifier = Modifier.fillMaxWidth(), extraOpacityBoost = 0.20f) {
                         if (isWide) {
                             Row(
@@ -286,13 +302,19 @@ fun VodDetailScreenModal(
                                     hasResumablePos = hasResumablePos,
                                     hasPlayableStream = streams.any { !it.requiresExternalApp } || !activeWp?.streamUrl.isNullOrBlank(),
                                     isInWatchlist = isInWatchlist,
-                                    isGroqReady = isGroqReady,
+                                    isInWeeklyPlan = isInWeeklyPlan,
+                                    currentTasteFeedback = currentTasteFeedback,
+                                    isAskingStreamAssistant = isAskingStreamAssistant,
                                     primaryFocusRequester = primaryFocusRequester,
                                     onResumeQuick = onResumeQuick,
+                                    onPlayBestUrlForTvAi = onPlayBestUrlForTvAi,
+                                    onAddToWeeklyPlan = onAddToWeeklyPlan,
+                                    onScrollToStreams = scrollToStreams,
+                                    onRateTasteFeedback = onRateTasteFeedback,
                                     onToggleWatchlist = onToggleWatchlist,
                                     onOpenWhatIsItAboutAi = onOpenWhatIsItAboutAi,
                                     onOpenTrailer = { ytId ->
-                                        openYoutubeTrailer(context, ytId, onShowToast)
+                                        openYoutubeTrailerOrSearch(context, ytId, detail.title, detail.year, onShowToast)
                                     },
                                     modifier = Modifier.weight(1f)
                                 )
@@ -326,6 +348,8 @@ fun VodDetailScreenModal(
                                         Text(
                                             text = listOfNotNull(
                                                 detail.year.takeIf { it.isNotBlank() },
+                                                detail.runtime.takeIf { it.isNotBlank() },
+                                                detail.ageCertification.takeIf { it.isNotBlank() },
                                                 detail.rating.takeIf { it.isNotBlank() }?.let { "★ $it" },
                                                 detail.genres.takeIf { it.isNotBlank() }
                                             ).joinToString(" • "),
@@ -342,14 +366,20 @@ fun VodDetailScreenModal(
                                     hasResumablePos = hasResumablePos,
                                     hasPlayableStream = streams.any { !it.requiresExternalApp } || !activeWp?.streamUrl.isNullOrBlank(),
                                     isInWatchlist = isInWatchlist,
-                                    isGroqReady = isGroqReady,
+                                    isInWeeklyPlan = isInWeeklyPlan,
+                                    currentTasteFeedback = currentTasteFeedback,
+                                    isAskingStreamAssistant = isAskingStreamAssistant,
                                     primaryFocusRequester = primaryFocusRequester,
                                     showTitleAndMeta = false,
                                     onResumeQuick = onResumeQuick,
+                                    onPlayBestUrlForTvAi = onPlayBestUrlForTvAi,
+                                    onAddToWeeklyPlan = onAddToWeeklyPlan,
+                                    onScrollToStreams = scrollToStreams,
+                                    onRateTasteFeedback = onRateTasteFeedback,
                                     onToggleWatchlist = onToggleWatchlist,
                                     onOpenWhatIsItAboutAi = onOpenWhatIsItAboutAi,
                                     onOpenTrailer = { ytId ->
-                                        openYoutubeTrailer(context, ytId, onShowToast)
+                                        openYoutubeTrailerOrSearch(context, ytId, detail.title, detail.year, onShowToast)
                                     },
                                     modifier = Modifier.fillMaxWidth()
                                 )
@@ -479,7 +509,7 @@ fun VodDetailScreenModal(
                     }
                 }
 
-                // 4. Available VOD Add-on Streams Header + Smart Stream Assistant ("Elegir mejor para mi TV (IA)")
+                // 4. Available Hybrid VOD Add-on Streams Header + "⚡ Elegir Mejor URL para TV" (Saturn icon)
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -488,9 +518,9 @@ fun VodDetailScreenModal(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             val targetSubtitle = if (detail.mediaType == MediaType.SERIES && selectedEpisode != null) {
-                                "Fuentes disponibles — S${selectedEpisode.season}E${selectedEpisode.episode}: ${selectedEpisode.title}"
+                                "Fuentes Híbridas — S${selectedEpisode.season}E${selectedEpisode.episode}: ${selectedEpisode.title}"
                             } else {
-                                "Fuentes disponibles (${streams.size})"
+                                "Fuentes Híbridas disponibles (${streams.size})"
                             }
                             Text(
                                 text = targetSubtitle,
@@ -501,7 +531,7 @@ fun VodDetailScreenModal(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Consultando tus Extensiones VOD compatibles en paralelo",
+                                text = "Torrents P2P Secuenciales ⚡ • HTTP Directo • Debrid en paralelo",
                                 color = ZuekoTextSecondary,
                                 fontSize = 12.sp
                             )
@@ -510,10 +540,10 @@ fun VodDetailScreenModal(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            if (isStreamAssistantReady && streams.size >= 2 && !isLoadingStreams) {
+                            if (streams.isNotEmpty() && !isLoadingStreams) {
                                 GlassButton(
-                                    text = if (isAskingStreamAssistant) "Analizando..." else "Elegir mejor para mi TV (IA)",
-                                    icon = ZuekoIcons.Sparkles,
+                                    text = if (isAskingStreamAssistant) "Analizando..." else "⚡ Elegir Mejor URL para TV",
+                                    icon = ZuekoIcons.SaturnOrb,
                                     accent = true,
                                     enabled = !isAskingStreamAssistant,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -542,7 +572,7 @@ fun VodDetailScreenModal(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(ZuekoIcons.Sparkles, contentDescription = null, tint = ZuekoEmerald, modifier = Modifier.size(18.dp))
+                                Icon(ZuekoIcons.SaturnOrb, contentDescription = null, tint = ZuekoEmerald, modifier = Modifier.size(20.dp))
                                 Text(
                                     text = aiStreamExplanation,
                                     color = Color.White,
@@ -564,18 +594,18 @@ fun VodDetailScreenModal(
                                     verticalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     Text(
-                                        text = "Aún no tienes Extensiones VOD (Add-ons) de fuentes instaladas",
+                                        text = "Aún no tienes Complementos Stremio (Add-ons) instalados",
                                         color = animatedModalAccent,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 15.sp
                                     )
                                     Text(
-                                        text = "Para reproducir películas y series del catálogo, agrega tus add-ons compatibles (manifest.json) en Ajustes → Extensiones VOD o envíalos desde tu teléfono con QR Celular.",
+                                        text = "Agrega complementos de Torrents (Torrentio, Comet, MediaFusion), HTTP Directo (NoTorrent, LAT-ADD) o Debrid en Fuentes & Ajustes, o envíalos por QR Celular.",
                                         color = ZuekoTextSecondary,
                                         fontSize = 13.sp
                                     )
                                     GlassButton(
-                                        text = "Ir a Ajustes → Extensiones VOD",
+                                        text = "Ir a Fuentes & Ajustes → Complementos",
                                         icon = Icons.Default.Settings,
                                         accent = true,
                                         onClick = onGoToAddonSettings
@@ -594,7 +624,7 @@ fun VodDetailScreenModal(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     CircularProgressIndicator(color = animatedModalAccent, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                                    Text("Consultando enlaces HTTP directos en tus complementos activos...", color = Color.White, fontSize = 14.sp)
+                                    Text("Consultando Torrents P2P, HTTP Directo y Debrid en paralelo...", color = Color.White, fontSize = 14.sp)
                                 }
                             }
                         }
@@ -608,12 +638,12 @@ fun VodDetailScreenModal(
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = "No se encontraron enlaces directos HTTP para este título en los complementos activos.",
+                                        text = "No se encontraron fuentes para este título en los complementos activos.",
                                         color = ZuekoTextSecondary,
                                         fontSize = 13.sp
                                     )
                                     GlassButton(
-                                        text = "Gestionar Complementos (Addons)",
+                                        text = "Gestionar Complementos Stremio",
                                         icon = Icons.Default.Settings,
                                         onClick = onGoToAddonSettings
                                     )
@@ -667,6 +697,7 @@ fun VodDetailScreenModal(
                                 VodStreamFilterChip.Q_1080P -> s.qualityBadge == "1080p"
                                 VodStreamFilterChip.Q_4K -> s.qualityBadge == "4K"
                                 VodStreamFilterChip.DIRECT -> !s.isTorrent && !s.requiresExternalApp
+                                VodStreamFilterChip.TORRENT -> s.isTorrent
                             }
                         }
 
@@ -693,7 +724,7 @@ fun VodDetailScreenModal(
                                     onPlay = {
                                         when {
                                             stream.isYouTube && stream.ytId.isNotBlank() -> {
-                                                openYoutubeTrailer(context, stream.ytId, onShowToast)
+                                                openYoutubeTrailerOrSearch(context, stream.ytId, detail.title, detail.year, onShowToast)
                                             }
                                             stream.requiresExternalApp -> {
                                                 openExternalStreamUri(context, extUri, onShowToast)
@@ -725,17 +756,23 @@ private fun VodHeroInfoColumn(
     hasResumablePos: Boolean,
     hasPlayableStream: Boolean,
     isInWatchlist: Boolean,
-    isGroqReady: Boolean,
+    isInWeeklyPlan: Boolean,
+    currentTasteFeedback: String,
+    isAskingStreamAssistant: Boolean,
     primaryFocusRequester: FocusRequester,
     showTitleAndMeta: Boolean = true,
     onResumeQuick: (forceFromStart: Boolean) -> Unit,
+    onPlayBestUrlForTvAi: () -> Unit,
+    onAddToWeeklyPlan: () -> Unit,
+    onScrollToStreams: () -> Unit,
+    onRateTasteFeedback: (String) -> Unit,
     onToggleWatchlist: () -> Unit,
     onOpenWhatIsItAboutAi: () -> Unit,
     onOpenTrailer: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val dynAccent = LocalDynamicAccentColor.current
-    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(9.dp)) {
         if (showTitleAndMeta) {
             Text(
                 text = detail.title,
@@ -748,12 +785,30 @@ private fun VodHeroInfoColumn(
             Text(
                 text = listOfNotNull(
                     detail.year.takeIf { it.isNotBlank() },
+                    detail.runtime.takeIf { it.isNotBlank() },
+                    detail.ageCertification.takeIf { it.isNotBlank() },
                     detail.rating.takeIf { it.isNotBlank() }?.let { "★ $it" },
                     detail.genres.takeIf { it.isNotBlank() }
                 ).joinToString(" • "),
                 color = dynAccent,
                 fontSize = 13.sp,
                 fontWeight = FontWeight.SemiBold
+            )
+        }
+
+        if (detail.director.isNotBlank() || detail.cast.isNotBlank()) {
+            val creditsLine = buildString {
+                if (detail.director.isNotBlank()) append("Dirección: ").append(detail.director)
+                if (detail.director.isNotBlank() && detail.cast.isNotBlank()) append("  •  ")
+                if (detail.cast.isNotBlank()) append("Reparto: ").append(detail.cast)
+            }
+            Text(
+                text = creditsLine,
+                color = ZuekoSky,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Medium,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
             )
         }
 
@@ -807,15 +862,24 @@ private fun VodHeroInfoColumn(
             }
         }
 
+        // Primary 5 Cinematographic PRO Buttons
         FlowRow(
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(9.dp),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
         ) {
+            GlassButton(
+                text = if (isAskingStreamAssistant) "Eligiendo URL IA..." else "⚡ Mejor URL para TV (IA)",
+                icon = ZuekoIcons.SaturnOrb,
+                accent = true,
+                enabled = !isAskingStreamAssistant,
+                modifier = if (hasResumablePos) Modifier else Modifier.focusRequester(primaryFocusRequester),
+                onClick = onPlayBestUrlForTvAi
+            )
+
             if (hasResumablePos && activeWp != null && hasPlayableStream) {
                 GlassButton(
                     text = "Continuar (${formatDurationMs(activeWp.positionMs)})",
                     icon = Icons.Default.PlayArrow,
-                    accent = true,
                     modifier = Modifier.focusRequester(primaryFocusRequester),
                     onClick = { onResumeQuick(false) }
                 )
@@ -827,26 +891,52 @@ private fun VodHeroInfoColumn(
             }
 
             GlassButton(
-                text = if (isInWatchlist) "✓ En Mi Lista" else "+ Mi Lista",
-                icon = if (isInWatchlist) Icons.Default.Check else Icons.Default.Add,
-                accent = isInWatchlist && !hasResumablePos,
-                onClick = onToggleWatchlist
+                text = if (isInWeeklyPlan) "✓ En Lista Semanal" else "+ A mi Lista Semanal",
+                icon = if (isInWeeklyPlan) Icons.Default.Check else Icons.Default.Add,
+                onClick = onAddToWeeklyPlan
             )
 
-            // "Resumen IA sin spoilers" right beside "Ver Tráiler"
             GlassButton(
-                text = "Resumen IA sin spoilers",
+                text = "Ver Fuentes",
+                icon = ZuekoIcons.SourcesLayers,
+                onClick = onScrollToStreams
+            )
+
+            GlassButton(
+                text = "Ver Tráiler",
+                icon = Icons.Default.PlayArrow,
+                onClick = { onOpenTrailer(detail.youtubeTrailerId) }
+            )
+
+            GlassButton(
+                text = "Análisis IA sin Spoilers",
                 icon = ZuekoIcons.Sparkles,
                 onClick = onOpenWhatIsItAboutAi
             )
 
-            if (detail.youtubeTrailerId.isNotBlank()) {
-                GlassButton(
-                    text = "Ver Tráiler",
-                    icon = Icons.Default.PlayArrow,
-                    onClick = { onOpenTrailer(detail.youtubeTrailerId) }
-                )
-            }
+            GlassButton(
+                text = if (isInWatchlist) "✓ Mi Lista" else "+ Mi Lista",
+                icon = if (isInWatchlist) Icons.Default.Check else Icons.Default.Add,
+                onClick = onToggleWatchlist
+            )
+        }
+
+        // Quick Taste DNA Rating Signals ("Me encantó" / "No es para mí")
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text("ADN Cinéfilo:", color = ZuekoTextMuted, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+            GlassFilterChip(
+                label = "❤️ Me encantó",
+                selected = currentTasteFeedback == "LOVED",
+                onClick = { onRateTasteFeedback("LOVED") }
+            )
+            GlassFilterChip(
+                label = "✕ No es para mí",
+                selected = currentTasteFeedback == "NOT_FOR_ME",
+                onClick = { onRateTasteFeedback("NOT_FOR_ME") }
+            )
         }
     }
 }
@@ -864,6 +954,7 @@ private fun VodStreamSourceCard(
         "Latino" -> "Español Latino"
         "Castellano" -> "Castellano"
         "Español" -> "Español Latino"
+        "Dual / Multi" -> "Dual"
         "Sub Español" -> "Subtitulado"
         else -> stream.languageBadge
     }
@@ -893,37 +984,41 @@ private fun VodStreamSourceCard(
                     ) {
                         if (stream.isAiRecommended) {
                             BadgePill(
-                                text = "✨ Mejor para tu TV (IA)",
-                                bg = dynAccent.copy(alpha = 0.34f),
+                                text = "🪐 #1 Mejor URL para TV (IA)",
+                                bg = ZuekoEmerald.copy(alpha = 0.34f),
                                 fg = Color.White
                             )
                         } else if (stream.isRecommendedForTv) {
                             BadgePill(
                                 text = "★ Recomendado TV",
-                                bg = ZuekoEmerald.copy(alpha = 0.28f),
+                                bg = ZuekoEmerald.copy(alpha = 0.24f),
                                 fg = ZuekoEmerald
                             )
                         }
+                        // Hybrid Transport Badge: TORRENT ⚡ | DEBRID ⚡ | DIRECTO
+                        BadgePill(
+                            text = if (stream.requiresExternalApp) "EXTERNO" else stream.sourceKindBadge,
+                            bg = when {
+                                stream.isDebrid -> ZuekoAmber.copy(alpha = 0.28f)
+                                stream.isTorrent -> ZuekoSky.copy(alpha = 0.26f)
+                                else -> ZuekoEmerald.copy(alpha = 0.24f)
+                            },
+                            fg = when {
+                                stream.isDebrid -> ZuekoAmber
+                                stream.isTorrent -> ZuekoSky
+                                else -> ZuekoEmerald
+                            }
+                        )
                         BadgePill(text = stream.addonName, bg = ZuekoViolet.copy(alpha = 0.30f), fg = Color.White)
                         BadgePill(
                             text = friendlyLangBadge,
-                            bg = ZuekoSky.copy(alpha = 0.24f),
+                            bg = ZuekoSky.copy(alpha = 0.22f),
                             fg = ZuekoSky
                         )
                         BadgePill(
                             text = stream.qualityBadge,
                             bg = if (stream.qualityBadge == "4K") ZuekoAmber.copy(alpha = 0.26f) else dynAccent.copy(alpha = 0.22f),
                             fg = if (stream.qualityBadge == "4K") ZuekoAmber else dynAccent
-                        )
-                        BadgePill(
-                            text = when {
-                                stream.isYouTube -> "YouTube"
-                                stream.isTorrent -> "Torrent"
-                                stream.requiresExternalApp -> "Web Externa"
-                                else -> "HTTP Directo"
-                            },
-                            bg = if (stream.isTorrent) Color(0xFF0EA5E9).copy(alpha = 0.24f) else ZuekoEmerald.copy(alpha = 0.22f),
-                            fg = if (stream.isTorrent) ZuekoSky else ZuekoEmerald
                         )
                         if (stream.sizeLabel.isNotBlank()) {
                             BadgePill(
@@ -992,18 +1087,32 @@ private fun BadgePill(text: String, bg: Color, fg: Color) {
     }
 }
 
-private fun openYoutubeTrailer(context: android.content.Context, ytId: String, onToast: (String) -> Unit) {
+private fun openYoutubeTrailerOrSearch(
+    context: android.content.Context,
+    ytId: String,
+    title: String,
+    year: String,
+    onToast: (String) -> Unit
+) {
     val cleanId = ytId.trim()
-    if (cleanId.isBlank()) return
-    val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$cleanId")).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    if (cleanId.isNotBlank()) {
+        val appIntent = Intent(Intent.ACTION_VIEW, Uri.parse("vnd.youtube:$cleanId")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$cleanId")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(appIntent) }
+            .recoverCatching { context.startActivity(webIntent) }
+            .onFailure { onToast("No se encontró reproductor de YouTube o navegador en este dispositivo") }
+    } else {
+        val query = Uri.encode("$title $year trailer oficial español".trim())
+        val searchIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/results?search_query=$query")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { context.startActivity(searchIntent) }
+            .onFailure { onToast("No se encontró YouTube o navegador en este dispositivo") }
     }
-    val webIntent = Intent(Intent.ACTION_VIEW, Uri.parse("https://www.youtube.com/watch?v=$cleanId")).apply {
-        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-    }
-    runCatching { context.startActivity(appIntent) }
-        .recoverCatching { context.startActivity(webIntent) }
-        .onFailure { onToast("No se encontró reproductor de YouTube o navegador en este dispositivo") }
 }
 
 private fun openExternalStreamUri(context: android.content.Context, uriStr: String, onToast: (String) -> Unit) {

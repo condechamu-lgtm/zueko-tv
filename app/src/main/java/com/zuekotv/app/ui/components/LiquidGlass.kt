@@ -161,7 +161,7 @@ fun CosmicBackgroundLayer(
         Box(modifier = Modifier.fillMaxSize().then(android12BlurMod)) {
             Crossfade(
                 targetState = targetSpec,
-                animationSpec = tween(durationMillis = 800),
+                animationSpec = tween(durationMillis = 1200),
                 label = "wallpaper_crossfade"
             ) { spec ->
                 val sharpFile = remember(spec.customPath, spec.customTimestamp) {
@@ -207,12 +207,15 @@ fun CosmicBackgroundLayer(
                         }
 
                         spec.preset == PresetWallpaper.CUSTOM_IMAGE && sharpFile != null -> {
-                            val sharpReq = remember(sharpFile.absolutePath, spec.customTimestamp) {
+                            val cacheStamp = remember(sharpFile.absolutePath, spec.customTimestamp) {
+                                sharpFile.lastModified().takeIf { it > 0L } ?: spec.customTimestamp
+                            }
+                            val sharpReq = remember(sharpFile.absolutePath, cacheStamp) {
                                 ImageRequest.Builder(context)
                                     .data(sharpFile)
                                     .bitmapConfig(Bitmap.Config.RGB_565)
-                                    .memoryCacheKey("wp_sharp_${spec.customTimestamp}")
-                                    .diskCacheKey("wp_sharp_${spec.customTimestamp}")
+                                    .memoryCacheKey("wp_sharp_${cacheStamp}")
+                                    .diskCacheKey("wp_sharp_${cacheStamp}")
                                     .crossfade(false)
                                     .build()
                             }

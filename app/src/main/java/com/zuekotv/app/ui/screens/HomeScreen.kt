@@ -24,6 +24,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.PlayArrow
@@ -117,6 +118,7 @@ fun HomeScreen(
     onOpenAddonHub: (VodAddonEntity) -> Unit,
     continueWatching: List<WatchProgressEntity>,
     vodWatchlist: List<VodWatchlistEntity>,
+    weeklyPlanItems: List<com.zuekotv.app.data.local.WeeklyPlanItemEntity> = emptyList(),
     favorites: List<MediaItemEntity>,
     liveCount: Int,
     movieCount: Int,
@@ -131,6 +133,8 @@ fun HomeScreen(
     onRemoveProgress: (String) -> Unit,
     onOpenQrMagic: () -> Unit,
     onOpenWhatToWatchAi: () -> Unit,
+    onOpenOrbitalRoulette: () -> Unit = onOpenWhatToWatchAi,
+    onOpenAddM3uDialog: () -> Unit = { onNavigate(AppDestination.SOURCES) },
     onLoadDemoCatalog: () -> Unit
 ) {
     val config = LocalConfiguration.current
@@ -156,9 +160,9 @@ fun HomeScreen(
     val timeOfDaySubtitle = remember {
         val hr = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
         when {
-            hr in 5..11 -> "Selección matutina personalizada según tu historial"
+            hr in 5..11 -> "Selección matutina personalizada según tu ADN Cinéfilo"
             hr in 12..18 -> "Selección de tarde según lo que estás viendo"
-            else -> "Función estelar nocturna elegida para ti"
+            else -> "Función estelar nocturna elegida según tu ADN Cinéfilo"
         }
     }
 
@@ -167,7 +171,7 @@ fun HomeScreen(
         contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 16.dp, bottom = 98.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
-        // 1. Header with Transparent ZUEKO TV Logo + Live Clock/Date/Weather Pill + Voice Mic + "¿Qué veo hoy?" & "QR Celular"
+        // 1. Header with Transparent ZUEKO TV Logo + Live Clock/Date/Weather Pill + Voice Mic + Ruleta Orbital IA (Saturn) + "+ Añadir Lista M3U" + "QR Celular"
         item(key = "home_header") {
             if (isPortrait) {
                 Column(
@@ -211,22 +215,26 @@ fun HomeScreen(
 
                     LiveClockWeatherGlassPill(weatherInfo = weatherInfo)
 
-                    Row(
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         GlassButton(
-                            text = "¿Qué veo hoy?",
-                            icon = ZuekoIcons.Sparkles,
+                            text = "Ruleta Orbital IA",
+                            icon = ZuekoIcons.SaturnOrb,
                             accent = true,
-                            onClick = onOpenWhatToWatchAi,
-                            modifier = Modifier.weight(1f)
+                            onClick = onOpenOrbitalRoulette
+                        )
+                        GlassButton(
+                            text = "+ Añadir Lista M3U",
+                            icon = androidx.compose.material.icons.Icons.Default.Add,
+                            onClick = onOpenAddM3uDialog
                         )
                         GlassButton(
                             text = "QR Celular",
                             icon = ZuekoIcons.QrCode,
-                            onClick = onOpenQrMagic,
-                            modifier = Modifier.weight(1f)
+                            onClick = onOpenQrMagic
                         )
                     }
                 }
@@ -278,11 +286,17 @@ fun HomeScreen(
                             onClick = onStartVoiceDictation
                         )
                         GlassButton(
-                            text = "¿Qué veo hoy?",
-                            icon = ZuekoIcons.Sparkles,
+                            text = "Ruleta Orbital IA",
+                            icon = ZuekoIcons.SaturnOrb,
                             accent = true,
                             contentPadding = PaddingValues(horizontal = 13.dp, vertical = 10.dp),
-                            onClick = onOpenWhatToWatchAi
+                            onClick = onOpenOrbitalRoulette
+                        )
+                        GlassButton(
+                            text = "+ Añadir Lista M3U",
+                            icon = androidx.compose.material.icons.Icons.Default.Add,
+                            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 10.dp),
+                            onClick = onOpenAddM3uDialog
                         )
                         GlassButton(
                             text = "QR Celular",
@@ -322,9 +336,9 @@ fun HomeScreen(
                         LiveClockWeatherGlassPill(weatherInfo = weatherInfo)
                     }
 
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         GlassIconButton(
                             icon = ZuekoIcons.Microphone,
@@ -335,10 +349,15 @@ fun HomeScreen(
                             onClick = onStartVoiceDictation
                         )
                         GlassButton(
-                            text = "¿Qué veo hoy?",
-                            icon = ZuekoIcons.Sparkles,
+                            text = "Ruleta Orbital IA",
+                            icon = ZuekoIcons.SaturnOrb,
                             accent = true,
-                            onClick = onOpenWhatToWatchAi
+                            onClick = onOpenOrbitalRoulette
+                        )
+                        GlassButton(
+                            text = "+ Añadir Lista M3U",
+                            icon = androidx.compose.material.icons.Icons.Default.Add,
+                            onClick = onOpenAddM3uDialog
                         )
                         GlassButton(
                             text = "QR Celular",
@@ -560,20 +579,20 @@ fun HomeScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             GlassButton(
-                                text = "Explorar Catálogo",
+                                text = "Cine & Rankings PRO",
                                 icon = ZuekoIcons.CompassExplore,
                                 accent = true,
-                                onClick = { onNavigate(AppDestination.EXPLORE) }
+                                onClick = { onNavigate(AppDestination.CINE_PRO) }
+                            )
+                            GlassButton(
+                                text = "+ Añadir Lista M3U",
+                                icon = ZuekoIcons.Playlists,
+                                onClick = onOpenAddM3uDialog
                             )
                             GlassButton(
                                 text = "QR Celular",
                                 icon = ZuekoIcons.QrCode,
                                 onClick = onOpenQrMagic
-                            )
-                            GlassButton(
-                                text = "Gestor de Listas",
-                                icon = ZuekoIcons.Playlists,
-                                onClick = { onNavigate(AppDestination.SOURCES) }
                             )
                             if (!cineOnlyMode) {
                                 GlassButton(
@@ -606,6 +625,139 @@ fun HomeScreen(
                             onResume = { onResumeProgress(wp) },
                             onDismiss = { onRemoveProgress(wp.streamKey) }
                         )
+                    }
+                }
+            }
+        }
+
+        // 5A. "Mi Plan de la Semana" (Weekly Priority Watchlist with New Episode Badges)
+        if (weeklyPlanItems.isNotEmpty() && searchQuery.trim().length < 2) {
+            item(key = "home_weekly_plan_hdr") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = ZuekoIcons.SaturnOrb,
+                            contentDescription = null,
+                            tint = ZuekoEmerald,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Mi Plan de la Semana (${weeklyPlanItems.size})",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 18.sp,
+                            color = Color.White
+                        )
+                    }
+                    GlassButton(
+                        text = "Gestionar Plan",
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        onClick = { onNavigate(AppDestination.PROFILE_AI) }
+                    )
+                }
+            }
+            item(key = "home_weekly_plan_row") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    items(weeklyPlanItems, key = { "wplan_${it.itemKey}" }) { plan ->
+                        val tierInfo = when (plan.priorityTier) {
+                            "WATCH_TODAY", "TODAY" -> "⚡ VER HOY" to ZuekoEmerald
+                            "THIS_WEEK" -> "📅 ESTA SEMANA" to ZuekoSky
+                            else -> "⏳ PENDIENTE" to ZuekoViolet
+                        }
+                        GlassFocusableCard(
+                            modifier = Modifier.width(if (isTv) 172.dp else 154.dp),
+                            onClick = {
+                                onOpenVodCatalogItem(
+                                    VodCatalogCardItem(
+                                        id = plan.imdbId.ifBlank { plan.itemKey },
+                                        imdbId = plan.imdbId.takeIf { it.startsWith("tt") }.orEmpty(),
+                                        rawCatalogType = plan.rawType.ifBlank {
+                                            if (plan.mediaType == MediaType.SERIES) "series" else "movie"
+                                        },
+                                        mediaType = plan.mediaType,
+                                        title = plan.title,
+                                        posterUrl = plan.posterUrl,
+                                        backdropUrl = plan.backdropUrl,
+                                        year = plan.year,
+                                        rating = plan.rating,
+                                        genre = plan.genres,
+                                        sourceAddonId = plan.sourceAddonId
+                                    )
+                                )
+                            }
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp)) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(if (isTv) 216.dp else 192.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                ) {
+                                    MediaArtwork(
+                                        imageUrl = plan.posterUrl.ifBlank { plan.backdropUrl },
+                                        title = plan.title,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.TopStart)
+                                            .padding(6.dp)
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .background(Color(0xDD0A0D18))
+                                            .border(1.dp, tierInfo.second.copy(alpha = 0.7f), RoundedCornerShape(6.dp))
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = tierInfo.first,
+                                            color = tierInfo.second,
+                                            fontSize = 9.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                    if (plan.hasNewEpisodeBadge) {
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .fillMaxWidth()
+                                                .background(ZuekoAmber.copy(alpha = 0.92f))
+                                                .padding(vertical = 3.dp),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Text(
+                                                text = "★ NUEVO EPISODIO",
+                                                color = Color.Black,
+                                                fontSize = 9.sp,
+                                                fontWeight = FontWeight.ExtraBold
+                                            )
+                                        }
+                                    }
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                Text(
+                                    text = plan.title,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = listOfNotNull(
+                                        plan.year.takeIf { it.isNotBlank() },
+                                        plan.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
+                                    ).joinToString(" · ").ifBlank { "En tu Plan Semanal" },
+                                    color = ZuekoTextSecondary,
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -675,7 +827,7 @@ fun HomeScreen(
                     GlassButton(
                         text = "Explorar todas",
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        onClick = { onNavigate(AppDestination.EXPLORE) }
+                        onClick = { onNavigate(AppDestination.CINE_PRO) }
                     )
                 }
             }

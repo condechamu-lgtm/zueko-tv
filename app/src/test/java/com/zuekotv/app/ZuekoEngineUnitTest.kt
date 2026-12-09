@@ -107,9 +107,11 @@ class ZuekoEngineUnitTest {
     }
 
     @Test
-    fun m3uFocusAndBundledWallpapers_verifyPureM3uSourcesAnd30IncludedWallpapers() {
+    fun m3uFocusAndBundledWallpapers_verifyPureM3uSourcesAnd45IncludedWallpapers() {
         assertEquals(listOf(SourceType.M3U_URL, SourceType.M3U_FILE), SourceType.entries)
-        assertEquals(30, BundledWallpaper.entries.size)
+        assertEquals(45, BundledWallpaper.entries.size)
+        assertEquals(30, BundledWallpaper.entries.count { it.name.startsWith("WALLPAPER_") })
+        assertEquals(15, BundledWallpaper.entries.count { it.name.startsWith("PACK_") })
     }
 
     @Test
@@ -618,8 +620,10 @@ class ZuekoEngineUnitTest {
     }
 
     @Test
-    fun cyberOrbitalNavigation_andTurboInstantBufferProfile_matchV110Specs() {
+    fun cyberOrbitalNavigation_andTurboInstantBufferProfile_matchV120Specs() {
         val turbo = com.zuekotv.app.data.model.BufferProfile.TURBO_INSTANT
+        assertEquals(15_000, turbo.minBufferMs)
+        assertEquals(50_000, turbo.maxBufferMs)
         assertEquals(1_500, turbo.bufferForPlaybackMs)
         assertEquals(2_500, turbo.bufferForPlaybackAfterRebufferMs)
 
@@ -627,7 +631,8 @@ class ZuekoEngineUnitTest {
             listOf(
                 com.zuekotv.app.ui.viewmodel.AppDestination.HOME,
                 com.zuekotv.app.ui.viewmodel.AppDestination.LIVE_TV,
-                com.zuekotv.app.ui.viewmodel.AppDestination.EXPLORE,
+                com.zuekotv.app.ui.viewmodel.AppDestination.CINE_PRO,
+                com.zuekotv.app.ui.viewmodel.AppDestination.PROFILE_AI,
                 com.zuekotv.app.ui.viewmodel.AppDestination.SETTINGS
             ),
             com.zuekotv.app.ui.viewmodel.AppDestination.PRIMARY_DOCK_TABS
@@ -643,5 +648,320 @@ class ZuekoEngineUnitTest {
         )
 
         assertEquals(8, com.zuekotv.app.data.model.SmartFolderKind.entries.size)
+        assertEquals(1, com.zuekotv.app.data.model.RandomWallpaperInterval.EVERY_1_MIN.minutes)
+        assertEquals(3, com.zuekotv.app.data.model.RandomWallpaperInterval.EVERY_3_MIN.minutes)
+    }
+
+    @Test
+    fun backgroundAtmosphereEngine_nonRepeatingShuffleDeck_neverRepeatsWithinCycleOrAcrossBoundaries() {
+        val customPhotos = listOf("/data/user/0/com.zuekotv.app/files/custom_backgrounds/user_1.webp")
+        val excluded = setOf("bundled:WALLPAPER_01", "bundled:WALLPAPER_02")
+        val catalog = com.zuekotv.app.util.BackgroundAtmosphereEngine.buildCatalog(customPhotos, excluded)
+        assertEquals(46, catalog.size) // 45 bundled + 1 custom
+
+        val activePool = com.zuekotv.app.util.BackgroundAtmosphereEngine.buildActiveRotationPool(customPhotos, excluded)
+        assertEquals(44, activePool.size) // 46 - 2 excluded
+
+        val deck = com.zuekotv.app.util.BackgroundAtmosphereEngine.NonRepeatingShuffleDeck(
+            initialPool = activePool,
+            keySelector = { it.key },
+            random = kotlin.random.Random(42)
+        )
+
+        var previousKey: String? = null
+        // Run across 8 full reshuffle cycles (44 * 8 = 352 transitions)
+        for (cycle in 0 until 8) {
+            val seenInThisCycle = HashSet<String>()
+            for (step in activePool.indices) {
+                val peeked = deck.peekNext()!!
+                val emitted = deck.next()!!
+                assertEquals(peeked.key, emitted.key)
+                if (previousKey != null) {
+                    // Never repeats back-to-back, even across reshuffle boundaries!
+                    assertTrue("Back-to-back repeat detected: ${emitted.key}", emitted.key != previousKey)
+                }
+                assertTrue("Duplicate within single shuffle cycle: ${emitted.key}", seenInThisCycle.add(emitted.key))
+                previousKey = emitted.key
+            }
+            assertEquals(activePool.size, seenInThisCycle.size)
+        }
+    }
+
+    @Test
+    fun zuekoTasteEngine_computesDnaSnapshot_andOrbitalRouletteExcludesWatchedAndAbandoned() {
+        val events = listOf(
+            // Completed >80% + LOVED -> strong positive for Sci-Fi & Thriller
+            com.zuekotv.app.data.local.TasteHistoryEventEntity(
+                itemKey = "tt0816692",
+                title = "Interstellar",
+                mediaType = MediaType.MOVIE,
+                genresCsv = "Sci-Fi, Adventure",
+                releaseYear = 2014,
+                durationMinutes = 165,
+                languageTag = "Español Latino",
+                completionRatio = 0.96f,
+                hourOfDay = 21,
+                quickFeedback = "LOVED"
+            ),
+            com.zuekotv.app.data.local.TasteHistoryEventEntity(
+                itemKey = "tt1375666",
+                title = "Inception",
+                mediaType = MediaType.MOVIE,
+                genresCsv = "Ciencia Ficción, Thriller, Acción",
+                releaseYear = 2010,
+                durationMinutes = 148,
+                languageTag = "Español Latino",
+                completionRatio = 0.92f,
+                hourOfDay = 22
+            ),
+            // Abandoned <15% + NOT_FOR_ME -> negative signal for Terror & added to excludedKeys
+            com.zuekotv.app.data.local.TasteHistoryEventEntity(
+                itemKey = "tt9990001",
+                title = "Slasher Abandonada",
+                mediaType = MediaType.MOVIE,
+                genresCsv = "Horror",
+                releaseYear = 2022,
+                durationMinutes = 90,
+                languageTag = "Subtitulado",
+                completionRatio = 0.08f,
+                hourOfDay = 23,
+                quickFeedback = "NOT_FOR_ME"
+            )
+        )
+
+        assertTrue(com.zuekotv.app.util.ZuekoTasteEngine.computeEventSignalWeight(0.90f, "") >= 2.5f)
+        assertTrue(com.zuekotv.app.util.ZuekoTasteEngine.computeEventSignalWeight(0.08f, "") < 0f)
+
+        val dna = com.zuekotv.app.util.ZuekoTasteEngine.buildTasteSnapshot(events, activeMood = "Épico")
+        assertEquals(2, dna.completedCount)
+        assertEquals(1, dna.abandonedCount)
+        assertEquals(1, dna.lovedCount)
+        assertTrue(dna.topGenres.any { it.genre == "Ciencia Ficción" })
+        assertTrue(dna.topGenres.none { it.genre == "Terror" })
+        assertTrue("tt0816692" in dna.excludedKeys)
+        assertTrue("tt9990001" in dna.excludedKeys)
+        assertTrue(dna.toCompactGroqPromptContext().contains("Ciencia Ficción"))
+
+        val candidates = listOf(
+            // Already watched -> must be excluded!
+            com.zuekotv.app.data.model.VodCatalogCardItem(
+                id = "tt0816692",
+                imdbId = "tt0816692",
+                mediaType = MediaType.MOVIE,
+                title = "Interstellar",
+                posterUrl = "p1",
+                genre = "Ciencia Ficción",
+                rating = "8.7"
+            ),
+            // Abandoned -> must be excluded!
+            com.zuekotv.app.data.model.VodCatalogCardItem(
+                id = "tt9990001",
+                imdbId = "tt9990001",
+                mediaType = MediaType.MOVIE,
+                title = "Slasher Abandonada",
+                posterUrl = "p2",
+                genre = "Terror",
+                rating = "5.0"
+            ),
+            // Unseen high-affinity Sci-Fi movie
+            com.zuekotv.app.data.model.VodCatalogCardItem(
+                id = "tt2543164",
+                imdbId = "tt2543164",
+                mediaType = MediaType.MOVIE,
+                title = "Arrival (La Llegada)",
+                posterUrl = "p3",
+                genre = "Ciencia Ficción, Misterio",
+                rating = "7.9"
+            ),
+            // Unseen series for ADDICTIVE_SERIES filter
+            com.zuekotv.app.data.model.VodCatalogCardItem(
+                id = "tt11280740",
+                imdbId = "tt11280740",
+                mediaType = MediaType.SERIES,
+                title = "Severance",
+                posterUrl = "p4",
+                genre = "Ciencia Ficción, Thriller",
+                rating = "8.7"
+            )
+        )
+
+        for (spin in 1..25) {
+            val pick = com.zuekotv.app.util.ZuekoTasteEngine.spinOrbitalRoulette(
+                candidates = candidates,
+                snapshot = dna,
+                mode = com.zuekotv.app.data.model.OrbitalRouletteMode.ANY,
+                random = kotlin.random.Random(spin)
+            )!!
+            assertTrue(pick.key != "tt0816692" && pick.key != "tt9990001")
+        }
+
+        val seriesPick = com.zuekotv.app.util.ZuekoTasteEngine.spinOrbitalRoulette(
+            candidates = candidates,
+            snapshot = dna,
+            mode = com.zuekotv.app.data.model.OrbitalRouletteMode.ADDICTIVE_SERIES
+        )!!
+        assertEquals(MediaType.SERIES, seriesPick.mediaType)
+        assertEquals("Severance", seriesPick.title)
+    }
+
+    @Test
+    fun bestUrlSelectorEngine_prioritizesHealthyLatinoStreamsAndOptimalTvTorrents() {
+        val deadHttpLatino = com.zuekotv.app.data.model.VodAddonStream(
+            addonName = "BrokenHTTP",
+            title = "Servidor Caído 1080p Español Latino",
+            qualityBadge = "1080p",
+            languageBadge = "Latino",
+            directUrl = "https://dead.example.com/movie.mp4",
+            isTorrent = false
+        )
+        val giantEnglishTorrent = com.zuekotv.app.data.model.VodAddonStream(
+            addonName = "RemuxP2P",
+            title = "4K Remux 48GB English",
+            qualityBadge = "4K",
+            languageBadge = "Inglés",
+            isTorrent = true,
+            infoHash = "0123456789abcdef0123456789abcdef01234567",
+            sizeGb = 48.0,
+            seeders = 25
+        )
+        val fastDebridLatino = com.zuekotv.app.data.model.VodAddonStream(
+            addonName = "Torrentio [RD+]",
+            title = "1080p WEB-DL Español Latino x264",
+            qualityBadge = "1080p",
+            languageBadge = "Latino",
+            directUrl = "https://rd.example.com/stream.mkv",
+            isTorrent = false,
+            isDebrid = true,
+            sizeGb = 3.1
+        )
+
+        val probes = mapOf(
+            0 to com.zuekotv.app.util.BestUrlSelectorEngine.HttpProbeTelemetry(httpCode = 503, latencyMs = 900L, isHealthy = false),
+            2 to com.zuekotv.app.util.BestUrlSelectorEngine.HttpProbeTelemetry(httpCode = 206, latencyMs = 145L, isHealthy = true)
+        )
+
+        val result = com.zuekotv.app.util.BestUrlSelectorEngine.selectBestVodStreamForTv(
+            streams = listOf(deadHttpLatino, giantEnglishTorrent, fastDebridLatino),
+            isTvDevice = true,
+            probes = probes
+        )!!
+        assertEquals(2, result.bestIndex)
+        assertEquals(206, result.httpStatus)
+        assertTrue(result.reasonEs.contains("#1 Mejor URL para TV"))
+    }
+
+    @Test
+    fun torrentSequentialWindows_andHybridDebridTorrentDirectBadges_matchV120Specs() {
+        val (headerWindow, tailMoovWindow) = com.zuekotv.app.data.torrent.TorrentStreamEngine
+            .computeSequentialPriorityWindows(firstPiece = 0, lastPiece = 999)
+        // 1000 pieces -> first 2% = 20 pieces (0..19), last 1% = 10 pieces (990..999)
+        assertEquals(0..19, headerWindow)
+        assertEquals(990..999, tailMoovWindow)
+
+        val torrentStream = com.zuekotv.app.data.model.VodAddonStream(
+            addonName = "Torrentio",
+            title = "1080p Latino",
+            qualityBadge = "1080p",
+            languageBadge = "Latino",
+            isTorrent = true,
+            infoHash = "abcdef0123456789abcdef0123456789abcdef01"
+        )
+        val debridStream = com.zuekotv.app.data.model.VodAddonStream(
+            addonName = "Comet [RD+]",
+            title = "1080p Latino",
+            qualityBadge = "1080p",
+            languageBadge = "Latino",
+            directUrl = "https://debrid.example.com/v.mkv",
+            isTorrent = false,
+            isDebrid = true
+        )
+        val directStream = com.zuekotv.app.data.model.VodAddonStream(
+            addonName = "NoTorrent",
+            title = "1080p HLS",
+            qualityBadge = "1080p",
+            languageBadge = "Latino",
+            directUrl = "https://cdn.example.com/v.m3u8",
+            isTorrent = false,
+            isDebrid = false
+        )
+
+        assertEquals("TORRENT ⚡", torrentStream.sourceKindBadge)
+        assertEquals("DEBRID ⚡", debridStream.sourceKindBadge)
+        assertEquals("DIRECTO", directStream.sourceKindBadge)
+        assertTrue(
+            com.zuekotv.app.data.stremio.VodCatalogAddonEngine.detectIsDebridStream(
+                "Torrentio [RD+]",
+                "1080p",
+                "https://real-debrid.example.com/d/abc/video.mkv"
+            )
+        )
+        assertFalse(
+            com.zuekotv.app.data.stremio.VodCatalogAddonEngine.detectIsDebridStream(
+                "NoTorrent",
+                "1080p Direct",
+                "https://cdn.example.com/v.m3u8"
+            )
+        )
+    }
+
+    @Test
+    fun semanaZueko_cinematographicRankings_remakes_andWeeklyPriorityTiers() {
+        val curator = com.zuekotv.app.data.stremio.CineCatalogCurator
+        val remakes = curator.getBestRemakesCatalog()
+        assertTrue(remakes.size >= 10)
+        assertTrue(remakes.all { it.id.startsWith("tt") && it.originalYear.isNotBlank() && it.remakeYear.isNotBlank() })
+
+        val curYear = java.util.Calendar.getInstance().get(java.util.Calendar.YEAR).toString()
+        val sampleMovies = listOf(
+            com.zuekotv.app.data.model.VodCatalogCardItem(
+                id = "tt15239678",
+                imdbId = "tt15239678",
+                mediaType = MediaType.MOVIE,
+                title = "Dune: Parte Dos",
+                posterUrl = "p1",
+                year = curYear,
+                rating = "8.6",
+                genre = "Ciencia Ficción"
+            ),
+            com.zuekotv.app.data.model.VodCatalogCardItem(
+                id = "tt15398776",
+                imdbId = "tt15398776",
+                mediaType = MediaType.MOVIE,
+                title = "Oppenheimer",
+                posterUrl = "p2",
+                year = "2023",
+                rating = "8.4",
+                genre = "Drama"
+            )
+        )
+        val semanaRows = curator.buildSemanaZuekoRows(
+            moviesPool = sampleMovies,
+            seriesPool = emptyList(),
+            tasteSnapshot = com.zuekotv.app.data.model.UserTasteSnapshot()
+        )
+        assertEquals(3, semanaRows.size)
+
+        val topYear = curator.buildTopMoviesOfYear(sampleMovies, curYear.toInt())
+        assertEquals("Dune: Parte Dos", topYear.first().title)
+
+        val filtered = curator.filterInteractiveRanking(
+            pool = sampleMovies,
+            minRating = 8.5,
+            genreFilter = "Ciencia Ficción",
+            yearFilter = "Todos",
+            languageOrSourceFilter = "Películas"
+        )
+        assertEquals(1, filtered.size)
+        assertEquals("tt15239678", filtered.first().imdbId)
+
+        val sortedPriorities = com.zuekotv.app.data.model.WeeklyPriorityTier.entries.sortedBy { it.sortRank }
+        assertEquals(
+            listOf(
+                com.zuekotv.app.data.model.WeeklyPriorityTier.WATCH_TODAY,
+                com.zuekotv.app.data.model.WeeklyPriorityTier.THIS_WEEK,
+                com.zuekotv.app.data.model.WeeklyPriorityTier.BACKLOG
+            ),
+            sortedPriorities
+        )
     }
 }

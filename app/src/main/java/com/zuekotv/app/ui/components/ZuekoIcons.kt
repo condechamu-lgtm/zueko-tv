@@ -900,4 +900,69 @@ object ZuekoIcons {
             }
         }
     }
+
+    val ProfileDna: ImageVector by lazy {
+        buildIcon("ProfileDna") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(12f, 4.5f)
+                arcTo(3.5f, 3.5f, 0f, true, true, 11.99f, 4.5f)
+                moveTo(5.5f, 19.5f)
+                curveTo(5.5f, 15.5f, 8.5f, 14f, 12f, 14f)
+                curveTo(15.5f, 14f, 18.5f, 15.5f, 18.5f, 19.5f)
+                moveTo(18.5f, 5f); lineTo(20.5f, 7f)
+                moveTo(20.5f, 5f); lineTo(18.5f, 7f)
+            }
+        }
+    }
+
+    val PhotoGallery: ImageVector by lazy {
+        buildIcon("PhotoGallery") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(3.5f, 5f); lineTo(20.5f, 5f); lineTo(20.5f, 19f); lineTo(3.5f, 19f); close()
+                moveTo(8.5f, 8.5f)
+                arcTo(1.5f, 1.5f, 0f, true, true, 8.49f, 8.5f)
+                moveTo(4f, 17f); lineTo(9.5f, 12.5f); lineTo(13.5f, 15.8f); lineTo(16.8f, 13f); lineTo(20f, 16.5f)
+            }
+        }
+    }
+
+    val EditPencil: ImageVector by lazy {
+        buildIcon("EditPencil") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(4f, 20f); lineTo(8.5f, 19f); lineTo(19f, 8.5f); lineTo(15.5f, 5f); lineTo(5f, 15.5f); close()
+                moveTo(13.5f, 7f); lineTo(17f, 10.5f)
+            }
+        }
+    }
+
+    val NightMoon: ImageVector by lazy {
+        buildIcon("NightMoon") {
+            path(
+                stroke = SolidColor(Color.White),
+                strokeLineWidth = 2f,
+                strokeLineCap = StrokeCap.Round,
+                strokeLineJoin = StrokeJoin.Round
+            ) {
+                moveTo(19f, 14.8f)
+                arcTo(7.2f, 7.2f, 0f, true, true, 11.2f, 4f)
+                arcTo(5.6f, 5.6f, 0f, false, false, 19f, 14.8f)
+                close()
+            }
+        }
+    }
 }

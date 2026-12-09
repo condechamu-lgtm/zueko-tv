@@ -4,6 +4,7 @@ import android.content.Context
 import android.net.Uri
 import com.zuekotv.app.data.ai.GroqAiService
 import com.zuekotv.app.data.backup.BackupManager
+import com.zuekotv.app.data.local.AiChannelCleanCacheEntity
 import com.zuekotv.app.data.local.AiSynopsisCacheEntity
 import com.zuekotv.app.data.local.CategoryPrefEntity
 import com.zuekotv.app.data.local.EpgProgramEntity
@@ -27,10 +28,14 @@ import com.zuekotv.app.data.stremio.VodCatalogAddonEngine
 import com.zuekotv.app.data.torrent.TorrentStreamEngine
 import com.zuekotv.app.data.updater.AppUpdater
 import com.zuekotv.app.data.weather.WeatherService
+import com.zuekotv.app.util.SmartFolderClassifier
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.withContext
+import okhttp3.Cache
+import okhttp3.ConnectionPool
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
 import okhttp3.Request
 import java.io.ByteArrayInputStream
 import java.io.File
@@ -38,9 +43,13 @@ import java.util.concurrent.TimeUnit
 
 class ZuekoRepository(private val context: Context) {
 
+    // Singleton OkHttpClient with HTTP/2 + 50 MB Disk Cache + Connection Pooling
     val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(20, TimeUnit.SECONDS)
-        .readTimeout(45, TimeUnit.SECONDS)
+        .cache(Cache(File(context.cacheDir, "zueko_http_cache_50mb"), 50L * 1024L * 1024L))
+        .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
+        .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(35, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -58,6 +67,7 @@ class ZuekoRepository(private val context: Context) {
 
     // --- Reactive Flows ---
     val sourcesFlow: Flow<List<PlaylistSourceEntity>> = dao.observeSources()
+    val activeMediaItemsFlow: Flow<List<MediaItemEntity>> = dao.observeAllActiveMediaItems()
     val vodAddonsFlow: Flow<List<VodAddonEntity>> = dao.observeVodAddons()
     val vodWatchlistFlow: Flow<List<VodWatchlistEntity>> = dao.observeVodWatchlist()
     val favoritesFlow: Flow<List<MediaItemEntity>> = dao.observeFavorites()
@@ -157,10 +167,31 @@ class ZuekoRepository(private val context: Context) {
     suspend fun syncSource(source: PlaylistSourceEntity): Int = withContext(Dispatchers.IO) {
         val favKeys = dao.getFavoriteStreamKeys().toHashSet()
         val deadKeys = dao.getDeadSignalStreamKeys().toHashSet()
+        val cachedAiCleanMap = runCatching {
+            dao.getAllAiChannelCleanCache().associateBy { it.rawSignature }
+        }.getOrDefault(emptyMap())
 
         dao.deleteItemsForSource(source.id)
         var insertedCount = 0
         var epgUrlToSync = source.epgUrl
+
+        suspend fun insertEnrichedBatch(batch: List<MediaItemEntity>) {
+            if (cachedAiCleanMap.isEmpty()) {
+                dao.insertMediaBatch(batch)
+            } else {
+                val enriched = batch.map { item ->
+                    val sig = "${item.title}|${item.category}"
+                    val hit = cachedAiCleanMap[sig]
+                    if (hit != null) {
+                        item.copy(
+                            cleanTitle = hit.cleanName.ifBlank { item.cleanTitle },
+                            genre = "FOLDER:${hit.smartFolderCode}"
+                        )
+                    } else item
+                }
+                dao.insertMediaBatch(enriched)
+            }
+        }
 
         when (source.type) {
             SourceType.M3U_URL -> {
@@ -181,7 +212,7 @@ class ZuekoRepository(private val context: Context) {
                         existingFavorites = favKeys,
                         existingDeadKeys = deadKeys
                     ) { batch ->
-                        dao.insertMediaBatch(batch)
+                        insertEnrichedBatch(batch)
                     }
                     insertedCount = summary.totalInserted
                     if (epgUrlToSync.isBlank() && summary.discoveredEpgUrl.isNotBlank()) {
@@ -204,7 +235,7 @@ class ZuekoRepository(private val context: Context) {
                         existingFavorites = favKeys,
                         existingDeadKeys = deadKeys
                     ) { batch ->
-                        dao.insertMediaBatch(batch)
+                        insertEnrichedBatch(batch)
                     }
                     insertedCount = summary.totalInserted
                     if (epgUrlToSync.isBlank() && summary.discoveredEpgUrl.isNotBlank()) {
@@ -261,6 +292,10 @@ class ZuekoRepository(private val context: Context) {
         }
     }
 
+    suspend fun setSourceEnabled(sourceId: Long, enabled: Boolean) = withContext(Dispatchers.IO) {
+        dao.setSourceEnabled(sourceId, enabled)
+    }
+
     suspend fun deleteSource(sourceId: Long) = withContext(Dispatchers.IO) {
         val src = dao.getSourceById(sourceId)
         if (src?.type == SourceType.M3U_FILE) {
@@ -271,6 +306,79 @@ class ZuekoRepository(private val context: Context) {
 
     suspend fun updateSourceConfig(updated: PlaylistSourceEntity) = withContext(Dispatchers.IO) {
         dao.updateSource(updated)
+    }
+
+    /**
+     * Cleans dirty IPTV channel names and classifies them into Futuristic Smart Folders,
+     * using Groq AI (cached locally in SQLite `ai_channel_clean_cache`) or instant local heuristics if no key is set.
+     */
+    suspend fun autoCleanAndOrganizeM3uWithAi(apiKey: String): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val sampleChannels = dao.getLiveChannelsForAiClean(limit = 200)
+            if (sampleChannels.isEmpty()) return@runCatching 0
+
+            val existingCache = dao.getAllAiChannelCleanCache().associateBy { it.rawSignature }
+            var updatedCount = 0
+
+            // Apply existing cache + deterministic cleaner immediately
+            val uncached = ArrayList<MediaItemEntity>()
+            for (ch in sampleChannels) {
+                val sig = "${ch.title}|${ch.category}"
+                val cached = existingCache[sig]
+                if (cached != null) {
+                    dao.updateCleanedChannelMeta(ch.streamKey, cached.cleanName, "FOLDER:${cached.smartFolderCode}")
+                    updatedCount++
+                } else {
+                    uncached.add(ch)
+                }
+            }
+
+            if (uncached.isEmpty()) return@runCatching updatedCount
+
+            if (apiKey.trim().isNotBlank()) {
+                val batches = uncached.take(120).chunked(30)
+                for (batch in batches) {
+                    val aiRes = groqAiService.cleanAndClassifyIptvBatch(apiKey, batch).getOrNull()
+                    if (!aiRes.isNullOrEmpty()) {
+                        val toCache = ArrayList<AiChannelCleanCacheEntity>(aiRes.size)
+                        for (item in batch) {
+                            val cleanedPair = aiRes[item.streamKey]
+                            val cleanTitle = cleanedPair?.first?.takeIf { it.isNotBlank() }
+                                ?: SmartFolderClassifier.cleanIptvChannelName(item.title)
+                            val folderKind = cleanedPair?.second
+                                ?: SmartFolderClassifier.classifySmartFolder(cleanTitle, item.category, item.mediaType)
+                            dao.updateCleanedChannelMeta(item.streamKey, cleanTitle, "FOLDER:${folderKind.name}")
+                            toCache.add(
+                                AiChannelCleanCacheEntity(
+                                    rawSignature = "${item.title}|${item.category}",
+                                    cleanName = cleanTitle,
+                                    smartFolderCode = folderKind.name
+                                )
+                            )
+                            updatedCount++
+                        }
+                        if (toCache.isNotEmpty()) {
+                            dao.upsertAiChannelCleanBatch(toCache)
+                        }
+                    } else {
+                        for (item in batch) {
+                            val cleanTitle = SmartFolderClassifier.cleanIptvChannelName(item.title)
+                            val folderKind = SmartFolderClassifier.classifySmartFolder(cleanTitle, item.category, item.mediaType)
+                            dao.updateCleanedChannelMeta(item.streamKey, cleanTitle, "FOLDER:${folderKind.name}")
+                            updatedCount++
+                        }
+                    }
+                }
+            } else {
+                for (item in uncached) {
+                    val cleanTitle = SmartFolderClassifier.cleanIptvChannelName(item.title)
+                    val folderKind = SmartFolderClassifier.classifySmartFolder(cleanTitle, item.category, item.mediaType)
+                    dao.updateCleanedChannelMeta(item.streamKey, cleanTitle, "FOLDER:${folderKind.name}")
+                    updatedCount++
+                }
+            }
+            updatedCount
+        }
     }
 
     // --- Favorites, Dead Signal ("Sin señal") & Watch Progress ---
@@ -294,7 +402,7 @@ class ZuekoRepository(private val context: Context) {
         dao.upsertCategoryPref(pref)
     }
 
-    // --- VOD Add-ons (Install, Configure/Update, Sort Order, Diagnostics) & Watchlist ---
+    // --- VOD Add-ons (Install, Configure/Update, Sort Order, Instant Ping, Diagnostics) & Watchlist ---
     suspend fun installVodAddon(rawManifestUrl: String, replaceAddonId: Long? = null): Result<VodAddonEntity> =
         withContext(Dispatchers.IO) {
             vodEngine.validateAndBuildAddon(rawManifestUrl).mapCatching { validated ->
@@ -307,7 +415,6 @@ class ZuekoRepository(private val context: Context) {
                         allExisting.firstOrNull { it.manifestUrl.equals(validated.manifestUrl, ignoreCase = true) }
                 }
 
-                // If another row already has the exact new manifestUrl while replacing a different row, remove duplicate first
                 if (targetToReplace != null) {
                     val conflicting = allExisting.firstOrNull {
                         it.id != targetToReplace.id && it.manifestUrl.equals(validated.manifestUrl, ignoreCase = true)

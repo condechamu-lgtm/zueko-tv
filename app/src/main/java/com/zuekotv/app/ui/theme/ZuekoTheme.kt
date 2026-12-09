@@ -19,12 +19,15 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
+// Cyber-Orbital Liquid Glass Core Palette (Inspired by Saturn & Neon)
 val ZuekoCyan = Color(0xFF00F0FF)
 val ZuekoSky = Color(0xFF38BDF8)
 val ZuekoViolet = Color(0xFFA855F7)
 val ZuekoDeepViolet = Color(0xFF7C3AED)
-val ZuekoSpaceDark = Color(0xFF050816)
-val ZuekoSurfaceDark = Color(0xFF0F172A)
+val ZuekoCyberGlass = Color(0xFF0A0D18)
+val ZuekoCyberGlassElevated = Color(0xFF101528)
+val ZuekoSpaceDark = Color(0xFF050711)
+val ZuekoSurfaceDark = Color(0xFF0A0D18)
 val ZuekoTextPrimary = Color(0xFFF8FAFC)
 val ZuekoTextSecondary = Color(0xFFCBD5E1)
 val ZuekoTextMuted = Color(0xFF94A3B8)
@@ -32,10 +35,10 @@ val ZuekoEmerald = Color(0xFF10B981)
 val ZuekoAmber = Color(0xFFF59E0B)
 val ZuekoRose = Color(0xFFF43F5E)
 
-val LocalGlassOpacity = compositionLocalOf { 0.18f }
+val LocalGlassOpacity = compositionLocalOf { 0.22f }
 val LocalIsTvDevice = compositionLocalOf { false }
 val LocalEnableRealBlur = compositionLocalOf { true }
-val LocalDynamicAccentColor = compositionLocalOf { ZuekoCyan }
+val LocalDynamicAccentColor = compositionLocalOf { ZuekoSky }
 
 private val DarkPalette = darkColorScheme(
     primary = ZuekoSky,
@@ -45,9 +48,9 @@ private val DarkPalette = darkColorScheme(
     tertiary = ZuekoCyan,
     background = ZuekoSpaceDark,
     onBackground = ZuekoTextPrimary,
-    surface = ZuekoSurfaceDark,
+    surface = ZuekoCyberGlass,
     onSurface = ZuekoTextPrimary,
-    surfaceVariant = Color(0xFF1E293B),
+    surfaceVariant = ZuekoCyberGlassElevated,
     onSurfaceVariant = ZuekoTextSecondary,
     error = ZuekoRose
 )
@@ -144,9 +147,9 @@ fun isRunningOnTv(context: Context): Boolean {
 
 @Composable
 fun ZuekoTheme(
-    glassOpacity: Float = 0.18f,
+    glassOpacity: Float = 0.22f,
     enableRealBlur: Boolean = true,
-    dynamicAccentColor: Color = ZuekoCyan,
+    dynamicAccentColor: Color = ZuekoSky,
     deviceUiMode: com.zuekotv.app.data.model.DeviceUiMode = com.zuekotv.app.data.model.DeviceUiMode.UNSET,
     content: @Composable () -> Unit
 ) {
@@ -160,7 +163,7 @@ fun ZuekoTheme(
 
     val animatedAccent by animateColorAsState(
         targetValue = dynamicAccentColor,
-        animationSpec = tween(durationMillis = 650),
+        animationSpec = tween(durationMillis = 600),
         label = "dynamic_accent_anim"
     )
 

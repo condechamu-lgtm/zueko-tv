@@ -134,6 +134,14 @@ data class AiSynopsisCacheEntity(
     val updatedAt: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "ai_channel_clean_cache")
+data class AiChannelCleanCacheEntity(
+    @PrimaryKey val rawSignature: String,
+    val cleanName: String,
+    val smartFolderCode: String,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
 @Entity(tableName = "category_prefs")
 data class CategoryPrefEntity(
     @PrimaryKey val categoryKey: String,

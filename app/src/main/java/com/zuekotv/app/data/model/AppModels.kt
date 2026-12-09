@@ -14,6 +14,78 @@ enum class MediaType(val label: String) {
     SERIES("Series")
 }
 
+/**
+ * 1-Tap Instant View Switcher inside M3U Playlists & Holographic Smart Folders.
+ */
+enum class ChannelViewMode(val label: String, val shortLabel: String) {
+    GRID("Vista Cuadrícula", "Cuadrícula"),
+    COMPACT_PRO("Lista Compacta Pro", "Compacta Pro"),
+    ZAPPING_SPLIT("Zapping Rápido", "Zapping TV")
+}
+
+/**
+ * Unified Explore Hub Sub-Tabs (Carpetas Holográficas 3D, Películas, Series, Gestor de Listas M3U).
+ */
+enum class ExploreSubTab(val label: String) {
+    FOLDERS_3D("Carpetas 3D"),
+    MOVIES("Películas"),
+    SERIES("Series"),
+    PLAYLISTS("Listas M3U")
+}
+
+/**
+ * Automatic Holographic 3D Smart Folders for M3U channels, VOD, and Catalogs.
+ */
+enum class SmartFolderKind(
+    val label: String,
+    val subtitle: String
+) {
+    FAVORITES("Favoritos", "Tus canales y títulos destacados"),
+    RECENTS("Recientes", "Últimos vistos y en progreso"),
+    SPORTS("Deportes", "Fútbol, motor, ligas y eventos en vivo"),
+    MOVIES_SERIES("Cine y Series", "Películas, estrenos y temporadas"),
+    KIDS("Infantil", "Animación, familia y programación kids"),
+    NEWS("Noticias", "Informativos 24h e internacionales"),
+    MUSIC("Música", "Conciertos, hits y canales musicales"),
+    ALL_LISTS("Todas las Listas", "Vista global de todas tus fuentes activas")
+}
+
+data class SmartFolderSummary(
+    val kind: SmartFolderKind,
+    val totalCount: Int,
+    val activeHealthFraction: Float = 1.0f,
+    val statusText: String = "Conectado"
+)
+
+data class HeroShowcaseItem(
+    val key: String,
+    val title: String,
+    val synopsis: String,
+    val backdropUrl: String,
+    val posterUrl: String = "",
+    val mediaType: MediaType,
+    val qualityBadge: String = "HD",
+    val languageBadge: String = "LATINO",
+    val extraBadge: String = "",
+    val vodCard: VodCatalogCardItem? = null,
+    val m3uStreamKey: String = ""
+)
+
+data class AddonQuickPingState(
+    val url: String = "",
+    val isChecking: Boolean = false,
+    val isReachable: Boolean? = null,
+    val latencyMs: Long = 0L,
+    val addonName: String = "",
+    val message: String = ""
+)
+
+data class ZuekoAiUniversalReply(
+    val answerEs: String,
+    val matchedM3uKeys: List<String> = emptyList(),
+    val recommendedTitles: List<AiSemanticTitleSuggestion> = emptyList()
+)
+
 enum class VodSectionFilter(val label: String) {
     ALL("Todos"),
     BY_ADDON("Por Add-on"),
@@ -44,6 +116,14 @@ enum class BufferProfile(
     val bufferForPlaybackMs: Int,
     val bufferForPlaybackAfterRebufferMs: Int
 ) {
+    TURBO_INSTANT(
+        label = "Arranque Instantáneo (1.5s • Recomendado)",
+        shortLabel = "Instantáneo",
+        minBufferMs = 12_000,
+        maxBufferMs = 50_000,
+        bufferForPlaybackMs = 1_500,
+        bufferForPlaybackAfterRebufferMs = 2_500
+    ),
     LIGHT(
         label = "Ligero (TV poca RAM)",
         shortLabel = "Ligero",
@@ -53,7 +133,7 @@ enum class BufferProfile(
         bufferForPlaybackAfterRebufferMs = 3_000
     ),
     BALANCED(
-        label = "Equilibrado (por defecto)",
+        label = "Equilibrado",
         shortLabel = "Equilibrado",
         minBufferMs = 15_000,
         maxBufferMs = 50_000,
@@ -246,7 +326,7 @@ data class VodCatalogRow(
 )
 
 data class VodEpisodeInfo(
-    val episodeId: String, // e.g. "tt0903747:1:1" or "kitsu:1234:1"
+    val episodeId: String,
     val season: Int,
     val episode: Int,
     val title: String,
@@ -256,7 +336,7 @@ data class VodEpisodeInfo(
 )
 
 data class VodDetailedMeta(
-    val imdbId: String, // Universal item ID ("tt...", "kitsu:...", "marvel:...", etc.)
+    val imdbId: String,
     val rawCatalogType: String = "",
     val sourceAddonId: Long = 0L,
     val mediaType: MediaType,
@@ -300,6 +380,7 @@ data class AddonDiagnosticResult(
     val addonId: Long,
     val isOk: Boolean,
     val summary: String,
+    val latencyMs: Long = 0L,
     val typesDetected: List<String> = emptyList(),
     val idPrefixesDetected: List<String> = emptyList(),
     val catalogCount: Int = 0,

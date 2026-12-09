@@ -12,6 +12,7 @@ import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import com.zuekotv.app.data.model.BufferProfile
 import com.zuekotv.app.data.model.BundledWallpaper
+import com.zuekotv.app.data.model.ChannelViewMode
 import com.zuekotv.app.data.model.DeviceUiMode
 import com.zuekotv.app.data.model.PreferredAudioLang
 import com.zuekotv.app.data.model.PreferredSubtitleLang
@@ -33,7 +34,9 @@ data class AppSettingsState(
     val deviceUiMode: DeviceUiMode = DeviceUiMode.UNSET,
     val cineOnlyMode: Boolean = false,
     val hideBaseCatalog: Boolean = false,
-    val bufferProfile: BufferProfile = BufferProfile.BALANCED,
+    val channelViewMode: ChannelViewMode = ChannelViewMode.GRID,
+    val directHttpOnlyAddons: Boolean = true,
+    val bufferProfile: BufferProfile = BufferProfile.TURBO_INSTANT,
     val torrentMaxPeers: Int = 50,
     val voiceBoostEnabled: Boolean = false,
     val preferredAudioLang: PreferredAudioLang = PreferredAudioLang.LATINO_ES,
@@ -42,9 +45,9 @@ data class AppSettingsState(
     val subtitleColor: SubtitleColorOption = SubtitleColorOption.WHITE,
     val subtitleBg: SubtitleBgOption = SubtitleBgOption.DARK,
     val tmdbApiKey: String = "",
-    val glassOpacity: Float = 0.18f,
+    val glassOpacity: Float = 0.22f,
     val backgroundDim: Float = 0.56f,
-    val backgroundBlur: Float = 0.0f, // 0% sharp by default
+    val backgroundBlur: Float = 0.0f,
     val presetWallpaper: PresetWallpaper = PresetWallpaper.COSMIC_NEBULA,
     val bundledWallpaper: BundledWallpaper = BundledWallpaper.WALLPAPER_01,
     val bundledBlurredPath: String = "",
@@ -102,6 +105,8 @@ class AppSettingsRepository(private val context: Context) {
         val DEVICE_UI_MODE = stringPreferencesKey("device_ui_mode")
         val CINE_ONLY_MODE = booleanPreferencesKey("cine_only_mode")
         val HIDE_BASE_CATALOG = booleanPreferencesKey("hide_base_catalog")
+        val CHANNEL_VIEW_MODE = stringPreferencesKey("channel_view_mode")
+        val DIRECT_HTTP_ONLY_ADDONS = booleanPreferencesKey("direct_http_only_addons")
         val BUFFER_PROFILE = stringPreferencesKey("buffer_profile")
         val TORRENT_MAX_PEERS = intPreferencesKey("torrent_max_peers")
         val VOICE_BOOST = booleanPreferencesKey("voice_boost_enabled")
@@ -147,9 +152,13 @@ class AppSettingsRepository(private val context: Context) {
         val uiMode = runCatching { DeviceUiMode.valueOf(modeName) }
             .getOrDefault(DeviceUiMode.UNSET)
 
-        val bufName = prefs[Keys.BUFFER_PROFILE] ?: BufferProfile.BALANCED.name
+        val chViewName = prefs[Keys.CHANNEL_VIEW_MODE] ?: ChannelViewMode.GRID.name
+        val chViewMode = runCatching { ChannelViewMode.valueOf(chViewName) }
+            .getOrDefault(ChannelViewMode.GRID)
+
+        val bufName = prefs[Keys.BUFFER_PROFILE] ?: BufferProfile.TURBO_INSTANT.name
         val bufProfile = runCatching { BufferProfile.valueOf(bufName) }
-            .getOrDefault(BufferProfile.BALANCED)
+            .getOrDefault(BufferProfile.TURBO_INSTANT)
 
         val prefAudioName = prefs[Keys.PREF_AUDIO_LANG] ?: PreferredAudioLang.LATINO_ES.name
         val prefAudio = runCatching { PreferredAudioLang.valueOf(prefAudioName) }
@@ -199,6 +208,8 @@ class AppSettingsRepository(private val context: Context) {
             deviceUiMode = uiMode,
             cineOnlyMode = prefs[Keys.CINE_ONLY_MODE] ?: false,
             hideBaseCatalog = prefs[Keys.HIDE_BASE_CATALOG] ?: false,
+            channelViewMode = chViewMode,
+            directHttpOnlyAddons = prefs[Keys.DIRECT_HTTP_ONLY_ADDONS] ?: true,
             bufferProfile = bufProfile,
             torrentMaxPeers = (prefs[Keys.TORRENT_MAX_PEERS] ?: 50).coerceIn(20, 100),
             voiceBoostEnabled = prefs[Keys.VOICE_BOOST] ?: false,
@@ -208,7 +219,7 @@ class AppSettingsRepository(private val context: Context) {
             subtitleColor = subColor,
             subtitleBg = subBg,
             tmdbApiKey = prefs[Keys.TMDB_API_KEY] ?: "",
-            glassOpacity = (prefs[Keys.GLASS_OPACITY] ?: 0.18f).coerceIn(0.06f, 0.55f),
+            glassOpacity = (prefs[Keys.GLASS_OPACITY] ?: 0.22f).coerceIn(0.06f, 0.55f),
             backgroundDim = (prefs[Keys.BACKGROUND_DIM] ?: 0.56f).coerceIn(0.05f, 0.94f),
             backgroundBlur = (prefs[Keys.BACKGROUND_BLUR] ?: 0.0f).coerceIn(0.0f, 1.0f),
             presetWallpaper = preset,
@@ -250,6 +261,14 @@ class AppSettingsRepository(private val context: Context) {
 
     suspend fun setHideBaseCatalog(hide: Boolean) {
         context.dataStore.edit { it[Keys.HIDE_BASE_CATALOG] = hide }
+    }
+
+    suspend fun setChannelViewMode(mode: ChannelViewMode) {
+        context.dataStore.edit { it[Keys.CHANNEL_VIEW_MODE] = mode.name }
+    }
+
+    suspend fun setDirectHttpOnlyAddons(directOnly: Boolean) {
+        context.dataStore.edit { it[Keys.DIRECT_HTTP_ONLY_ADDONS] = directOnly }
     }
 
     suspend fun setBufferProfile(profile: BufferProfile) {

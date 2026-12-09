@@ -296,11 +296,12 @@ private fun buildIptvMediaSource(
 private fun createConfiguredExoPlayer(
     context: Context,
     request: PlaybackRequest,
-    bufferProfile: BufferProfile,
+    bufferProfile: BufferProfile = BufferProfile.TURBO_INSTANT,
     preferredAudioLang: PreferredAudioLang,
     preferredSubtitleLang: PreferredSubtitleLang
 ): ExoPlayer {
     val renderersFactory = DefaultRenderersFactory(context)
+        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
         .setEnableDecoderFallback(true)
 
     val loadControl = DefaultLoadControl.Builder()
@@ -361,7 +362,7 @@ private fun resolutionLabelFromVideoSize(videoSize: VideoSize): String {
 fun ProPlayerScreen(
     request: PlaybackRequest,
     torrentState: TorrentSessionState,
-    bufferProfile: BufferProfile,
+    bufferProfile: BufferProfile = BufferProfile.TURBO_INSTANT,
     preferredAudioLang: PreferredAudioLang = PreferredAudioLang.LATINO_ES,
     preferredSubtitleLang: PreferredSubtitleLang = PreferredSubtitleLang.SPANISH,
     isGroqReady: Boolean = false,
@@ -375,6 +376,7 @@ fun ProPlayerScreen(
     onClose: () -> Unit,
     onSwitchRequest: (PlaybackRequest) -> Unit,
     onTryNextStreamFromQueue: (() -> Unit)? = null,
+    onSelectStreamIndexFromQueue: ((Int) -> Unit)? = null,
     onTranslateSubtitleToSpanish: (suspend (ExternalSubtitleTrack, (Int, Int) -> Unit) -> Result<ExternalSubtitleTrack>)? = null,
     onExplainErrorWithAi: ((String, String) -> Unit)? = null,
     onPlayNextVodEpisode: (VodDetailedMeta, VodEpisodeInfo) -> Unit,
@@ -450,6 +452,7 @@ fun ProPlayerScreen(
     var aspectMode by remember { mutableStateOf(AspectRatioMode.FIT) }
     var playbackSpeed by remember(request.streamKey) { mutableFloatStateOf(1.0f) }
     var showTracksDialog by remember { mutableStateOf(false) }
+    var showSourcesDialog by remember { mutableStateOf(false) }
     var showSleepDialog by remember { mutableStateOf(false) }
     var sleepRemainingSec by remember { mutableIntStateOf(0) }
     var sleepStopAtEnd by remember { mutableStateOf(false) }
@@ -1929,16 +1932,60 @@ fun ProPlayerScreen(
                                 )
                             }
 
-                            // Audio, Voice Boost & Subtitles
+                            // Labeled Multi-Track PRO Controls: Audio | Subtítulos | Fuentes | Siguiente
                             GlassButton(
-                                text = "Audio / Sub",
-                                icon = ZuekoIcons.Subtitles,
-                                accent = voiceBoostEnabled || subtitleSyncOffsetMs != 0L,
+                                text = "Audio",
+                                icon = ZuekoIcons.AudioWave,
+                                accent = voiceBoostEnabled,
                                 onClick = {
                                     hudInteractionTick++
                                     showTracksDialog = true
                                 }
                             )
+
+                            GlassButton(
+                                text = "Subtítulos",
+                                icon = ZuekoIcons.Subtitles,
+                                accent = subtitleSyncOffsetMs != 0L,
+                                onClick = {
+                                    hudInteractionTick++
+                                    showTracksDialog = true
+                                }
+                            )
+
+                            if (request.streamQueue.isNotEmpty()) {
+                                GlassButton(
+                                    text = "Fuentes (${request.activeStreamIndex + 1}/${request.streamQueue.size})",
+                                    icon = ZuekoIcons.SourcesLayers,
+                                    accent = showSourcesDialog,
+                                    onClick = {
+                                        hudInteractionTick++
+                                        showSourcesDialog = true
+                                    }
+                                )
+                            }
+
+                            val nextLiveReq = remember(request.streamKey, request.liveChannelQueue) {
+                                if (request.mediaType == MediaType.LIVE && request.liveChannelQueue.size > 1) {
+                                    val idx = request.liveChannelQueue.indexOfFirst { it.streamKey == request.streamKey }
+                                    if (idx >= 0) request.liveChannelQueue[(idx + 1) % request.liveChannelQueue.size] else null
+                                } else null
+                            }
+
+                            if (hasAnyNextEpisode || nextLiveReq != null) {
+                                GlassButton(
+                                    text = if (hasAnyNextEpisode) "Siguiente ($nextEpShortTag)" else "Siguiente",
+                                    icon = ZuekoIcons.FastForward,
+                                    onClick = {
+                                        hudInteractionTick++
+                                        if (hasAnyNextEpisode) {
+                                            triggerPlayNextEpisode()
+                                        } else if (nextLiveReq != null) {
+                                            onSwitchRequest(nextLiveReq.copy(liveChannelQueue = request.liveChannelQueue))
+                                        }
+                                    }
+                                )
+                            }
 
                             // Aspect Ratio
                             GlassButton(
@@ -2068,6 +2115,20 @@ fun ProPlayerScreen(
             subtitleBg = subtitleBg,
             onUpdateSubtitleStyle = onUpdateSubtitleStyle,
             onDismiss = { showTracksDialog = false }
+        )
+    }
+
+    if (showSourcesDialog && request.streamQueue.isNotEmpty()) {
+        InPlayerStreamSourcesDialog(
+            streams = request.streamQueue,
+            activeIndex = request.activeStreamIndex,
+            onSelectIndex = { idx ->
+                showSourcesDialog = false
+                if (idx != request.activeStreamIndex) {
+                    onSelectStreamIndexFromQueue?.invoke(idx)
+                }
+            },
+            onDismiss = { showSourcesDialog = false }
         )
     }
 
@@ -3147,6 +3208,90 @@ private fun SecondChannelPickerDialog(
                 }
                 Spacer(Modifier.height(10.dp))
                 GlassButton(text = "Cerrar", onClick = onDismiss, modifier = Modifier.align(Alignment.End))
+            }
+        }
+    }
+}
+
+@kotlin.OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun InPlayerStreamSourcesDialog(
+    streams: List<com.zuekotv.app.data.model.VodAddonStream>,
+    activeIndex: Int,
+    onSelectIndex: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    Dialog(onDismissRequest = onDismiss) {
+        GlassPanel(extraOpacityBoost = 0.58f, modifier = Modifier.fillMaxWidth()) {
+            Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Cambiar Fuente / Servidor (${streams.size})",
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 18.sp,
+                    color = Color.White
+                )
+                Text(
+                    text = "Cambia al instante entre enlaces HTTP directos conservando el minuto actual.",
+                    color = ZuekoTextSecondary,
+                    fontSize = 12.sp
+                )
+                LazyColumn(
+                    modifier = Modifier.heightIn(max = 370.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    items(streams.size, key = { "src_q_$it" }) { idx ->
+                        val s = streams[idx]
+                        val isActive = idx == activeIndex
+                        GlassFocusableCard(
+                            onClick = { onSelectIndex(idx) },
+                            selected = isActive,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(5.dp)
+                            ) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    if (isActive) {
+                                        Text(
+                                            text = "● ACTIVA",
+                                            color = ZuekoEmerald,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                    Text(
+                                        text = s.addonName,
+                                        color = ZuekoViolet,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp
+                                    )
+                                    Text(
+                                        text = "• ${s.languageBadge} • ${s.qualityBadge}",
+                                        color = ZuekoSky,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Text(
+                                    text = s.title,
+                                    color = Color.White,
+                                    fontSize = 12.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+                GlassButton(
+                    text = "Cerrar",
+                    onClick = onDismiss,
+                    modifier = Modifier.align(Alignment.End)
+                )
             }
         }
     }

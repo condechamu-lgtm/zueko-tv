@@ -1,13 +1,16 @@
 package com.zuekotv.app.ui.components
 
+import android.graphics.Bitmap
 import android.os.Build
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
@@ -77,6 +80,8 @@ import com.zuekotv.app.data.prefs.AppSettingsState
 import com.zuekotv.app.ui.theme.LocalDynamicAccentColor
 import com.zuekotv.app.ui.theme.LocalEnableRealBlur
 import com.zuekotv.app.ui.theme.LocalGlassOpacity
+import com.zuekotv.app.ui.theme.ZuekoCyberGlass
+import com.zuekotv.app.ui.theme.ZuekoCyberGlassElevated
 import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoSpaceDark
 import com.zuekotv.app.ui.theme.ZuekoTextPrimary
@@ -170,6 +175,7 @@ fun CosmicBackgroundLayer(
                             val bundledReq = remember(bundled.resId) {
                                 ImageRequest.Builder(context)
                                     .data(bundled.resId)
+                                    .bitmapConfig(Bitmap.Config.RGB_565)
                                     .memoryCacheKey("wp_bundled_${bundled.name}")
                                     .crossfade(false)
                                     .build()
@@ -185,6 +191,7 @@ fun CosmicBackgroundLayer(
                                 val bBlurReq = remember(bundledBlurFile.absolutePath, bundled.name) {
                                     ImageRequest.Builder(context)
                                         .data(bundledBlurFile)
+                                        .bitmapConfig(Bitmap.Config.RGB_565)
                                         .memoryCacheKey("wp_bundled_blur_${bundled.name}")
                                         .crossfade(false)
                                         .build()
@@ -203,6 +210,7 @@ fun CosmicBackgroundLayer(
                             val sharpReq = remember(sharpFile.absolutePath, spec.customTimestamp) {
                                 ImageRequest.Builder(context)
                                     .data(sharpFile)
+                                    .bitmapConfig(Bitmap.Config.RGB_565)
                                     .memoryCacheKey("wp_sharp_${spec.customTimestamp}")
                                     .diskCacheKey("wp_sharp_${spec.customTimestamp}")
                                     .crossfade(false)
@@ -219,6 +227,7 @@ fun CosmicBackgroundLayer(
                                 val blurReq = remember(customBlurFile.absolutePath, spec.customTimestamp) {
                                     ImageRequest.Builder(context)
                                         .data(customBlurFile)
+                                        .bitmapConfig(Bitmap.Config.RGB_565)
                                         .memoryCacheKey("wp_blur_${spec.customTimestamp}")
                                         .diskCacheKey("wp_blur_${spec.customTimestamp}")
                                         .crossfade(false)
@@ -245,7 +254,7 @@ fun CosmicBackgroundLayer(
                                     PresetWallpaper.QUANTUM_ABYSS -> {
                                         drawRect(
                                             Brush.linearGradient(
-                                                colors = listOf(Color(0xFF020617), Color(0xFF0B1E38), Color(0xFF04091A)),
+                                                colors = listOf(Color(0xFF040611), Color(0xFF0A1730), Color(0xFF060916)),
                                                 start = Offset.Zero,
                                                 end = Offset(size.width, size.height)
                                             )
@@ -253,7 +262,7 @@ fun CosmicBackgroundLayer(
                                         val c = Offset(size.width * 0.80f + shiftX, size.height * 0.24f - shiftY)
                                         drawCircle(
                                             brush = Brush.radialGradient(
-                                                colors = listOf(Color(0x4500F0FF), Color.Transparent),
+                                                colors = listOf(Color(0x4538BDF8), Color.Transparent),
                                                 center = c,
                                                 radius = size.minDimension * 0.62f
                                             ),
@@ -264,7 +273,7 @@ fun CosmicBackgroundLayer(
                                     PresetWallpaper.AURORA_VIOLET -> {
                                         drawRect(
                                             Brush.linearGradient(
-                                                colors = listOf(Color(0xFF0A051D), Color(0xFF1E103C), Color(0xFF061228)),
+                                                colors = listOf(Color(0xFF080517), Color(0xFF1A0D35), Color(0xFF071124)),
                                                 start = Offset.Zero,
                                                 end = Offset(size.width, size.height)
                                             )
@@ -283,7 +292,7 @@ fun CosmicBackgroundLayer(
                                     else -> {
                                         drawRect(
                                             Brush.linearGradient(
-                                                colors = listOf(Color(0xFF040714), Color(0xFF0D1533), Color(0xFF150B2E)),
+                                                colors = listOf(Color(0xFF050712), Color(0xFF0A1128), Color(0xFF130926)),
                                                 start = Offset.Zero,
                                                 end = Offset(size.width, size.height)
                                             )
@@ -291,7 +300,7 @@ fun CosmicBackgroundLayer(
                                         val c1 = Offset(size.width * 0.18f + shiftX, size.height * 0.22f + shiftY)
                                         drawCircle(
                                             brush = Brush.radialGradient(
-                                                colors = listOf(Color(0x3A00F0FF), Color.Transparent),
+                                                colors = listOf(Color(0x3D38BDF8), Color.Transparent),
                                                 center = c1,
                                                 radius = size.minDimension * 0.56f
                                             ),
@@ -301,7 +310,7 @@ fun CosmicBackgroundLayer(
                                         val c2 = Offset(size.width * 0.84f - shiftX, size.height * 0.76f - shiftY)
                                         drawCircle(
                                             brush = Brush.radialGradient(
-                                                colors = listOf(Color(0x3CA855F7), Color.Transparent),
+                                                colors = listOf(Color(0x42A855F7), Color.Transparent),
                                                 center = c2,
                                                 radius = size.minDimension * 0.60f
                                             ),
@@ -321,39 +330,40 @@ fun CosmicBackgroundLayer(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(Color.Black.copy(alpha = settings.backgroundDim))
+                .background(Color(0xFF060812).copy(alpha = settings.backgroundDim))
         )
     }
 }
 
 /**
- * Static Liquid Glass container (non-interactive panel), subtly tinted with Dynamic Palette accent.
+ * Cyber-Orbital Liquid Glass container:
+ * Translucent `#0A0D18` dark liquid crystal with fine neon purple (`#A855F7`) & sky blue (`#38BDF8`) border.
  */
 @Composable
 fun GlassPanel(
     modifier: Modifier = Modifier,
-    shape: Shape = RoundedCornerShape(20.dp),
-    borderAlpha: Float = 0.24f,
+    shape: Shape = RoundedCornerShape(22.dp),
+    borderAlpha: Float = 0.34f,
     extraOpacityBoost: Float = 0.0f,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val baseOpacity = (LocalGlassOpacity.current + extraOpacityBoost).coerceIn(0.06f, 0.88f)
+    val baseOpacity = (LocalGlassOpacity.current + 0.36f + extraOpacityBoost).coerceIn(0.42f, 0.94f)
     val accent = LocalDynamicAccentColor.current
 
     val glassBrush = remember(baseOpacity, accent) {
         Brush.linearGradient(
             colors = listOf(
-                lerp(Color(0xFF1E293B), accent, 0.08f).copy(alpha = (baseOpacity + 0.12f).coerceAtMost(0.92f)),
-                Color(0xFF0F172A).copy(alpha = baseOpacity)
+                lerp(ZuekoCyberGlassElevated, accent, 0.06f).copy(alpha = (baseOpacity + 0.06f).coerceAtMost(0.96f)),
+                ZuekoCyberGlass.copy(alpha = baseOpacity)
             )
         )
     }
     val borderBrush = remember(borderAlpha, accent) {
         Brush.linearGradient(
             colors = listOf(
-                Color.White.copy(alpha = borderAlpha),
-                accent.copy(alpha = borderAlpha * 0.68f),
-                Color.White.copy(alpha = borderAlpha * 0.35f)
+                ZuekoViolet.copy(alpha = borderAlpha * 0.92f),
+                ZuekoSky.copy(alpha = borderAlpha * 0.95f),
+                accent.copy(alpha = borderAlpha * 0.65f)
             )
         )
     }
@@ -369,8 +379,8 @@ fun GlassPanel(
 }
 
 /**
- * Interactive Liquid Glass card supporting BOTH Mobile Touch and Google TV / Android TV D-Pad Focus
- * with Dynamic Palette accent border & halo.
+ * Interactive Cyber-Orbital Liquid Glass card supporting Mobile Touch + Android TV D-Pad Focus
+ * with Neon Violet (`#A855F7`) + Sky Blue (`#38BDF8`) orbital focus ring & spring micro-animation.
  */
 @Composable
 fun GlassFocusableCard(
@@ -378,51 +388,62 @@ fun GlassFocusableCard(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(18.dp),
     selected: Boolean = false,
-    focusScale: Float = 1.04f,
+    focusScale: Float = 1.045f,
+    onFocused: (() -> Unit)? = null,
     content: @Composable BoxScope.(isFocused: Boolean) -> Unit
 ) {
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isFocused) focusScale else 1f,
-        animationSpec = tween(durationMillis = 140),
-        label = "dpad_focus_scale"
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioNoBouncy,
+            stiffness = Spring.StiffnessMediumLow
+        ),
+        label = "orbital_focus_scale"
     )
-    val baseOpacity = LocalGlassOpacity.current
+    val baseOpacity = (LocalGlassOpacity.current + 0.36f).coerceIn(0.42f, 0.90f)
     val accent = LocalDynamicAccentColor.current
+    val latestOnFocused by rememberUpdatedState(onFocused)
 
     val bgBrush = remember(isFocused, selected, baseOpacity, accent) {
         when {
             isFocused -> Brush.linearGradient(
                 listOf(
-                    lerp(Color(0xFF0F3B5E), accent, 0.30f).copy(alpha = (baseOpacity + 0.42f).coerceAtMost(0.95f)),
-                    Color(0xFF31136E).copy(alpha = (baseOpacity + 0.34f).coerceAtMost(0.92f))
+                    lerp(ZuekoCyberGlassElevated, ZuekoSky, 0.24f).copy(alpha = 0.94f),
+                    lerp(ZuekoCyberGlass, ZuekoViolet, 0.28f).copy(alpha = 0.92f)
                 )
             )
             selected -> Brush.linearGradient(
                 listOf(
-                    accent.copy(alpha = 0.32f),
-                    ZuekoViolet.copy(alpha = 0.25f)
+                    ZuekoViolet.copy(alpha = 0.30f),
+                    ZuekoSky.copy(alpha = 0.26f)
                 )
             )
             else -> Brush.linearGradient(
                 listOf(
-                    Color(0xFF1E293B).copy(alpha = (baseOpacity + 0.10f).coerceAtMost(0.85f)),
-                    Color(0xFF0F172A).copy(alpha = baseOpacity)
+                    ZuekoCyberGlassElevated.copy(alpha = (baseOpacity + 0.06f).coerceAtMost(0.92f)),
+                    ZuekoCyberGlass.copy(alpha = baseOpacity)
                 )
             )
         }
     }
 
     val borderWidth: Dp = when {
-        isFocused -> 3.2.dp
-        selected -> 2.dp
+        isFocused -> 2.8.dp
+        selected -> 1.8.dp
         else -> 1.dp
     }
     val borderBrush = remember(isFocused, selected, accent) {
         when {
-            isFocused -> Brush.linearGradient(listOf(Color.White, accent, ZuekoSky, Color.White))
-            selected -> Brush.linearGradient(listOf(accent.copy(alpha = 0.95f), ZuekoViolet.copy(alpha = 0.80f)))
-            else -> Brush.linearGradient(listOf(Color.White.copy(alpha = 0.22f), accent.copy(alpha = 0.10f)))
+            isFocused -> Brush.linearGradient(listOf(ZuekoSky, Color.White, ZuekoViolet, ZuekoSky))
+            selected -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.95f), ZuekoSky.copy(alpha = 0.95f)))
+            else -> Brush.linearGradient(
+                listOf(
+                    ZuekoViolet.copy(alpha = 0.28f),
+                    ZuekoSky.copy(alpha = 0.24f),
+                    Color.White.copy(alpha = 0.10f)
+                )
+            )
         }
     }
 
@@ -435,12 +456,18 @@ fun GlassFocusableCard(
                 elevation = if (isFocused) 20.dp else 6.dp,
                 shape = shape,
                 clip = false,
-                ambientColor = if (isFocused) accent else Color.Black,
-                spotColor = if (isFocused) accent else Color.Black
+                ambientColor = if (isFocused) ZuekoViolet else Color.Black,
+                spotColor = if (isFocused) ZuekoSky else Color.Black
             )
             .clip(shape)
             .background(bgBrush)
-            .onFocusChanged { state -> isFocused = state.isFocused }
+            .onFocusChanged { state ->
+                val nowFocused = state.isFocused
+                if (nowFocused && !isFocused) {
+                    latestOnFocused?.invoke()
+                }
+                isFocused = nowFocused
+            }
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -452,7 +479,7 @@ fun GlassFocusableCard(
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .border(width = 4.6.dp, color = Color.Black.copy(alpha = 0.55f), shape = shape)
+                    .border(width = 4.2.dp, color = ZuekoCyberGlass.copy(alpha = 0.55f), shape = shape)
                     .border(width = borderWidth, brush = borderBrush, shape = shape)
             )
         } else {
@@ -482,26 +509,25 @@ fun GlassButton(
         label = "btn_scale"
     )
     val shape = RoundedCornerShape(14.dp)
-    val baseOpacity = LocalGlassOpacity.current
+    val baseOpacity = (LocalGlassOpacity.current + 0.42f).coerceIn(0.48f, 0.92f)
     val dynAccent = LocalDynamicAccentColor.current
-    val tintedLead = remember(dynAccent) { lerp(Color(0xFF0284C7), dynAccent, 0.45f) }
 
     val bgBrush = when {
-        !enabled -> Brush.linearGradient(listOf(Color(0x331E293B), Color(0x330F172A)))
-        isFocused -> Brush.linearGradient(listOf(tintedLead.copy(alpha = 0.94f), Color(0xEE7C3AED)))
-        accent -> Brush.linearGradient(listOf(tintedLead.copy(alpha = 0.82f), Color(0xCC7C3AED)))
+        !enabled -> Brush.linearGradient(listOf(Color(0x440A0D18), Color(0x440A0D18)))
+        isFocused -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.95f), ZuekoViolet.copy(alpha = 0.95f)))
+        accent -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.86f), ZuekoSky.copy(alpha = 0.84f)))
         else -> Brush.linearGradient(
             listOf(
-                Color(0xFF1E293B).copy(alpha = (baseOpacity + 0.18f).coerceAtMost(0.85f)),
-                Color(0xFF0F172A).copy(alpha = (baseOpacity + 0.10f).coerceAtMost(0.80f))
+                ZuekoCyberGlassElevated.copy(alpha = baseOpacity),
+                ZuekoCyberGlass.copy(alpha = baseOpacity)
             )
         )
     }
 
     val borderStroke = when {
-        isFocused -> BorderStroke(2.8.dp, Brush.linearGradient(listOf(Color.White, dynAccent, Color.White)))
-        accent -> BorderStroke(1.2.dp, dynAccent.copy(alpha = 0.62f))
-        else -> BorderStroke(1.dp, Color.White.copy(alpha = 0.24f))
+        isFocused -> BorderStroke(2.6.dp, Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White)))
+        accent -> BorderStroke(1.2.dp, Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.85f), ZuekoViolet.copy(alpha = 0.85f))))
+        else -> BorderStroke(1.dp, Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.34f), ZuekoSky.copy(alpha = 0.34f))))
     }
 
     Surface(
@@ -516,7 +542,7 @@ fun GlassButton(
                 elevation = if (isFocused) 16.dp else 4.dp,
                 shape = shape,
                 clip = false,
-                ambientColor = if (isFocused) dynAccent else Color.Black,
+                ambientColor = if (isFocused) ZuekoViolet else Color.Black,
                 spotColor = if (isFocused) dynAccent else Color.Black
             )
             .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
@@ -550,7 +576,7 @@ fun GlassButton(
 }
 
 /**
- * Compact icon button with crisp luminous border on D-Pad focus for Google TV / Android TV.
+ * Compact Cyber-Orbital icon button with neon ring border on D-Pad focus.
  */
 @Composable
 fun GlassIconButton(
@@ -569,7 +595,6 @@ fun GlassIconButton(
         label = "icon_btn_scale"
     )
     val interactionSource = remember { MutableInteractionSource() }
-    val dynAccent = LocalDynamicAccentColor.current
 
     Box(
         contentAlignment = Alignment.Center,
@@ -578,12 +603,19 @@ fun GlassIconButton(
             .scale(scale)
             .clip(CircleShape)
             .background(
-                if (isFocused) dynAccent.copy(alpha = 0.28f)
-                else Color.White.copy(alpha = 0.06f)
+                if (isFocused) {
+                    Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.45f), ZuekoSky.copy(alpha = 0.45f)))
+                } else {
+                    Brush.linearGradient(listOf(ZuekoCyberGlassElevated.copy(alpha = 0.72f), ZuekoCyberGlass.copy(alpha = 0.72f)))
+                }
             )
             .border(
-                width = if (isFocused) 2.5.dp else 1.dp,
-                color = if (isFocused) dynAccent else Color.White.copy(alpha = 0.16f),
+                width = if (isFocused) 2.4.dp else 1.dp,
+                brush = if (isFocused) {
+                    Brush.linearGradient(listOf(ZuekoSky, Color.White, ZuekoViolet))
+                } else {
+                    Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.35f), ZuekoSky.copy(alpha = 0.35f)))
+                },
                 shape = CircleShape
             )
             .onFocusChanged { isFocused = it.isFocused }
@@ -610,7 +642,6 @@ fun GlassFilterChip(
     modifier: Modifier = Modifier,
     leadingTextBadge: String? = null
 ) {
-    val dynAccent = LocalDynamicAccentColor.current
     GlassFocusableCard(
         onClick = onClick,
         selected = selected,
@@ -626,7 +657,7 @@ fun GlassFilterChip(
                 Text(
                     text = leadingTextBadge,
                     fontSize = 12.sp,
-                    color = dynAccent,
+                    color = ZuekoSky,
                     fontWeight = FontWeight.Bold
                 )
                 Spacer(Modifier.width(6.dp))
@@ -677,15 +708,15 @@ fun GlassTvSlider(
             .fillMaxWidth()
             .clip(shape)
             .background(
-                if (isFocused) lerp(Color(0xFF0F3B5E), dynAccent, 0.22f).copy(alpha = 0.60f)
-                else Color.White.copy(alpha = 0.04f)
+                if (isFocused) lerp(ZuekoCyberGlassElevated, ZuekoViolet, 0.24f).copy(alpha = 0.82f)
+                else ZuekoCyberGlass.copy(alpha = 0.65f)
             )
             .border(
-                width = if (isFocused) 3.dp else 1.dp,
+                width = if (isFocused) 2.8.dp else 1.dp,
                 brush = if (isFocused) {
-                    Brush.linearGradient(listOf(Color.White, dynAccent, Color.White))
+                    Brush.linearGradient(listOf(ZuekoSky, Color.White, ZuekoViolet))
                 } else {
-                    Brush.linearGradient(listOf(Color.White.copy(alpha = 0.16f), Color.White.copy(alpha = 0.08f)))
+                    Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.25f), ZuekoSky.copy(alpha = 0.25f)))
                 },
                 shape = shape
             )
@@ -728,7 +759,7 @@ fun GlassTvSlider(
                 )
                 Text(
                     text = if (isFocused) "◀ $displayText ▶" else displayText,
-                    color = if (isFocused) dynAccent else ZuekoSky,
+                    color = if (isFocused) ZuekoSky else dynAccent,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp
                 )
@@ -741,9 +772,9 @@ fun GlassTvSlider(
                 },
                 valueRange = valueRange,
                 colors = SliderDefaults.colors(
-                    thumbColor = if (isFocused) Color.White else dynAccent,
-                    activeTrackColor = if (isFocused) dynAccent else ZuekoSky,
-                    inactiveTrackColor = Color.White.copy(alpha = 0.22f)
+                    thumbColor = if (isFocused) Color.White else ZuekoSky,
+                    activeTrackColor = if (isFocused) ZuekoViolet else ZuekoSky,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.20f)
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -772,12 +803,19 @@ fun MediaArtwork(
             .ifBlank { "TV" }
     }
 
-    val imageReq = remember(imageUrl, maxWidthPx, maxHeightPx) {
+    val useOpaqueRgb565 = contentScale == ContentScale.Crop
+    val imageReq = remember(imageUrl, maxWidthPx, maxHeightPx, useOpaqueRgb565) {
         if (imageUrl.isNotBlank()) {
             ImageRequest.Builder(context)
                 .data(imageUrl)
                 .size(maxWidthPx, maxHeightPx)
                 .precision(coil.size.Precision.INEXACT)
+                .allowRgb565(useOpaqueRgb565)
+                .apply {
+                    if (useOpaqueRgb565) {
+                        bitmapConfig(Bitmap.Config.RGB_565)
+                    }
+                }
                 .crossfade(false)
                 .build()
         } else null
@@ -786,14 +824,14 @@ fun MediaArtwork(
     Box(
         modifier = modifier.background(
             Brush.linearGradient(
-                listOf(Color(0xFF1E293B), Color(0xFF1E1B4B))
+                listOf(ZuekoCyberGlassElevated, Color(0xFF16102C))
             )
         ),
         contentAlignment = Alignment.Center
     ) {
         Text(
             text = initials,
-            color = ZuekoSky.copy(alpha = 0.65f),
+            color = ZuekoSky.copy(alpha = 0.70f),
             fontWeight = FontWeight.ExtraBold,
             fontSize = 20.sp
         )
@@ -809,7 +847,7 @@ fun MediaArtwork(
 }
 
 /**
- * Applies Android 12+ RenderEffect hardware blur ONLY on key background layers when modal is open.
+ * Applies Android 12+ RenderEffect hardware blur ONLY on key background layers when an active modal is open (60 FPS).
  */
 @Composable
 fun Modifier.optionalKeyPanelBlur(active: Boolean): Modifier {

@@ -243,10 +243,10 @@ object M3uStreamingParser {
             )
         }
 
-        // 4. Default -> Live TV Channel
+        // 4. Default -> Live TV Channel (with automatic clean display name)
         return Classification(
             mediaType = MediaType.LIVE,
-            cleanTitle = title
+            cleanTitle = com.zuekotv.app.util.SmartFolderClassifier.cleanIptvChannelName(title)
         )
     }
 

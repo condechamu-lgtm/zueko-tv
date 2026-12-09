@@ -87,12 +87,18 @@ import java.io.File
 import java.util.Locale
 import kotlin.math.roundToInt
 
+import android.content.ClipboardManager
+import android.content.Context
+import androidx.compose.material3.CircularProgressIndicator
+import com.zuekotv.app.data.model.AddonQuickPingState
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     settings: AppSettingsState,
     vodAddons: List<VodAddonEntity>,
     addonDiagnostics: Map<Long, AddonDiagnosticResult>,
+    addonQuickPing: AddonQuickPingState = AddonQuickPingState(),
     testingAddonId: Long?,
     isInstallingAddon: Boolean,
     focusVodAddonsTrigger: Int,
@@ -108,6 +114,8 @@ fun SettingsScreen(
     onSelectTorrentMaxPeers: (Int) -> Unit,
     onClearTorrentCacheNow: () -> Unit,
     onRefreshTorrentCacheSize: () -> Unit,
+    onValidateAddonUrlPing: (String) -> Unit = {},
+    onToggleDirectHttpOnlyAddons: (Boolean) -> Unit = {},
     onInstallVodAddon: (String) -> Unit,
     onToggleVodAddon: (Long, Boolean) -> Unit,
     onMoveVodAddonOrder: (Long, Boolean) -> Unit,
@@ -181,6 +189,16 @@ fun SettingsScreen(
     var groqKeyInput by remember(settings.groqApiKey) { mutableStateOf(settings.groqApiKey) }
     var groqModelInput by remember(settings.groqModel) { mutableStateOf(settings.groqModel) }
 
+    LaunchedEffect(addonUrlInput) {
+        val trimmed = addonUrlInput.trim()
+        if (trimmed.length >= 12 && (trimmed.startsWith("http", ignoreCase = true) || trimmed.startsWith("stremio://", ignoreCase = true))) {
+            delay(420L)
+            onValidateAddonUrlPing(trimmed)
+        } else if (trimmed.isEmpty()) {
+            onValidateAddonUrlPing("")
+        }
+    }
+
     LaunchedEffect(focusVodAddonsTrigger) {
         if (focusVodAddonsTrigger > 0) {
             listState.animateScrollToItem(2)
@@ -207,20 +225,20 @@ fun SettingsScreen(
     LazyColumn(
         state = listState,
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 16.dp),
+        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 16.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        item {
+        item(key = "settings_header") {
             Text("Ajustes", fontSize = 24.sp, fontWeight = FontWeight.ExtraBold, color = Color.White)
             Text(
-                "Add-ons Universales, Reproductor e Idiomas, Inteligencia Artificial Groq + Whisper, Estilo Liquid Glass y Acerca de",
+                "Complementos (Addons) Directos HTTP, Reproductor PRO, Inteligencia Artificial Groq + Whisper, Estilo Cyber-Orbital y Acerca de",
                 fontSize = 12.sp,
                 color = ZuekoTextSecondary
             )
         }
 
         // 0. Interfaz: Modo de dispositivo (Celular / TV) + Modo "Solo Cine y Series"
-        item {
+        item(key = "settings_interface") {
             GlassPanel(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Text(
@@ -230,7 +248,7 @@ fun SettingsScreen(
                         color = dynAccent
                     )
                     Text(
-                        text = "Cambia en cualquier momento entre interfaz táctil adaptable (Celular / Tablet) o modo horizontal fijo con barra lateral y foco D-Pad (Televisor / Google TV).",
+                        text = "Cambia en cualquier momento entre interfaz táctil con Dock flotante (Celular / Tablet) o Rail Orbital lateral con foco neón (Android TV / Google TV).",
                         color = ZuekoTextSecondary,
                         fontSize = 13.sp
                     )
@@ -262,18 +280,39 @@ fun SettingsScreen(
             }
         }
 
-        // 1. Extensiones VOD (Add-ons estilo Stremio: Configurar /configure, Ordenar ↑↓, Diagnóstico real + IA)
-        item {
+        // 1. Complementos (Addons) Stremio Direct HTTP Engine (Paste from clipboard + Instant Connection Ping + Order/Configure)
+        item(key = "settings_addons") {
             GlassPanel(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Complementos (Addons)",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 17.sp,
+                            color = dynAccent
+                        )
+                        GlassButton(
+                            text = "Pegar desde portapapeles",
+                            icon = ZuekoIcons.ClipboardPaste,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                if (clipText.isNotBlank()) {
+                                    addonUrlInput = clipText
+                                    onValidateAddonUrlPing(clipText)
+                                } else {
+                                    onShowToast("El portapapeles está vacío")
+                                }
+                            }
+                        )
+                    }
                     Text(
-                        text = "Extensiones VOD (Motor Universal de Add-ons)",
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 16.sp,
-                        color = dynAccent
-                    )
-                    Text(
-                        text = "Soporte 100% universal (Marvel, Anime kitsu:/mal:, Cine Clásico, Torrents y HTTP). Configura opciones con '/configure', ordena tus filas para Inicio y revisa el diagnóstico real.",
+                        text = "Integra manifiestos Stremio (manifest.json como NoTorrent, LAT-ADD, Muvibox, OmniCatalogs, Pluto TV) con validación instantánea, filas en Inicio y prioridad automática de flujos directos HTTP/HTTPS.",
                         color = ZuekoTextSecondary,
                         fontSize = 13.sp
                     )
@@ -281,15 +320,58 @@ fun SettingsScreen(
                     GlassInput(
                         value = addonUrlInput,
                         onValueChange = { addonUrlInput = it },
-                        label = "URL del Add-on VOD (https://.../manifest.json o stremio://...)"
+                        label = "URL del Complemento (https://.../manifest.json o stremio://...)"
                     )
+
+                    // Instant Connection Validation Banner (Green/Red Check + Response Time in ms)
+                    if (addonQuickPing.isChecking || addonQuickPing.isReachable != null) {
+                        val borderCol = when (addonQuickPing.isReachable) {
+                            true -> ZuekoEmerald
+                            false -> ZuekoRose
+                            null -> ZuekoSky
+                        }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(borderCol.copy(alpha = 0.14f))
+                                .border(1.dp, borderCol.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+                                .padding(horizontal = 12.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            if (addonQuickPing.isChecking) {
+                                CircularProgressIndicator(color = ZuekoSky, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Text(
+                                    text = "Validando conexión con manifest.json...",
+                                    color = ZuekoSky,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            } else if (addonQuickPing.isReachable == true) {
+                                Text(
+                                    text = "✓ Conectado: ${addonQuickPing.addonName} • ${addonQuickPing.latencyMs} ms (${addonQuickPing.message})",
+                                    color = ZuekoEmerald,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.ExtraBold
+                                )
+                            } else {
+                                Text(
+                                    text = "✕ Sin respuesta válida (${addonQuickPing.latencyMs} ms): ${addonQuickPing.message}",
+                                    color = ZuekoRose,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
 
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         GlassButton(
-                            text = if (isInstallingAddon) "Validando manifest.json..." else "Instalar Add-on",
+                            text = if (isInstallingAddon) "Instalando complemento..." else "Activar e Instalar Addon",
                             icon = Icons.Default.Add,
                             accent = true,
                             enabled = addonUrlInput.isNotBlank() && !isInstallingAddon,
@@ -302,7 +384,7 @@ fun SettingsScreen(
                             }
                         )
                         GlassButton(
-                            text = "Enviar Add-on con QR Celular",
+                            text = "Enviar Addon con QR Celular",
                             icon = ZuekoIcons.QrCode,
                             onClick = onOpenQrMagic,
                             modifier = Modifier.focusRequester(addonQrFocusRequester)
@@ -310,8 +392,15 @@ fun SettingsScreen(
                     }
 
                     SettingsSwitchCard(
+                        title = "Solo enlaces directos HTTP/HTTPS (filtrar torrents puros)",
+                        subtitle = "Oculta automáticamente torrents infoHash puros y prioriza servidores directos MP4, MKV y HLS/M3U8 listos para reproducir al instante",
+                        checked = settings.directHttpOnlyAddons,
+                        onToggle = { onToggleDirectHttpOnlyAddons(!settings.directHttpOnlyAddons) }
+                    )
+
+                    SettingsSwitchCard(
                         title = "Ocultar catálogo base (Cinemeta / TMDB)",
-                        subtitle = "Muestra en Películas y Series únicamente las filas de tus Add-ons instalados",
+                        subtitle = "Muestra en Películas y Series únicamente las filas de tus Complementos instalados",
                         checked = settings.hideBaseCatalog,
                         onToggle = { onToggleHideBaseCatalog(!settings.hideBaseCatalog) }
                     )
@@ -323,7 +412,7 @@ fun SettingsScreen(
                             extraOpacityBoost = 0.08f
                         ) {
                             Text(
-                                text = "Aún no tienes add-ons instalados. Instala cualquier add-on de catálogos, streams o subtítulos arriba para ver sus filas automáticamente en Inicio.",
+                                text = "Aún no tienes complementos instalados. Pega un enlace manifest.json arriba para integrar sus catálogos y fuentes directas en Inicio.",
                                 color = ZuekoTextMuted,
                                 fontSize = 12.sp,
                                 modifier = Modifier.padding(14.dp)
@@ -1313,6 +1402,7 @@ private fun VodAddonItemRow(
                             fontWeight = FontWeight.Bold
                         )
                         val metaLine = buildList {
+                            if (diagnostic.latencyMs > 0) add("⚡ ${diagnostic.latencyMs} ms")
                             val t = diagnostic.typesDetected.ifEmpty { detectedTypes }
                             if (t.isNotEmpty()) add("Tipos: ${t.joinToString(", ")}")
                             val p = diagnostic.idPrefixesDetected.ifEmpty { detectedPrefixes }

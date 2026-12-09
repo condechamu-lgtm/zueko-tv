@@ -534,4 +534,114 @@ class ZuekoEngineUnitTest {
         assertTrue(com.zuekotv.app.ui.viewmodel.MainViewModel.shouldMarkAsCompleted(90_000L, 100_000L))
         assertTrue(com.zuekotv.app.ui.viewmodel.MainViewModel.shouldMarkAsCompleted(95_000L, 100_000L))
     }
+
+    @Test
+    fun smartFolderClassifier_cleansDirtyIptvChannelNames_andClassifiesSmartFolders() {
+        val cls = com.zuekotv.app.util.SmartFolderClassifier
+
+        assertEquals("ESPN 2", cls.cleanIptvChannelName("|ES| HD - ESPN 2 FHD [VIP]"))
+        assertEquals("Cartoon Network", cls.cleanIptvChannelName("[LAT] Cartoon Network 1080p HEVC"))
+        assertEquals("CNN en Español", cls.cleanIptvChannelName("MX: CNN en Español |HD| [60FPS]"))
+        assertEquals("MTV Hits", cls.cleanIptvChannelName("★ FHD | MTV Hits (1080p)"))
+
+        assertEquals(
+            com.zuekotv.app.data.model.SmartFolderKind.SPORTS,
+            cls.classifySmartFolder("ESPN 2", "Canales Premium")
+        )
+        assertEquals(
+            com.zuekotv.app.data.model.SmartFolderKind.KIDS,
+            cls.classifySmartFolder("Cartoon Network", "Entretenimiento")
+        )
+        assertEquals(
+            com.zuekotv.app.data.model.SmartFolderKind.NEWS,
+            cls.classifySmartFolder("DW Español", "Informativos 24h")
+        )
+        assertEquals(
+            com.zuekotv.app.data.model.SmartFolderKind.MUSIC,
+            cls.classifySmartFolder("MTV Hits", "Conciertos")
+        )
+        assertEquals(
+            com.zuekotv.app.data.model.SmartFolderKind.MOVIES_SERIES,
+            cls.classifySmartFolder("HBO Mundi", "Películas")
+        )
+        // AI-cached folder override tag
+        assertEquals(
+            com.zuekotv.app.data.model.SmartFolderKind.SPORTS,
+            cls.classifySmartFolder("Canal Evento 1", "General", explicitGenreHint = "FOLDER:SPORTS")
+        )
+    }
+
+    @Test
+    fun directHttpStremioAddonFilter_removesPureInfoHashTorrents_andPrioritizesLatinoDirectHttp() {
+        val engine = com.zuekotv.app.data.stremio.VodCatalogAddonEngine
+
+        val pureInfoHashTorrent = com.zuekotv.app.data.model.VodAddonStream(
+            addonName = "PureTorrentAddon",
+            title = "Pelicula 4K Torrent",
+            qualityBadge = "4K",
+            languageBadge = "Latino",
+            isTorrent = true,
+            infoHash = "0123456789abcdef0123456789abcdef01234567"
+        )
+        val magnetOnlyTorrent = com.zuekotv.app.data.model.VodAddonStream(
+            addonName = "MagnetAddon",
+            title = "Pelicula Magnet",
+            qualityBadge = "1080p",
+            languageBadge = "Latino",
+            isTorrent = true,
+            externalOrMagnetUri = "magnet:?xt=urn:btih:abcdef0123456789abcdef0123456789abcdef01"
+        )
+        val directEnglishMp4 = com.zuekotv.app.data.model.VodAddonStream(
+            addonName = "NoTorrent",
+            title = "Direct Server 1080p English MP4",
+            qualityBadge = "1080p",
+            languageBadge = "Inglés",
+            directUrl = "https://cdn.example.com/movies/film_en.mp4",
+            isTorrent = false
+        )
+        val directLatinoHls = com.zuekotv.app.data.model.VodAddonStream(
+            addonName = "LAT-ADD",
+            title = "Servidor Directo HLS 1080p Español Latino",
+            qualityBadge = "1080p",
+            languageBadge = "Latino",
+            directUrl = "https://cdn.example.com/hls/film_latino/master.m3u8",
+            isTorrent = false
+        )
+
+        val filtered = engine.filterDirectHttpStreams(
+            listOf(pureInfoHashTorrent, magnetOnlyTorrent, directEnglishMp4, directLatinoHls)
+        )
+        assertEquals(2, filtered.size)
+        assertTrue(filtered.none { it.isTorrent || it.infoHash.isNotBlank() })
+        assertEquals("LAT-ADD", filtered.first().addonName)
+        assertEquals("Latino", filtered.first().languageBadge)
+    }
+
+    @Test
+    fun cyberOrbitalNavigation_andTurboInstantBufferProfile_matchV110Specs() {
+        val turbo = com.zuekotv.app.data.model.BufferProfile.TURBO_INSTANT
+        assertEquals(1_500, turbo.bufferForPlaybackMs)
+        assertEquals(2_500, turbo.bufferForPlaybackAfterRebufferMs)
+
+        assertEquals(
+            listOf(
+                com.zuekotv.app.ui.viewmodel.AppDestination.HOME,
+                com.zuekotv.app.ui.viewmodel.AppDestination.LIVE_TV,
+                com.zuekotv.app.ui.viewmodel.AppDestination.EXPLORE,
+                com.zuekotv.app.ui.viewmodel.AppDestination.SETTINGS
+            ),
+            com.zuekotv.app.ui.viewmodel.AppDestination.PRIMARY_DOCK_TABS
+        )
+
+        assertEquals(
+            listOf(
+                com.zuekotv.app.data.model.ChannelViewMode.GRID,
+                com.zuekotv.app.data.model.ChannelViewMode.COMPACT_PRO,
+                com.zuekotv.app.data.model.ChannelViewMode.ZAPPING_SPLIT
+            ),
+            com.zuekotv.app.data.model.ChannelViewMode.entries
+        )
+
+        assertEquals(8, com.zuekotv.app.data.model.SmartFolderKind.entries.size)
+    }
 }

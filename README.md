@@ -1,19 +1,25 @@
 # ZUEKO TV
 
-Aplicación Android 100% nativa (**Kotlin + Jetpack Compose + Material 3 + Media3 ExoPlayer + libtorrent4j + Groq AI & Whisper + AndroidX Palette + Room + Coroutines/Flow + Coil**) diseñada para **Google TV / Android TV / TV Box (control remoto D-Pad)** y **celulares/tablets (táctil)**.
+Aplicación Android 100% nativa (**Kotlin + Jetpack Compose + Material 3 + Media3 ExoPlayer + Groq AI & Whisper + AndroidX Palette + Room SQLite + OkHttp HTTP/2 + Coroutines/Flow + Coil**) diseñada para **Google TV / Android TV / TV Box (control remoto D-Pad)** y **celulares/tablets (táctil)**.
 
-## Características Principales (v1.0.6)
-- **Motor y Experiencia 100% Universal de Add-ons Estilo Stremio (`/configure`, Hub Propio y Filas en Inicio):**
-  - **Configurador integrado (`/configure`):** En celular/tablet abre `{baseUrl}/configure` en un `WebView` que intercepta automáticamente enlaces `stremio://...` o `.../manifest.json` al pulsar *Instalar*; en **Google TV** genera un puente **QR Liquid Glass** para configurarlo desde el celular y actualizar el TV al instante.
-  - **Filas automáticas en Inicio + Casillas "Mis Add-ons":** Tus add-ons activos aparecen automáticamente en **Inicio**, se reordenan con **Subir / Bajar** y cuentan con su propia pantalla **Hub dedicada** con filtros de género/categoría (`extra.options`) y paginación infinita (`skip`).
-  - **Protocolo 100% universal:** Soporta cualquier `type` (`movie`, `series`, `tv`, `anime`, `Marvel`, `classic`, `channel`, `other`, etc.), `idPrefixes` universales (`tt`, `kitsu:`, `mal:`, `anilist:`, `archive:`, `tmdb:`), codificación `%20` limpia y fuentes HTTP, Magnet/`infoHash`, YouTube (`ytId`) y externas.
-- **Monitor Técnico en Vivo Aislado + Comodidad Inteligente para Google TV:**
-  - **Monitor en Vivo (`📊 Monitor`):** Tarjeta Liquid Glass compacta en la esquina superior derecha con botón **📌 Fijar** y **0% consumo cuando está cerrada** (muestreo cada 2s en `Dispatchers.IO`): Caché Torrent vs. almacenamiento libre (`< 500 MB` alerta ámbar/roja), RAM del TV, búfer adelantado + velocidad P2P/seeds y resolución/FPS/códecs reales (`1080p · 24fps · HEVC · EAC3`).
-  - **Protecciones Google TV:** Botón **Probar siguiente fuente** ante fallos o estancamiento `>15s`, **Preferencia automática de Audio y Subtítulos**, **Protector de almacenamiento (`< 500 MB`)** antes de iniciar Torrents y verificador manual de actualizaciones en **Acerca de**.
-- **Integración Transversal de Groq AI + Dictado por Voz con Groq Whisper (100% Opcional):**
-  - **Búsqueda por Voz (`whisper-large-v3-turbo`):** Botón de micrófono en **Inicio**, **Películas** y **Series** (grabación AAC 16 kHz mono temporal de hasta 15s con respaldo automático al reconocedor de voz de Android si no hay API Key).
-  - **Búsqueda Semántica ("Preguntar a IA")**, **Ruleta de Humor ("¿Qué veo hoy?")**, **Traducción automática de sinopsis en inglés** con caché local en Room, **"¿De qué trata? (IA)"** sin spoilers con títulos similares clicables, **Traductor de Subtítulos `.srt`/`.vtt` a Español en vivo**, **"Elegir mejor para mi TV (IA)"** y **"Explicar con IA"** ante errores técnicos.
-- **30 Fondos WebP + Fondo Aleatorio + Color Ambiental Dinámico + Motor Torrent P2P Secuencial (`libtorrent4j`).**
+## Características Principales — v1.1.0 ("Cyber-Orbital Liquid Glass")
+
+- **Nuevo Diseño Futurista "Cyber-Orbital Liquid Glass":**
+  - Paneles flotantes tipo cristal líquido oscuro (`#0A0D18` translúcido), bordes luminosos finos con degradado morado neón (`#A855F7`) y azul cielo (`#38BDF8`), y micro-animaciones fluidas a 60 FPS.
+  - **Dock Flotante & Rail Orbital Lateral:** Cápsula flotante inferior en móviles con 4 secciones claras (**Inicio**, **TV en Vivo**, **Explorar**, **Ajustes**) y **Rail Orbital lateral colapsable** en Android TV con anillos de enfoque neón.
+  - **Hero Banner Dinámico:** Cabecera cinematográfica en Inicio con vista previa, sinopsis limpia, insignias (`4K`, `LATINO`, `EN VIVO`), reproducción instantánea y `scrim` oscuro de alto contraste sobre los 30 fondos incluidos o personalizados.
+- **Carpetas Holográficas 3D y Conmutador de Vista Instantáneo (1 Toque):**
+  - **8 Carpetas Inteligentes Automáticas:** *Favoritos*, *Recientes*, *Deportes*, *Cine y Series*, *Infantil*, *Noticias*, *Música* y *Todas las Listas* con contador en vivo y barra de señal.
+  - **3 Vistas Instantáneas:** **Vista Cuadrícula**, **Vista Lista Compacta Pro** y **Vista Zapping Rápido** (pantalla dividida en TV/Tablet con mini-reproductor ExoPlayer en vivo).
+  - **Gestor Visual de Múltiples Listas M3U:** Tarjetas independientes con fecha de última actualización, canales activos y botones rápidos para **Actualizar**, **Ocultar/Mostrar**, **PIN** y **Eliminar**.
+- **Motor de Complementos Stremio Directo HTTP (Sin Torrents Puros):**
+  - Sección **Complementos (Addons)** en Ajustes con botón **"Pegar desde portapapeles"**, validación instantánea de conexión (`✓` verde / `✕` rojo con latencia en `ms`), reordenamiento y `/configure`.
+  - Consulta paralela progresiva (`Flow` + timeout estricto de 5s por addon) filtrando automáticamente torrents `infoHash` puros y priorizando enlaces directos HTTP/HTTPS (`MP4`, `MKV`, `HLS/M3U8`) con insignias de **Español Latino**, **Castellano**, **Subtitulado**, **4K/1080p/720p** y proveedor.
+- **Inteligencia Artificial Transversal ("Zueko AI" con Groq + Whisper):**
+  - **Asistente Orbital Flotante "Zueko AI" (Voz y Texto):** Botón con ícono de Saturno accesible en toda la app para búsquedas conversacionales cruzando listas M3U y complementos, con auto-recuperación dinámica de modelos vía `/openai/v1/models`.
+  - **Auto-Organización y Limpieza M3U con IA**, fila personalizada **"Para ti hoy"** según *"Continuar viendo"* y la hora del día, y botón **"Resumen IA sin spoilers"** junto a **"Ver Tráiler"**.
+- **Reproductor Multimedia PRO (Media3 / ExoPlayer) y Velocidad Extrema:**
+  - Controles etiquetados (**Audio**, **Subtítulos**, **Fuentes**, **Siguiente**), arranque instantáneo (`bufferForPlaybackMs = 1500`, `bufferForPlaybackAfterRebufferMs = 2500`), singleton `OkHttpClient` HTTP/2 con caché en disco de 50 MB, `Coil` `RGB_565` y `Room` SQLite por lotes.
 
 ## Compilación y Tests Locales
 ```bash

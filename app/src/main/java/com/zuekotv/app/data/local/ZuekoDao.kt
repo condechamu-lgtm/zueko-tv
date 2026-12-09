@@ -12,7 +12,7 @@ import kotlinx.coroutines.flow.Flow
 @Dao
 interface ZuekoDao {
 
-    // --- Sources ---
+    // --- Sources (Multiple M3U Playlists Manager with Instant Enable/Hide Toggle) ---
     @Query("SELECT * FROM playlist_sources ORDER BY id DESC")
     fun observeSources(): Flow<List<PlaylistSourceEntity>>
 
@@ -27,6 +27,9 @@ interface ZuekoDao {
 
     @Update
     suspend fun updateSource(source: PlaylistSourceEntity)
+
+    @Query("UPDATE playlist_sources SET isEnabled = :enabled WHERE id = :sourceId")
+    suspend fun setSourceEnabled(sourceId: Long, enabled: Boolean)
 
     @Query("DELETE FROM playlist_sources WHERE id = :sourceId")
     suspend fun deleteSourceById(sourceId: Long)
@@ -44,7 +47,7 @@ interface ZuekoDao {
         deleteSourceById(sourceId)
     }
 
-    // --- VOD Add-ons (Universal Stremio Open HTTP/JSON Protocol) ---
+    // --- VOD Add-ons (Stremio HTTP/JSON Protocol) ---
     @Query("SELECT * FROM vod_addons ORDER BY sortOrder ASC, installedAt ASC")
     fun observeVodAddons(): Flow<List<VodAddonEntity>>
 
@@ -69,12 +72,21 @@ interface ZuekoDao {
     @Query("DELETE FROM vod_addons WHERE id = :addonRowId")
     suspend fun deleteVodAddon(addonRowId: Long)
 
-    // --- AI Translated Synopsis Local Cache ---
+    // --- AI Translated Synopsis & AI Channel Clean/Folder Local Caches ---
     @Query("SELECT synopsisEs FROM ai_synopsis_cache WHERE itemId = :itemId LIMIT 1")
     suspend fun getCachedAiSynopsis(itemId: String): String?
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertCachedAiSynopsis(entry: AiSynopsisCacheEntity)
+
+    @Query("SELECT * FROM ai_channel_clean_cache")
+    suspend fun getAllAiChannelCleanCache(): List<AiChannelCleanCacheEntity>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertAiChannelCleanBatch(entries: List<AiChannelCleanCacheEntity>)
+
+    @Query("UPDATE media_items SET cleanTitle = :cleanTitle, genre = :smartFolderTag WHERE streamKey = :streamKey")
+    suspend fun updateCleanedChannelMeta(streamKey: String, cleanTitle: String, smartFolderTag: String)
 
     // --- VOD Watchlist ("Mi Lista") ---
     @Query("SELECT * FROM vod_watchlist ORDER BY addedAt DESC")
@@ -114,9 +126,27 @@ interface ZuekoDao {
     @Query("UPDATE playlist_sources SET itemCount = :count, lastSyncTimestamp = :timestamp WHERE id = :sourceId")
     suspend fun updateSourceSyncStats(sourceId: Long, count: Int, timestamp: Long)
 
-    // --- Counts & Overview ---
-    @Query("SELECT COUNT(*) FROM media_items WHERE mediaType = :type AND isDeadSignal = 0")
+    // --- Counts & Overview (Filtered by Enabled Playlists) ---
+    @Query(
+        """
+        SELECT COUNT(*) FROM media_items
+        WHERE mediaType = :type
+            AND isDeadSignal = 0
+            AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
+        """
+    )
     fun observeCountByType(type: MediaType): Flow<Int>
+
+    @Query(
+        """
+        SELECT * FROM media_items
+        WHERE isDeadSignal = 0
+            AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
+        ORDER BY isFavorite DESC, cleanTitle ASC
+        LIMIT :limit
+        """
+    )
+    fun observeAllActiveMediaItems(limit: Int = 4500): Flow<List<MediaItemEntity>>
 
     // --- Live TV ---
     @Query(
@@ -124,14 +154,22 @@ interface ZuekoDao {
         SELECT * FROM media_items
         WHERE mediaType = 'LIVE'
             AND isDeadSignal = :showDeadOnly
+            AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
             AND (:category = '' OR category = :category)
-        ORDER BY isFavorite DESC, title ASC
-        LIMIT 3000
+        ORDER BY isFavorite DESC, cleanTitle ASC
+        LIMIT 3500
         """
     )
     fun observeLiveChannels(category: String, showDeadOnly: Boolean = false): Flow<List<MediaItemEntity>>
 
-    @Query("SELECT COUNT(*) FROM media_items WHERE mediaType = 'LIVE' AND isDeadSignal = 1")
+    @Query(
+        """
+        SELECT COUNT(*) FROM media_items
+        WHERE mediaType = 'LIVE'
+            AND isDeadSignal = 1
+            AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
+        """
+    )
     fun observeDeadChannelCount(): Flow<Int>
 
     @Query("SELECT * FROM media_items WHERE streamKey = :streamKey LIMIT 1")
@@ -143,6 +181,7 @@ interface ZuekoDao {
         SELECT * FROM media_items
         WHERE mediaType = 'MOVIE'
             AND isDeadSignal = 0
+            AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
             AND (:category = '' OR category = :category OR genre LIKE '%' || :category || '%')
         ORDER BY isFavorite DESC, cleanTitle ASC
         LIMIT 2500
@@ -166,6 +205,7 @@ interface ZuekoDao {
         FROM media_items
         WHERE mediaType = 'SERIES'
             AND isDeadSignal = 0
+            AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
             AND (:category = '' OR category = :category OR genre LIKE '%' || :category || '%')
         GROUP BY CASE WHEN seriesName != '' THEN seriesName ELSE cleanTitle END
         ORDER BY seriesName ASC
@@ -178,6 +218,7 @@ interface ZuekoDao {
         """
         SELECT * FROM media_items
         WHERE mediaType = 'SERIES'
+            AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
             AND (seriesName = :seriesName OR cleanTitle = :seriesName)
         ORDER BY seasonNumber ASC, episodeNumber ASC, title ASC
         """
@@ -188,7 +229,10 @@ interface ZuekoDao {
     @Query(
         """
         SELECT DISTINCT category FROM media_items
-        WHERE mediaType = :mediaType AND isDeadSignal = 0 AND category != ''
+        WHERE mediaType = :mediaType
+            AND isDeadSignal = 0
+            AND category != ''
+            AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
         ORDER BY category ASC
         """
     )
@@ -214,15 +258,24 @@ interface ZuekoDao {
         """
         SELECT * FROM media_items
         WHERE isDeadSignal = 0
-            AND (title LIKE '%' || :query || '%' OR category LIKE '%' || :query || '%' OR seriesName LIKE '%' || :query || '%')
-        ORDER BY isFavorite DESC, title ASC
+            AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
+            AND (title LIKE '%' || :query || '%' OR cleanTitle LIKE '%' || :query || '%' OR category LIKE '%' || :query || '%' OR seriesName LIKE '%' || :query || '%')
+        ORDER BY isFavorite DESC, cleanTitle ASC
         LIMIT 150
         """
     )
     fun observeSearchResults(query: String): Flow<List<MediaItemEntity>>
 
     // --- Favorites & Signal State ---
-    @Query("SELECT * FROM media_items WHERE isFavorite = 1 AND isDeadSignal = 0 ORDER BY title ASC")
+    @Query(
+        """
+        SELECT * FROM media_items
+        WHERE isFavorite = 1
+            AND isDeadSignal = 0
+            AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
+        ORDER BY cleanTitle ASC
+        """
+    )
     fun observeFavorites(): Flow<List<MediaItemEntity>>
 
     @Query("UPDATE media_items SET isFavorite = :favorite WHERE streamKey = :streamKey")
@@ -289,11 +342,24 @@ interface ZuekoDao {
     @Query(
         """
         SELECT * FROM media_items
-        WHERE isDeadSignal = 0 AND (mediaType = 'MOVIE' OR mediaType = 'SERIES' OR mediaType = 'LIVE')
+        WHERE isDeadSignal = 0
+            AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
+            AND (mediaType = 'MOVIE' OR mediaType = 'SERIES' OR mediaType = 'LIVE')
         GROUP BY CASE WHEN seriesName != '' THEN seriesName ELSE streamKey END
         ORDER BY isFavorite DESC, RANDOM()
         LIMIT :limit
         """
     )
     suspend fun sampleCatalogForAi(limit: Int = 80): List<MediaItemEntity>
+
+    @Query(
+        """
+        SELECT * FROM media_items
+        WHERE isDeadSignal = 0
+            AND mediaType = 'LIVE'
+            AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
+        LIMIT :limit
+        """
+    )
+    suspend fun getLiveChannelsForAiClean(limit: Int = 250): List<MediaItemEntity>
 }

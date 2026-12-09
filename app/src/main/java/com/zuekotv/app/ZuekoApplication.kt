@@ -22,6 +22,7 @@ class ZuekoApplication : Application(), ImageLoaderFactory {
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
             .okHttpClient { repository.httpClient }
+            .allowRgb565(true)
             .crossfade(true)
             .memoryCache {
                 MemoryCache.Builder(this)

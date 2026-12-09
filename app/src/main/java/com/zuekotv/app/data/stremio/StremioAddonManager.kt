@@ -4,6 +4,7 @@ import android.content.Context
 import com.zuekotv.app.data.local.VodAddonEntity
 import com.zuekotv.app.data.model.AddonCatalogSpec
 import com.zuekotv.app.data.model.AddonDiagnosticResult
+import com.zuekotv.app.data.model.AddonQuickPingState
 import com.zuekotv.app.data.model.ExternalSubtitleTrack
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.VodAddonStream
@@ -16,6 +17,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.channelFlow
+import kotlinx.coroutines.flow.flowOn
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -34,9 +41,11 @@ class VodCatalogAddonEngine(
     baseHttpClient: OkHttpClient
 ) {
 
+    // Strict 5-second timeout per add-on so slow servers never block parallel queries
     private val client: OkHttpClient = baseHttpClient.newBuilder()
-        .connectTimeout(9, TimeUnit.SECONDS)
-        .readTimeout(10, TimeUnit.SECONDS)
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(5, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()
@@ -568,7 +577,51 @@ class VodCatalogAddonEngine(
         }
     }
 
-    // --- 4. Universal Add-on Manifest Validation & Detailed Diagnostics ---
+    // --- 4. Universal Add-on Manifest Validation, Instant Ping & Detailed Diagnostics ---
+
+    suspend fun quickValidateManifestPing(rawManifestUrl: String): AddonQuickPingState = withContext(Dispatchers.IO) {
+        val normalizedUrl = normalizeManifestUrl(rawManifestUrl)
+        if (normalizedUrl.isBlank()) {
+            return@withContext AddonQuickPingState(
+                url = rawManifestUrl,
+                isChecking = false,
+                isReachable = false,
+                message = "URL inválida (debe apuntar a .../manifest.json)"
+            )
+        }
+        val t0 = System.nanoTime()
+        val fetchRes = httpGetWithStatus(normalizedUrl)
+        val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+        val body = fetchRes.body
+        if (body == null) {
+            return@withContext AddonQuickPingState(
+                url = normalizedUrl,
+                isChecking = false,
+                isReachable = false,
+                latencyMs = elapsedMs,
+                message = "✕ Sin conexión (${fetchRes.errorDetail} · ${elapsedMs} ms)"
+            )
+        }
+        return@withContext runCatching {
+            val parsed = parseManifestJsonToEntity(normalizedUrl, body)
+            AddonQuickPingState(
+                url = normalizedUrl,
+                isChecking = false,
+                isReachable = true,
+                latencyMs = elapsedMs,
+                addonName = parsed.name,
+                message = "✓ ${parsed.name} conectado (${elapsedMs} ms)"
+            )
+        }.getOrElse { err ->
+            AddonQuickPingState(
+                url = normalizedUrl,
+                isChecking = false,
+                isReachable = false,
+                latencyMs = elapsedMs,
+                message = "✕ Manifiesto inválido: ${err.message}"
+            )
+        }
+    }
 
     suspend fun validateAndBuildAddon(rawManifestUrl: String): Result<VodAddonEntity> = withContext(Dispatchers.IO) {
         runCatching {
@@ -586,13 +639,16 @@ class VodCatalogAddonEngine(
 
     suspend fun testAndReloadAddon(existing: VodAddonEntity): Pair<VodAddonEntity?, AddonDiagnosticResult> =
         withContext(Dispatchers.IO) {
+            val startNs = System.nanoTime()
             val manifestFetch = httpGetWithStatus(existing.manifestUrl)
+            val pingMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
             val manifestBody = manifestFetch.body
             if (manifestBody == null) {
                 return@withContext null to AddonDiagnosticResult(
                     addonId = existing.id,
                     isOk = false,
-                    summary = "Manifiesto inaccesible (${manifestFetch.errorDetail})",
+                    summary = "✕ Manifiesto inaccesible (${manifestFetch.errorDetail} · ${pingMs} ms)",
+                    latencyMs = pingMs,
                     testedUrl = existing.manifestUrl,
                     httpCode = manifestFetch.code,
                     rawError = manifestFetch.errorDetail
@@ -610,7 +666,8 @@ class VodCatalogAddonEngine(
                 return@withContext null to AddonDiagnosticResult(
                     addonId = existing.id,
                     isOk = false,
-                    summary = "JSON inválido: ${err.message}",
+                    summary = "✕ JSON inválido: ${err.message}",
+                    latencyMs = pingMs,
                     testedUrl = existing.manifestUrl,
                     httpCode = manifestFetch.code,
                     rawError = err.message ?: "JSON inválido"
@@ -656,15 +713,17 @@ class VodCatalogAddonEngine(
                     }
                 }
 
+                val totalElapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
                 val summary = if (totalTitles > 0) {
-                    "✓ OK · ${browseableSpecs.size} catálogo(s) activos · $totalTitles títulos recibidos"
+                    "✓ Conectado (${totalElapsedMs} ms) · ${browseableSpecs.size} catálogo(s) · $totalTitles títulos"
                 } else {
-                    "⚠ Catálogo sin títulos: ${lastErr.ifBlank { "0 elementos devueltos" }}"
+                    "⚠ Sin títulos (${totalElapsedMs} ms): ${lastErr.ifBlank { "0 elementos devueltos" }}"
                 }
                 return@withContext refreshed to AddonDiagnosticResult(
                     addonId = existing.id,
                     isOk = totalTitles > 0,
                     summary = summary,
+                    latencyMs = totalElapsedMs,
                     typesDetected = typesDetected,
                     idPrefixesDetected = idPrefixesDetected,
                     catalogCount = allSpecs.size,
@@ -686,24 +745,27 @@ class VodCatalogAddonEngine(
                     "stream/${encodePathPart(sampleType)}/${encodePathPart(sampleId)}.json"
                 )
                 val res = httpGetWithStatus(streamTestUrl)
+                val totalElapsedMs = ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
                 if (res.body != null) {
-                    val count = parseAddonStreamsResponse(refreshed.name, res.body).size
+                    val directCount = filterDirectHttpStreams(parseAddonStreamsResponse(refreshed.name, res.body)).size
                     return@withContext refreshed to AddonDiagnosticResult(
                         addonId = existing.id,
                         isOk = true,
-                        summary = "✓ Stream activo · $count fuente(s) devueltas en prueba",
+                        summary = "✓ Stream HTTP activo (${totalElapsedMs} ms) · $directCount enlace(s) directos",
+                        latencyMs = totalElapsedMs,
                         typesDetected = typesDetected,
                         idPrefixesDetected = idPrefixesDetected,
                         catalogCount = allSpecs.size,
                         testedUrl = streamTestUrl,
                         httpCode = res.code,
-                        itemsReturned = count
+                        itemsReturned = directCount
                     )
                 } else {
                     return@withContext refreshed to AddonDiagnosticResult(
                         addonId = existing.id,
                         isOk = false,
-                        summary = "⚠ Error probando /stream: ${res.errorDetail}",
+                        summary = "✕ Error en /stream (${totalElapsedMs} ms): ${res.errorDetail}",
+                        latencyMs = totalElapsedMs,
                         typesDetected = typesDetected,
                         idPrefixesDetected = idPrefixesDetected,
                         catalogCount = allSpecs.size,
@@ -717,7 +779,8 @@ class VodCatalogAddonEngine(
             refreshed to AddonDiagnosticResult(
                 addonId = existing.id,
                 isOk = true,
-                summary = "✓ Manifiesto válido y sincronizado",
+                summary = "✓ Manifiesto conectado (${pingMs} ms)",
+                latencyMs = pingMs,
                 typesDetected = typesDetected,
                 idPrefixesDetected = idPrefixesDetected,
                 catalogCount = allSpecs.size,
@@ -726,14 +789,90 @@ class VodCatalogAddonEngine(
             )
         }
 
-    // --- 5. Parallel Universal Add-on Stream & Subtitle Resolution ---
+    // --- 5. Parallel Direct-HTTP Add-on Stream Flow (5s Strict Timeout, Progressive UI Emission) ---
+
+    /**
+     * Queries all active compatible add-ons in parallel (`async`/`channelFlow` with strict 5s timeout)
+     * and emits sorted direct HTTP streams progressively as each add-on responds without blocking the UI.
+     */
+    fun observeStreamsForTargetFlow(
+        enabledAddons: List<VodAddonEntity>,
+        mediaType: MediaType,
+        targetId: String,
+        rawCatalogType: String = "",
+        sourceAddonId: Long = 0L,
+        directHttpOnly: Boolean = true
+    ): Flow<List<VodAddonStream>> = channelFlow {
+        if (targetId.isBlank()) {
+            send(emptyList())
+            return@channelFlow
+        }
+        val stdType = stremioTypeString(mediaType)
+        val candidateTypes = listOfNotNull(
+            rawCatalogType.trim().takeIf { it.isNotBlank() },
+            stdType
+        ).distinct()
+
+        val compatibleAddons = buildOrderedCompatibleAddons(
+            enabledAddons = enabledAddons,
+            resourceName = "stream",
+            candidateTypes = candidateTypes,
+            targetId = targetId,
+            sourceAddonId = sourceAddonId
+        )
+        if (compatibleAddons.isEmpty()) {
+            send(emptyList())
+            return@channelFlow
+        }
+
+        val encodedTarget = encodePathPart(targetId)
+        val mutex = Mutex()
+        val accumulated = ArrayList<VodAddonStream>()
+
+        coroutineScope {
+            compatibleAddons.forEach { addon ->
+                launch {
+                    val found = withTimeoutOrNull(5_000L) {
+                        var addonStreams: List<VodAddonStream> = emptyList()
+                        for (tStr in candidateTypes) {
+                            val url = buildSafeAddonEndpointUrl(
+                                addon.baseUrl,
+                                "stream/${encodePathPart(tStr)}/$encodedTarget.json"
+                            )
+                            val raw = httpGet(url) ?: continue
+                            val parsed = parseAddonStreamsResponse(addon.name, raw)
+                            val filtered = if (directHttpOnly) filterDirectHttpStreams(parsed) else parsed
+                            if (filtered.isNotEmpty()) {
+                                addonStreams = filtered
+                                break
+                            }
+                        }
+                        addonStreams
+                    }.orEmpty()
+
+                    if (found.isNotEmpty()) {
+                        val snapshot = mutex.withLock {
+                            accumulated.addAll(found)
+                            smartSortAndTagStreams(accumulated.toList())
+                        }
+                        send(snapshot)
+                    }
+                }
+            }
+        }
+
+        if (accumulated.isEmpty()) {
+            send(emptyList())
+        }
+    }.flowOn(Dispatchers.IO)
 
     suspend fun fetchStreamsForTarget(
         enabledAddons: List<VodAddonEntity>,
         mediaType: MediaType,
-        targetId: String, // e.g. "tt12345", "tt12345:1:2", "kitsu:1234:1", "archive:..."
+        targetId: String,
         rawCatalogType: String = "",
-        sourceAddonId: Long = 0L
+        sourceAddonId: Long = 0L,
+        directHttpOnly: Boolean = true
     ): List<VodAddonStream> = withContext(Dispatchers.IO) {
         if (targetId.isBlank()) return@withContext emptyList()
         val stdType = stremioTypeString(mediaType)
@@ -756,7 +895,7 @@ class VodCatalogAddonEngine(
         val rawStreams = coroutineScope {
             compatibleAddons.map { addon ->
                 async {
-                    withTimeoutOrNull(11_000L) {
+                    withTimeoutOrNull(5_000L) {
                         var found: List<VodAddonStream> = emptyList()
                         for (tStr in candidateTypes) {
                             val url = buildSafeAddonEndpointUrl(
@@ -765,8 +904,9 @@ class VodCatalogAddonEngine(
                             )
                             val raw = httpGet(url) ?: continue
                             val parsed = parseAddonStreamsResponse(addon.name, raw)
-                            if (parsed.isNotEmpty()) {
-                                found = parsed
+                            val filtered = if (directHttpOnly) filterDirectHttpStreams(parsed) else parsed
+                            if (filtered.isNotEmpty()) {
+                                found = filtered
                                 break
                             }
                         }
@@ -1944,6 +2084,23 @@ class VodCatalogAddonEngine(
                 }
                 out
             }.getOrDefault(emptyList())
+        }
+
+        /**
+         * Automatically filters out pure P2P torrents (`infoHash` / `magnet:`) and prioritizes direct
+         * HTTP/HTTPS/RTSP flows (`url`: MP4, MKV, HLS/M3U8, direct proxy streams) plus YouTube/external HTTP.
+         */
+        fun filterDirectHttpStreams(streams: List<VodAddonStream>): List<VodAddonStream> {
+            val directOnly = streams.filter { s ->
+                val hasDirectHttp = s.directUrl.startsWith("http://", ignoreCase = true) ||
+                    s.directUrl.startsWith("https://", ignoreCase = true) ||
+                    s.directUrl.startsWith("rtsp://", ignoreCase = true)
+                val isPureTorrent = s.isTorrent ||
+                    (s.infoHash.isNotBlank() && !hasDirectHttp) ||
+                    s.externalOrMagnetUri.startsWith("magnet:", ignoreCase = true)
+                !isPureTorrent && (hasDirectHttp || s.isYouTube || s.externalOrMagnetUri.startsWith("http", ignoreCase = true))
+            }
+            return smartSortAndTagStreams(directOnly)
         }
 
         fun smartSortAndTagStreams(streams: List<VodAddonStream>): List<VodAddonStream> {

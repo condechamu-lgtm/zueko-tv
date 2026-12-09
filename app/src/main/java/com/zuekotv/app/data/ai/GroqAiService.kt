@@ -7,7 +7,9 @@ import com.zuekotv.app.data.model.AiStreamAdvice
 import com.zuekotv.app.data.model.AiWhatIsItAboutInfo
 import com.zuekotv.app.data.model.GroqMoodChip
 import com.zuekotv.app.data.model.MediaType
+import com.zuekotv.app.data.model.SmartFolderKind
 import com.zuekotv.app.data.model.VodAddonStream
+import com.zuekotv.app.data.model.ZuekoAiUniversalReply
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -841,6 +843,138 @@ $catalogLines
                 jsonMode = false,
                 maxTokens = 800
             ).trim()
+        }.recoverCatching { throw mapFriendlyError(it) }
+    }
+
+    // --- 10. Transverse "Zueko AI" Orbital Assistant (Voice & Text across M3U + Addons) ---
+
+    suspend fun askUniversalZuekoAssistant(
+        apiKey: String,
+        model: String,
+        userPromptText: String,
+        m3uContextLines: List<String>
+    ): Result<ZuekoAiUniversalReply> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanKey = apiKey.trim()
+            if (cleanKey.isBlank()) {
+                throw IllegalStateException("Configura tu API Key de Groq en Ajustes para respuestas generativas.")
+            }
+            val compactM3u = m3uContextLines.take(45).joinToString("\n").ifBlank { "Sin canales M3U cargados aún." }
+            val systemPrompt = """
+Eres Zueko AI, el asistente espacial inteligente de ZUEKO TV. El usuario puede pedir películas/series de catálogos VOD (ej. "Ponme una película de acción en español latino") o preguntar por sus canales M3U cargados (ej. "¿Qué canales de deportes tengo?").
+Tienes un extracto de sus canales/contenidos M3U actuales y también puedes recomendar hasta 5 películas o series reales de catálogo.
+Devuelve EXCLUSIVAMENTE un objeto JSON válido:
+{
+  "answerEs": "Respuesta breve, cálida y directa en español (máximo 2 oraciones)",
+  "matchedM3uKeys": ["streamKey1", "streamKey2"],
+  "recommendedTitles": [{"title":"Título en español","originalTitle":"Título original","year":"2023","type":"MOVIE","reason":"Motivo breve"}]
+}
+Usa en "matchedM3uKeys" SOLO claves exactas que aparezcan en el extracto M3U si encajan con la petición.
+            """.trimIndent()
+
+            val userMsg = """
+Petición del usuario: ${userPromptText.trim()}
+Extracto de su lista M3U activa (streamKey | Tipo | Nombre | Categoría):
+$compactM3u
+            """.trimIndent()
+
+            val raw = executeResilientChat(
+                apiKey = cleanKey,
+                preferredModel = model.ifBlank { MODEL_GPT_OSS_120B },
+                systemPrompt = systemPrompt,
+                userPrompt = userMsg,
+                jsonMode = true,
+                maxTokens = 1400
+            )
+            val obj = extractJsonObject(raw)
+            val answer = obj.optString("answerEs").trim()
+                .ifBlank { "Aquí tienes las mejores opciones encontradas en tus listas y complementos." }
+
+            val matchedKeys = ArrayList<String>()
+            obj.optJSONArray("matchedM3uKeys")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val k = arr.optString(i).trim()
+                    if (k.isNotBlank()) matchedKeys.add(k)
+                }
+            }
+
+            val recs = ArrayList<AiSemanticTitleSuggestion>()
+            obj.optJSONArray("recommendedTitles")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val t = o.optString("title").trim()
+                    val orig = o.optString("originalTitle").trim()
+                    if (t.isBlank() && orig.isBlank()) continue
+                    val tp = if (o.optString("type").uppercase(Locale.ROOT).contains("SERIE")) MediaType.SERIES else MediaType.MOVIE
+                    recs.add(
+                        AiSemanticTitleSuggestion(
+                            title = t.ifBlank { orig },
+                            originalTitle = orig.ifBlank { t },
+                            year = o.optString("year").take(4).trim(),
+                            mediaType = tp,
+                            reason = o.optString("reason").trim()
+                        )
+                    )
+                }
+            }
+
+            ZuekoAiUniversalReply(
+                answerEs = answer,
+                matchedM3uKeys = matchedKeys.take(12),
+                recommendedTitles = recs.take(6)
+            )
+        }.recoverCatching { throw mapFriendlyError(it) }
+    }
+
+    // --- 11. AI M3U Dirty Channel Name Cleaner & Smart Folder Organizer (`openai/gpt-oss-20b`) ---
+
+    suspend fun cleanAndClassifyIptvBatch(
+        apiKey: String,
+        items: List<MediaItemEntity>
+    ): Result<Map<String, Pair<String, SmartFolderKind>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanKey = apiKey.trim()
+            if (cleanKey.isBlank() || items.isEmpty()) return@runCatching emptyMap()
+
+            val arrIn = JSONArray()
+            items.take(35).forEach { item ->
+                arrIn.put(
+                    JSONObject()
+                        .put("k", item.streamKey)
+                        .put("n", item.title.take(70))
+                        .put("g", item.category.take(40))
+                )
+            }
+
+            val systemPrompt = """
+Limpia nombres sucios de canales IPTV (quita prefijos/símbolos como "|ES| HD -", "[VIP]", "FHD", "HEVC", códigos de país) dejando solo el nombre limpio del canal, y clasifícalo en UNA carpeta exacta:
+SPORTS, MOVIES_SERIES, KIDS, NEWS, MUSIC, ALL_LISTS.
+Devuelve EXCLUSIVAMENTE un objeto JSON válido:
+{"items":[{"k":"streamKey","clean":"ESPN 2","folder":"SPORTS"}]}
+            """.trimIndent()
+
+            val raw = executeResilientChat(
+                apiKey = cleanKey,
+                preferredModel = MODEL_GPT_OSS_20B,
+                systemPrompt = systemPrompt,
+                userPrompt = arrIn.toString(),
+                jsonMode = true,
+                temperature = 0.15,
+                maxTokens = 2400
+            )
+            val out = HashMap<String, Pair<String, SmartFolderKind>>()
+            val resArr = extractJsonObject(raw).optJSONArray("items") ?: JSONArray()
+            for (i in 0 until resArr.length()) {
+                val o = resArr.optJSONObject(i) ?: continue
+                val key = o.optString("k").trim()
+                val clean = o.optString("clean").trim()
+                val folderStr = o.optString("folder").trim().uppercase(Locale.ROOT)
+                if (key.isBlank() || clean.isBlank()) continue
+                val folder = runCatching { SmartFolderKind.valueOf(folderStr) }
+                    .getOrDefault(SmartFolderKind.ALL_LISTS)
+                out[key] = clean to folder
+            }
+            out
         }.recoverCatching { throw mapFriendlyError(it) }
     }
 

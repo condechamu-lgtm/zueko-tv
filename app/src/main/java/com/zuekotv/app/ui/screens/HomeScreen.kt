@@ -87,6 +87,12 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+import androidx.compose.runtime.mutableIntStateOf
+import com.zuekotv.app.data.model.HeroShowcaseItem
+import com.zuekotv.app.data.model.SmartFolderKind
+import com.zuekotv.app.data.model.SmartFolderSummary
+import java.util.Calendar
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HomeScreen(
@@ -100,6 +106,12 @@ fun HomeScreen(
     isAiSearching: Boolean,
     onAskAiSemanticSearch: () -> Unit,
     onStartVoiceDictation: () -> Unit,
+    heroItems: List<HeroShowcaseItem>,
+    forYouTodayItems: List<VodCatalogCardItem>,
+    smartFolders: List<SmartFolderSummary>,
+    onPlayHero: (HeroShowcaseItem) -> Unit,
+    onHeroDetailOrAi: (HeroShowcaseItem) -> Unit,
+    onOpenSmartFolder: (SmartFolderKind) -> Unit,
     catalogAddons: List<VodAddonEntity>,
     homeAddonRows: List<VodCatalogRow>,
     onOpenAddonHub: (VodAddonEntity) -> Unit,
@@ -131,13 +143,32 @@ fun HomeScreen(
     val liveFavorites = remember(favorites) { favorites.filter { it.mediaType == MediaType.LIVE } }
     val totalMyListCount = vodWatchlist.size + vodFavoritesM3u.size
 
+    var selectedHeroIndex by remember { mutableIntStateOf(0) }
+    LaunchedEffect(heroItems.size) {
+        if (heroItems.size > 1) {
+            while (true) {
+                delay(11_000L)
+                selectedHeroIndex = (selectedHeroIndex + 1) % heroItems.size
+            }
+        }
+    }
+
+    val timeOfDaySubtitle = remember {
+        val hr = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        when {
+            hr in 5..11 -> "Selección matutina personalizada según tu historial"
+            hr in 12..18 -> "Selección de tarde según lo que estás viendo"
+            else -> "Función estelar nocturna elegida para ti"
+        }
+    }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 18.dp),
+        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 16.dp, bottom = 98.dp),
         verticalArrangement = Arrangement.spacedBy(20.dp)
     ) {
         // 1. Header with Transparent ZUEKO TV Logo + Live Clock/Date/Weather Pill + Voice Mic + "¿Qué veo hoy?" & "QR Celular"
-        item {
+        item(key = "home_header") {
             if (isPortrait) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -319,8 +350,21 @@ fun HomeScreen(
             }
         }
 
-        // 2. Instant Global Search Bar + Voice Dictation + "Preguntar a IA" Semantic Search
-        item {
+        // 2. Dynamic Cinematic Cyber-Orbital Hero Banner (Live title preview, 4K/LATINO/EN VIVO badges, instant play & dark scrim)
+        if (heroItems.isNotEmpty() && searchQuery.trim().length < 2) {
+            item(key = "home_cyber_hero_banner") {
+                CyberHeroBanner(
+                    items = heroItems,
+                    selectedIndex = selectedHeroIndex,
+                    onSelectIndex = { selectedHeroIndex = it },
+                    onPlayHero = onPlayHero,
+                    onOpenAiSummaryOrDetail = onHeroDetailOrAi
+                )
+            }
+        }
+
+        // 3. Instant Global Search Bar + Voice Dictation + "Preguntar a IA" Semantic Search
+        item(key = "home_search_bar") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 GlassPanel(shape = RoundedCornerShape(18.dp)) {
                     OutlinedTextField(
@@ -388,9 +432,9 @@ fun HomeScreen(
             }
         }
 
-        // 3A. Semantic AI Search Results Row (when triggered via Voice or "Preguntar a IA")
+        // 3A. Semantic AI Search Results Row
         if (isAiSearching) {
-            item {
+            item(key = "home_ai_searching") {
                 GlassPanel(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.padding(16.dp),
@@ -407,7 +451,7 @@ fun HomeScreen(
                 }
             }
         } else if (aiSemanticResults.isNotEmpty() && searchQuery.trim().length >= 2) {
-            item {
+            item(key = "home_ai_results_hdr") {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Icon(ZuekoIcons.Sparkles, contentDescription = null, tint = dynAccent, modifier = Modifier.size(18.dp))
                     Text(
@@ -418,7 +462,7 @@ fun HomeScreen(
                     )
                 }
             }
-            item {
+            item(key = "home_ai_results_row") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(aiSemanticResults, key = { "ai_${it.mediaType}_${it.primaryMetaId}" }) { card ->
                         CompactVodCatalogCard(
@@ -440,7 +484,7 @@ fun HomeScreen(
             }
             val totalHits = vodCatalogSearchResults.size + filteredM3u.size
 
-            item {
+            item(key = "home_search_hits_hdr") {
                 Text(
                     text = "Resultados directos para \"$searchQuery\" ($totalHits)",
                     fontWeight = FontWeight.Bold,
@@ -449,7 +493,7 @@ fun HomeScreen(
                 )
             }
             if (totalHits == 0 && aiSemanticResults.isEmpty() && !isAiSearching) {
-                item {
+                item(key = "home_search_empty") {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = "Sin coincidencias directas para \"$searchQuery\"${if (smartSearchReady) " — pulsa 'Preguntar a IA' arriba para buscar por descripción." else "."}",
@@ -460,7 +504,7 @@ fun HomeScreen(
                 }
             } else {
                 if (vodCatalogSearchResults.isNotEmpty()) {
-                    item {
+                    item(key = "home_search_vod_row") {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             items(vodCatalogSearchResults, key = { "cat_${it.mediaType}_${it.primaryMetaId}" }) { card ->
                                 CompactVodCatalogCard(
@@ -473,7 +517,7 @@ fun HomeScreen(
                     }
                 }
                 if (filteredM3u.isNotEmpty()) {
-                    item {
+                    item(key = "home_search_m3u_row") {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                             items(filteredM3u, key = { it.streamKey }) { item ->
                                 CompactMediaCard(
@@ -492,21 +536,21 @@ fun HomeScreen(
 
         // 4. Empty State Onboarding if no playlists or add-ons added yet
         if (sourceCount == 0 && liveCount == 0 && movieCount == 0 && seriesCount == 0 && continueWatching.isEmpty() && catalogAddons.isEmpty()) {
-            item {
+            item(key = "home_onboarding") {
                 GlassPanel(
                     modifier = Modifier.fillMaxWidth(),
                     extraOpacityBoost = 0.10f
                 ) {
                     Column(modifier = Modifier.padding(22.dp)) {
                         Text(
-                            text = "¡Bienvenido a ZUEKO TV!",
+                            text = "¡Bienvenido a ZUEKO TV Cyber-Orbital!",
                             fontSize = 20.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Color.White
                         )
                         Spacer(Modifier.height(6.dp))
                         Text(
-                            text = "Explora estrenos y tendencias en Películas y Series, instala Add-ons universales o envía tus listas M3U / M3U8 sin escribir desde tu teléfono con 'QR Celular'.",
+                            text = "Explora estrenos, organiza tus canales en Carpetas Holográficas 3D, conecta complementos directos en Ajustes o envía tus listas M3U con 'QR Celular'.",
                             color = ZuekoTextSecondary,
                             fontSize = 14.sp
                         )
@@ -516,10 +560,10 @@ fun HomeScreen(
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             GlassButton(
-                                text = "Explorar Películas",
-                                icon = ZuekoIcons.Movie,
+                                text = "Explorar Catálogo",
+                                icon = ZuekoIcons.CompassExplore,
                                 accent = true,
-                                onClick = { onNavigate(AppDestination.MOVIES) }
+                                onClick = { onNavigate(AppDestination.EXPLORE) }
                             )
                             GlassButton(
                                 text = "QR Celular",
@@ -527,7 +571,7 @@ fun HomeScreen(
                                 onClick = onOpenQrMagic
                             )
                             GlassButton(
-                                text = "Ir a Listas",
+                                text = "Gestor de Listas",
                                 icon = ZuekoIcons.Playlists,
                                 onClick = { onNavigate(AppDestination.SOURCES) }
                             )
@@ -544,17 +588,17 @@ fun HomeScreen(
             }
         }
 
-        // 5. "Seguir viendo" (Unified VOD Movies + VOD Series + Next Episode + M3U VOD)
+        // 5. "Continuar viendo" (Unified VOD Addons + VOD Series + Next Episode + M3U)
         if (continueWatching.isNotEmpty()) {
-            item {
+            item(key = "home_continue_hdr") {
                 Text(
-                    text = "Seguir viendo",
-                    fontWeight = FontWeight.Bold,
+                    text = "Continuar viendo",
+                    fontWeight = FontWeight.ExtraBold,
                     fontSize = 18.sp,
                     color = Color.White
                 )
             }
-            item {
+            item(key = "home_continue_row") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(continueWatching, key = { it.streamKey }) { wp ->
                         ContinueWatchingCard(
@@ -567,9 +611,92 @@ fun HomeScreen(
             }
         }
 
-        // 6. "Mi Lista" (Saved Movies & Series for instant access)
+        // 5B. Smart Personalized Row "Para ti hoy" (Based on "Continuar viendo" & Time of Day)
+        if (forYouTodayItems.isNotEmpty() && searchQuery.trim().length < 2) {
+            item(key = "home_for_you_today_hdr") {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = ZuekoIcons.SaturnOrb,
+                            contentDescription = null,
+                            tint = ZuekoSky,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Text(
+                            text = "Para ti hoy",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 18.sp,
+                            color = Color.White
+                        )
+                    }
+                    Text(
+                        text = timeOfDaySubtitle,
+                        color = ZuekoSky,
+                        fontSize = 12.sp
+                    )
+                }
+            }
+            item(key = "home_for_you_today_row") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    items(forYouTodayItems, key = { "fyt_${it.mediaType}_${it.primaryMetaId}" }) { card ->
+                        CompactVodCatalogCard(
+                            card = card,
+                            isTv = isTv,
+                            onClick = { onOpenVodCatalogItem(card) }
+                        )
+                    }
+                }
+            }
+        }
+
+        // 6. Carpetas Holográficas 3D Quick Strip (M3U + Catálogos)
+        if (smartFolders.isNotEmpty()) {
+            item(key = "home_holo_folders_hdr") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(ZuekoIcons.FolderHolo, contentDescription = null, tint = ZuekoViolet, modifier = Modifier.size(20.dp))
+                        Text(
+                            text = "Carpetas Inteligentes",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 18.sp,
+                            color = Color.White
+                        )
+                    }
+                    GlassButton(
+                        text = "Explorar todas",
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        onClick = { onNavigate(AppDestination.EXPLORE) }
+                    )
+                }
+            }
+            item(key = "home_holo_folders_row") {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    items(smartFolders, key = { "home_fld_${it.kind.name}" }) { summary ->
+                        HolographicFolderCard(
+                            summary = summary,
+                            selected = false,
+                            compact = true,
+                            onClick = { onOpenSmartFolder(summary.kind) },
+                            modifier = Modifier.width(if (isTv) 196.dp else 178.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 7. "Mi Lista" (Saved Movies & Series for instant access)
         if (totalMyListCount > 0) {
-            item {
+            item(key = "home_mylist_hdr") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Star, contentDescription = null, tint = dynAccent, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
@@ -581,7 +708,7 @@ fun HomeScreen(
                     )
                 }
             }
-            item {
+            item(key = "home_mylist_row") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(vodWatchlist, key = { "wl_${it.imdbId}" }) { wl ->
                         VodWatchlistHomeCard(
@@ -620,9 +747,9 @@ fun HomeScreen(
             }
         }
 
-        // 7. "Mis Add-ons" Dedicated Hub Tiles Row
+        // 8. "Mis Complementos" Dedicated Hub Tiles Row
         if (catalogAddons.isNotEmpty()) {
-            item {
+            item(key = "home_addons_hub_hdr") {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -634,14 +761,14 @@ fun HomeScreen(
                         modifier = Modifier.size(20.dp)
                     )
                     Text(
-                        text = "Mis Add-ons (${catalogAddons.size})",
+                        text = "Mis Complementos (${catalogAddons.size})",
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp,
                         color = Color.White
                     )
                 }
             }
-            item {
+            item(key = "home_addons_hub_row") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(catalogAddons, key = { "hub_tile_${it.id}" }) { addon ->
                         AddonQuickHubTile(
@@ -653,7 +780,7 @@ fun HomeScreen(
             }
         }
 
-        // 8. Automatic Home Add-on Catalog Rows (Ordered by User sortOrder, Live Reactive)
+        // 9. Automatic Home Addon Catalog Rows (movie, series, tv — Ordered by User sortOrder, Live Reactive)
         if (homeAddonRows.isNotEmpty()) {
             items(homeAddonRows, key = { "home_row_${it.rowId}" }) { row ->
                 val matchingAddon = remember(row.addonId, catalogAddons) {
@@ -678,7 +805,7 @@ fun HomeScreen(
                                     .padding(horizontal = 7.dp, vertical = 2.dp)
                             ) {
                                 Text(
-                                    text = "ADD-ON",
+                                    text = "ADDON",
                                     color = Color.White,
                                     fontSize = 10.sp,
                                     fontWeight = FontWeight.ExtraBold
@@ -715,8 +842,8 @@ fun HomeScreen(
             }
         }
 
-        // 9. Quick Access Hero Cards
-        item {
+        // 10. Quick Access Hero Cards
+        item(key = "home_quick_access_hdr") {
             Text(
                 text = "Accesos rápidos",
                 fontWeight = FontWeight.Bold,
@@ -724,7 +851,7 @@ fun HomeScreen(
                 color = Color.White
             )
         }
-        item {
+        item(key = "home_quick_access_grid") {
             val tileWidth = if (isTv) 222.dp else 210.dp
             FlowRow(
                 modifier = Modifier.fillMaxWidth(),
@@ -758,7 +885,7 @@ fun HomeScreen(
                     modifier = Modifier.width(tileWidth)
                 )
                 QuickAccessGlassTile(
-                    title = "Listas",
+                    title = "Listas M3U",
                     subtitle = "$sourceCount guardadas",
                     accentColor = ZuekoCyan,
                     icon = ZuekoIcons.Playlists,
@@ -768,9 +895,9 @@ fun HomeScreen(
             }
         }
 
-        // 10. Favorite Live Channels Row (when Live TV is enabled)
+        // 11. Favorite Live Channels Row (when Live TV is enabled)
         if (!cineOnlyMode && liveFavorites.isNotEmpty()) {
-            item {
+            item(key = "home_live_fav_hdr") {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Default.Favorite, contentDescription = null, tint = ZuekoRose, modifier = Modifier.size(20.dp))
                     Spacer(Modifier.width(8.dp))
@@ -782,7 +909,7 @@ fun HomeScreen(
                     )
                 }
             }
-            item {
+            item(key = "home_live_fav_row") {
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                     items(liveFavorites, key = { it.streamKey }) { fav ->
                         CompactMediaCard(

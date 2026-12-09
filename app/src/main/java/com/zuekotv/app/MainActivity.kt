@@ -102,6 +102,24 @@ import com.zuekotv.app.ui.viewmodel.AppDestination
 import com.zuekotv.app.ui.viewmodel.MainViewModel
 import com.zuekotv.app.ui.viewmodel.VoiceTargetScreen
 import com.zuekotv.app.util.DynamicAccentExtractor
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import com.zuekotv.app.data.model.ExploreSubTab
+import com.zuekotv.app.ui.components.GlassIconButton
+import com.zuekotv.app.ui.screens.ExploreScreen
+import com.zuekotv.app.ui.screens.ZuekoAiAssistantDialog
+import com.zuekotv.app.ui.screens.ZuekoAiOrbitalFab
+import com.zuekotv.app.ui.theme.ZuekoCyberGlass
+import com.zuekotv.app.ui.theme.ZuekoCyberGlassElevated
+import com.zuekotv.app.ui.theme.ZuekoSky
+import com.zuekotv.app.ui.theme.ZuekoViolet
 import kotlinx.coroutines.delay
 
 class MainActivity : ComponentActivity() {
@@ -224,6 +242,14 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val isTranscribingVoice by viewModel.isTranscribingVoice.collectAsStateWithLifecycle()
     val voiceAmplitude by viewModel.voiceAmplitude.collectAsStateWithLifecycle()
     val voiceElapsedSec by viewModel.voiceElapsedSec.collectAsStateWithLifecycle()
+
+    val showZuekoAiModal by viewModel.showZuekoAiModal.collectAsStateWithLifecycle()
+    val zuekoAiQuery by viewModel.zuekoAiQuery.collectAsStateWithLifecycle()
+    val isLoadingZuekoAi by viewModel.isLoadingZuekoAi.collectAsStateWithLifecycle()
+    val zuekoAiAnswer by viewModel.zuekoAiAnswer.collectAsStateWithLifecycle()
+    val zuekoAiMatchedM3u by viewModel.zuekoAiMatchedM3u.collectAsStateWithLifecycle()
+    val zuekoAiMatchedVod by viewModel.zuekoAiMatchedVod.collectAsStateWithLifecycle()
+    val isCleaningM3uWithAi by viewModel.isCleaningM3uWithAi.collectAsStateWithLifecycle()
 
     val aiErrorTitle by viewModel.aiErrorExplanationTitle.collectAsStateWithLifecycle()
     val aiErrorExplanation by viewModel.aiErrorExplanationText.collectAsStateWithLifecycle()
@@ -361,6 +387,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                 onClose = { viewModel.closePlayer() },
                 onSwitchRequest = { viewModel.switchPlaybackRequest(it) },
                 onTryNextStreamFromQueue = { viewModel.tryNextStreamInActivePlayer() },
+                onSelectStreamIndexFromQueue = { idx -> viewModel.selectStreamByIndexInActivePlayer(idx) },
                 onTranslateSubtitleToSpanish = { trk, prog ->
                     viewModel.translateSubtitleTrackToSpanish(trk, prog)
                 },
@@ -408,16 +435,17 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val config = LocalConfiguration.current
     val useSideRail = isTv || config.screenWidthDp >= 700
     val visibleDestinations = remember(settings.cineOnlyMode) {
-        AppDestination.entries.filter { !(settings.cineOnlyMode && it == AppDestination.LIVE_TV) }
+        AppDestination.PRIMARY_DOCK_TABS.filter { !(settings.cineOnlyMode && it == AppDestination.LIVE_TV) }
     }
 
     val showVodDetailModal = isLoadingVodMeta || activeVodDetail != null
+    // Real-time blur reserved strictly for active modals (60 FPS rule)
     val hasActiveModal = detailItem != null || qrUrl.isNotBlank() || showPinDialog || showAiDialog ||
-        availableUpdate != null || configuringAddon != null || isRecordingVoice || isTranscribingVoice ||
-        aiErrorTitle != null || lowStorageTorrentPrompt != null
+        showZuekoAiModal || availableUpdate != null || configuringAddon != null ||
+        isRecordingVoice || isTranscribingVoice || aiErrorTitle != null || lowStorageTorrentPrompt != null
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // 4. Cached 60 FPS Cosmic / Bundled / Custom Background + adaptive Navigation Layout
+        // 4. Cached 60 FPS Cosmic / Bundled / Custom Background + Cyber-Orbital Navigation Layout
         Box(modifier = Modifier.fillMaxSize().optionalKeyPanelBlur(hasActiveModal)) {
             CosmicBackgroundLayer(settings = settings)
 
@@ -427,10 +455,11 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.systemBars)
                 ) {
-                    LiquidSideNavigation(
+                    CyberOrbitalSideRail(
                         destinations = visibleDestinations,
                         selected = destination,
-                        onSelect = { viewModel.navigateTo(it) }
+                        onSelect = { viewModel.navigateTo(it) },
+                        onOpenZuekoAi = { viewModel.openZuekoAiModal() }
                     )
                     Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                         DestinationHost(
@@ -441,29 +470,75 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                     }
                 }
             } else {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .statusBarsPadding()
                         .navigationBarsPadding()
                 ) {
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        DestinationHost(
-                            destination = destination,
-                            viewModel = viewModel,
-                            onStartVoiceDictation = triggerVoiceSearch
-                        )
-                    }
-                    LiquidBottomNavigation(
+                    DestinationHost(
+                        destination = destination,
+                        viewModel = viewModel,
+                        onStartVoiceDictation = triggerVoiceSearch
+                    )
+
+                    // Floating Capsule Dock (4 Sections: Inicio, TV en Vivo, Explorar, Ajustes)
+                    CyberOrbitalFloatingDock(
                         destinations = visibleDestinations,
                         selected = destination,
-                        onSelect = { viewModel.navigateTo(it) }
+                        onSelect = { viewModel.navigateTo(it) },
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .padding(horizontal = 16.dp, vertical = 10.dp)
                     )
                 }
             }
         }
 
-        // 5. Dedicated Stremio-Style Add-on Hub Modal (Category/Genre filters + Infinite skip pagination)
+        // Transverse Floating Orbital "Zueko AI" Button (Accessible across all main screens)
+        if (!showVodDetailModal && activeHubAddon == null) {
+            ZuekoAiOrbitalFab(
+                onClick = { viewModel.openZuekoAiModal() },
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(
+                        end = 18.dp,
+                        bottom = if (useSideRail) 20.dp else 86.dp
+                    )
+            )
+        }
+
+        // 5. Transverse Orbital "Zueko AI" Assistant Modal (Voice + Natural Language across M3U & Addons)
+        if (showZuekoAiModal) {
+            ZuekoAiAssistantDialog(
+                query = zuekoAiQuery,
+                onQueryChange = { viewModel.setZuekoAiQuery(it) },
+                isLoading = isLoadingZuekoAi,
+                answerText = zuekoAiAnswer,
+                matchedM3uItems = zuekoAiMatchedM3u,
+                matchedVodItems = zuekoAiMatchedVod,
+                isCleaningM3u = isCleaningM3uWithAi,
+                onAskQuery = { viewModel.askZuekoAiOrbital(it) },
+                onStartVoiceInput = { triggerVoiceSearch(VoiceTargetScreen.ZUEKO_AI) },
+                onAutoCleanM3uWithAi = { viewModel.autoCleanM3uWithAi() },
+                onPlayM3uItem = { item ->
+                    viewModel.closeZuekoAiModal()
+                    if (item.mediaType == MediaType.LIVE) {
+                        viewModel.playMediaItem(item)
+                    } else {
+                        viewModel.openItemDetail(item)
+                    }
+                },
+                onOpenVodItem = { card ->
+                    viewModel.closeZuekoAiModal()
+                    viewModel.openVodCatalogItem(card)
+                },
+                onDismiss = { viewModel.closeZuekoAiModal() }
+            )
+        }
+
+        // 6. Dedicated Stremio-Style Add-on Hub Modal (Category/Genre filters + Infinite skip pagination)
         activeHubAddon?.let { hubAddon ->
             AddonHubScreenModal(
                 addon = hubAddon,
@@ -483,7 +558,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
-        // 6. Fullscreen VOD Detail Modal (Liquid Glass + D-Pad + Seasons/Episodes + Parallel Add-on Streams + AI)
+        // 7. Fullscreen VOD Detail Modal (Liquid Glass + D-Pad + Seasons/Episodes + Parallel Add-on Streams + AI)
         if (showVodDetailModal) {
             val enabledStreamAddonCount = remember(vodAddons) {
                 vodAddons.count { it.isEnabled && it.supportsStream }
@@ -520,7 +595,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
-        // 7. Add-on `/configure` Dialog (Embedded intercepting WebView on Mobile / QR Bridge on Google TV)
+        // 8. Add-on `/configure` Dialog (Embedded intercepting WebView on Mobile / QR Bridge on Google TV)
         configuringAddon?.let { cfgAddon ->
             AddonConfigureDialog(
                 addon = cfgAddon,
@@ -532,7 +607,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
-        // 8. "¿De qué trata? (IA)" Dialog + Low Storage Torrent Guard Dialog
+        // 9. "Resumen IA sin spoilers" Dialog + Low Storage Torrent Guard Dialog
         if (showWhatIsItAboutDialog) {
             WhatIsItAboutAiDialog(
                 info = whatIsItAboutInfo,
@@ -552,7 +627,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
-        // 9. M3U Detail, Voice Dictation, QR Magic, Parental PIN, Mood Roulette, AI Explainer & Auto-Updater
+        // 10. M3U Detail, Voice Dictation, QR Magic, Parental PIN, Mood Roulette, AI Explainer & Auto-Updater
         detailItem?.let { item ->
             val savedPos = watchProgressMap[item.streamKey]
                 ?.takeIf { !it.isCompleted }
@@ -631,14 +706,14 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
-        // 10. Floating Liquid Glass Toast Notification
+        // 11. Floating Cyber-Orbital Toast Notification
         AnimatedVisibility(
             visible = toastMessage != null,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .padding(bottom = if (useSideRail) 24.dp else 88.dp)
+                .padding(bottom = if (useSideRail) 24.dp else 94.dp)
         ) {
             GlassPanel(shape = RoundedCornerShape(50), extraOpacityBoost = 0.50f) {
                 Text(
@@ -663,11 +738,22 @@ private fun DestinationHost(
     val weatherInfo by viewModel.weatherInfo.collectAsStateWithLifecycle()
     val sources by viewModel.sources.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+    val isCleaningM3uWithAi by viewModel.isCleaningM3uWithAi.collectAsStateWithLifecycle()
 
     val liveCount by viewModel.liveCount.collectAsStateWithLifecycle()
     val movieCount by viewModel.movieCount.collectAsStateWithLifecycle()
     val seriesCount by viewModel.seriesCount.collectAsStateWithLifecycle()
     val deadCount by viewModel.deadChannelCount.collectAsStateWithLifecycle()
+
+    val heroShowcaseItems by viewModel.heroShowcaseItems.collectAsStateWithLifecycle()
+    val forYouTodayRow by viewModel.forYouTodayRow.collectAsStateWithLifecycle()
+    val globalSmartFolders by viewModel.globalSmartFolderSummaries.collectAsStateWithLifecycle()
+    val liveSmartFolders by viewModel.liveSmartFolderSummaries.collectAsStateWithLifecycle()
+    val selectedLiveSmartFolder by viewModel.selectedLiveSmartFolder.collectAsStateWithLifecycle()
+    val exploreSubTab by viewModel.exploreSubTab.collectAsStateWithLifecycle()
+    val openedExploreFolder by viewModel.openedExploreFolder.collectAsStateWithLifecycle()
+    val allActiveMediaItems by viewModel.allActiveMediaItems.collectAsStateWithLifecycle()
+    val recentStreamKeys by viewModel.recentStreamKeys.collectAsStateWithLifecycle()
 
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
@@ -713,6 +799,7 @@ private fun DestinationHost(
 
     val vodAddons by viewModel.vodAddons.collectAsStateWithLifecycle()
     val addonDiagnostics by viewModel.addonDiagnostics.collectAsStateWithLifecycle()
+    val addonQuickPing by viewModel.addonQuickPing.collectAsStateWithLifecycle()
     val testingAddonId by viewModel.testingAddonId.collectAsStateWithLifecycle()
     val isInstallingAddon by viewModel.isInstallingAddon.collectAsStateWithLifecycle()
     val focusAddonsTick by viewModel.focusAddonsInSettingsTick.collectAsStateWithLifecycle()
@@ -733,6 +820,12 @@ private fun DestinationHost(
             isAiSearching = isAiSearching,
             onAskAiSemanticSearch = { viewModel.runSemanticAiSearch() },
             onStartVoiceDictation = { onStartVoiceDictation(VoiceTargetScreen.HOME) },
+            heroItems = heroShowcaseItems,
+            forYouTodayItems = forYouTodayRow,
+            smartFolders = globalSmartFolders,
+            onPlayHero = { viewModel.playHeroShowcaseItem(it) },
+            onHeroDetailOrAi = { viewModel.openHeroDetailOrAiSummary(it) },
+            onOpenSmartFolder = { viewModel.openSmartFolderFromHome(it) },
             catalogAddons = enabledCatalogAddons,
             homeAddonRows = homeAddonRows,
             onOpenAddonHub = { viewModel.openAddonHub(it) },
@@ -756,6 +849,12 @@ private fun DestinationHost(
         )
 
         AppDestination.LIVE_TV -> LiveTvScreen(
+            smartFolders = liveSmartFolders,
+            selectedSmartFolder = selectedLiveSmartFolder,
+            onSelectSmartFolder = { viewModel.selectLiveSmartFolder(it) },
+            viewMode = settings.channelViewMode,
+            onSelectViewMode = { viewModel.setChannelViewMode(it) },
+            recentStreamKeys = recentStreamKeys,
             categories = liveCategories,
             selectedCategory = selectedLiveCat,
             viewingDeadFolder = viewingDeadFolder,
@@ -774,69 +873,80 @@ private fun DestinationHost(
             isCategoryLocked = { viewModel.isCategoryLocked(MediaType.LIVE, it) }
         )
 
-        AppDestination.MOVIES -> MoviesScreen(
-            sectionFilter = movieSectionFilter,
-            onSelectSectionFilter = { viewModel.selectMovieSectionFilter(it) },
+        AppDestination.EXPLORE,
+        AppDestination.MOVIES,
+        AppDestination.SERIES,
+        AppDestination.SOURCES -> ExploreScreen(
+            activeSubTab = exploreSubTab,
+            onSelectSubTab = { viewModel.selectExploreSubTab(it) },
+            smartFolders = globalSmartFolders,
+            openedFolder = openedExploreFolder,
+            onOpenFolder = { viewModel.openExploreSmartFolder(it) },
+            viewMode = settings.channelViewMode,
+            onSelectViewMode = { viewModel.setChannelViewMode(it) },
+            allActiveM3uItems = allActiveMediaItems,
+            recentStreamKeys = recentStreamKeys,
             catalogAddons = enabledCatalogAddons,
             onOpenAddonHub = { viewModel.openAddonHub(it) },
-            onStartVoiceDictation = { onStartVoiceDictation(VoiceTargetScreen.MOVIES) },
-            catalogRows = movieCatalogRows,
-            isLoadingCatalog = isLoadingMovieCatalog,
-            catalogSearchQuery = movieCatalogSearch,
-            onCatalogSearchChange = { viewModel.setMovieCatalogSearch(it) },
-            catalogSearchResults = movieCatalogSearchResults,
-            onRefreshCatalog = { viewModel.refreshCatalog(MediaType.MOVIE, force = true) },
-            onOpenCatalogItem = { viewModel.openVodCatalogItem(it) },
-            onGoToAddonSettings = { viewModel.navigateToVodAddonSettings() },
-            watchlistItems = movieWatchlist,
-            categories = movieCategories,
-            selectedCategory = selectedMovieCat,
+            onStartVoiceDictation = { sub ->
+                val target = when (sub) {
+                    ExploreSubTab.SERIES -> VoiceTargetScreen.SERIES
+                    ExploreSubTab.MOVIES -> VoiceTargetScreen.MOVIES
+                    else -> VoiceTargetScreen.ZUEKO_AI
+                }
+                onStartVoiceDictation(target)
+            },
+            movieSectionFilter = movieSectionFilter,
+            onSelectMovieSectionFilter = { viewModel.selectMovieSectionFilter(it) },
+            movieCatalogRows = movieCatalogRows,
+            isLoadingMovieCatalog = isLoadingMovieCatalog,
+            movieCatalogSearch = movieCatalogSearch,
+            onMovieCatalogSearchChange = { viewModel.setMovieCatalogSearch(it) },
+            movieCatalogSearchResults = movieCatalogSearchResults,
+            onRefreshMovieCatalog = { viewModel.refreshCatalog(MediaType.MOVIE, force = true) },
+            movieWatchlist = movieWatchlist,
+            movieCategories = movieCategories,
+            selectedMovieCategory = selectedMovieCat,
             movies = movies,
-            onSelectCategory = { viewModel.selectMovieCategory(it) },
-            onOpenMovieDetail = { viewModel.openItemDetail(it) },
-            isCategoryLocked = { viewModel.isCategoryLocked(MediaType.MOVIE, it) }
-        )
-
-        AppDestination.SERIES -> SeriesScreen(
-            sectionFilter = seriesSectionFilter,
-            onSelectSectionFilter = { viewModel.selectSeriesSectionFilter(it) },
-            catalogAddons = enabledCatalogAddons,
-            onOpenAddonHub = { viewModel.openAddonHub(it) },
-            onStartVoiceDictation = { onStartVoiceDictation(VoiceTargetScreen.SERIES) },
-            catalogRows = seriesCatalogRows,
-            isLoadingCatalog = isLoadingSeriesCatalog,
-            catalogSearchQuery = seriesCatalogSearch,
-            onCatalogSearchChange = { viewModel.setSeriesCatalogSearch(it) },
-            catalogSearchResults = seriesCatalogSearchResults,
-            onRefreshCatalog = { viewModel.refreshCatalog(MediaType.SERIES, force = true) },
-            onOpenCatalogItem = { viewModel.openVodCatalogItem(it) },
-            onGoToAddonSettings = { viewModel.navigateToVodAddonSettings() },
-            watchlistItems = seriesWatchlist,
-            categories = seriesCategories,
-            selectedCategory = selectedSeriesCat,
+            onSelectMovieCategory = { viewModel.selectMovieCategory(it) },
+            seriesSectionFilter = seriesSectionFilter,
+            onSelectSeriesSectionFilter = { viewModel.selectSeriesSectionFilter(it) },
+            seriesCatalogRows = seriesCatalogRows,
+            isLoadingSeriesCatalog = isLoadingSeriesCatalog,
+            seriesCatalogSearch = seriesCatalogSearch,
+            onSeriesCatalogSearchChange = { viewModel.setSeriesCatalogSearch(it) },
+            seriesCatalogSearchResults = seriesCatalogSearchResults,
+            onRefreshSeriesCatalog = { viewModel.refreshCatalog(MediaType.SERIES, force = true) },
+            seriesWatchlist = seriesWatchlist,
+            seriesCategories = seriesCategories,
+            selectedSeriesCategory = selectedSeriesCat,
             seriesGroups = seriesGroups,
-            activeGroup = activeSeriesGroup,
-            episodes = activeSeriesEpisodes,
+            activeSeriesGroup = activeSeriesGroup,
+            activeSeriesEpisodes = activeSeriesEpisodes,
             watchProgressMap = watchProgressMap,
-            onSelectCategory = { viewModel.selectSeriesCategory(it) },
+            onSelectSeriesCategory = { viewModel.selectSeriesCategory(it) },
             onOpenSeriesGroup = { viewModel.openSeriesGroup(it) },
             onCloseSeriesGroup = { viewModel.closeSeriesGroup() },
-            onPlayEpisode = { viewModel.playMediaItem(it) },
             onToggleEpisodeWatched = { ep, w -> viewModel.toggleEpisodeWatched(ep, w) },
-            isCategoryLocked = { viewModel.isCategoryLocked(MediaType.SERIES, it) }
-        )
-
-        AppDestination.SOURCES -> SourcesScreen(
             sources = sources,
             isSyncing = isSyncing,
+            isCleaningM3uWithAi = isCleaningM3uWithAi,
             onOpenQrMagic = { viewModel.startQrMagicServer() },
             onAddM3uUrl = { n, u, epg, ua, cua, hrs -> viewModel.addM3uUrl(n, u, epg, ua, cua, hrs) },
             onAddM3uFile = { n, uri, ua, cua -> viewModel.addM3uFile(n, uri, ua, cua) },
             onSyncSource = { viewModel.syncSingleSource(it) },
+            onToggleEnableSource = { viewModel.toggleSourceEnabled(it) },
             onToggleLockSource = { src ->
                 viewModel.requireParentalUnlock { viewModel.toggleSourceParentalLock(src) }
             },
             onDeleteSource = { viewModel.deleteSource(it) },
+            onAutoCleanM3uWithAi = { viewModel.autoCleanM3uWithAi() },
+            onOpenVodCatalogItem = { viewModel.openVodCatalogItem(it) },
+            onGoToAddonSettings = { viewModel.navigateToVodAddonSettings() },
+            onPlayM3uItem = { viewModel.playMediaItem(it) },
+            onOpenM3uDetail = { viewModel.openItemDetail(it) },
+            onToggleFavoriteM3u = { viewModel.toggleFavorite(it) },
+            isCategoryLocked = { type, cat -> viewModel.isCategoryLocked(type, cat) },
             onShowToast = { viewModel.emitToast(it) }
         )
 
@@ -844,6 +954,7 @@ private fun DestinationHost(
             settings = settings,
             vodAddons = vodAddons,
             addonDiagnostics = addonDiagnostics,
+            addonQuickPing = addonQuickPing,
             testingAddonId = testingAddonId,
             isInstallingAddon = isInstallingAddon,
             focusVodAddonsTrigger = focusAddonsTick,
@@ -859,6 +970,8 @@ private fun DestinationHost(
             onSelectTorrentMaxPeers = { viewModel.setTorrentMaxPeers(it) },
             onClearTorrentCacheNow = { viewModel.clearTorrentCacheNow() },
             onRefreshTorrentCacheSize = { viewModel.refreshTorrentCacheSize() },
+            onValidateAddonUrlPing = { viewModel.validateAddonManifestPing(it) },
+            onToggleDirectHttpOnlyAddons = { viewModel.setDirectHttpOnlyAddons(it) },
             onInstallVodAddon = { viewModel.installVodAddon(it) },
             onToggleVodAddon = { id, enabled -> viewModel.toggleVodAddon(id, enabled) },
             onMoveVodAddonOrder = { id, up -> viewModel.moveVodAddonOrder(id, up) },
@@ -902,70 +1015,191 @@ private fun DestinationHost(
 private fun iconForDestination(dest: AppDestination): ImageVector = when (dest) {
     AppDestination.HOME -> Icons.Default.Home
     AppDestination.LIVE_TV -> ZuekoIcons.LiveTv
+    AppDestination.EXPLORE -> ZuekoIcons.CompassExplore
     AppDestination.MOVIES -> ZuekoIcons.Movie
     AppDestination.SERIES -> ZuekoIcons.Series
     AppDestination.SOURCES -> ZuekoIcons.Playlists
     AppDestination.SETTINGS -> Icons.Default.Settings
 }
 
+/**
+ * Android TV / Horizontal Collapsible Cyber-Orbital Side Rail:
+ * Features neon focus rings (`#A855F7` -> `#38BDF8`), smooth spring width transition,
+ * automatic expansion on D-Pad focus, and 3D Saturn logo header.
+ */
 @Composable
-private fun LiquidSideNavigation(
+private fun CyberOrbitalSideRail(
     destinations: List<AppDestination>,
     selected: AppDestination,
-    onSelect: (AppDestination) -> Unit
+    onSelect: (AppDestination) -> Unit,
+    onOpenZuekoAi: () -> Unit
 ) {
-    val accent = LocalDynamicAccentColor.current
-    GlassPanel(
+    val isTv = LocalIsTvDevice.current
+    var pinnedExpanded by remember { mutableStateOf(!isTv) }
+    var railHasFocus by remember { mutableStateOf(false) }
+    val isExpanded = pinnedExpanded || railHasFocus
+
+    val railWidth by animateDpAsState(
+        targetValue = if (isExpanded) 216.dp else 82.dp,
+        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+        label = "orbital_rail_width"
+    )
+    val railShape = RoundedCornerShape(26.dp)
+
+    Box(
         modifier = Modifier
             .fillMaxHeight()
-            .width(205.dp)
-            .padding(12.dp),
-        shape = RoundedCornerShape(24.dp),
-        extraOpacityBoost = 0.08f
+            .width(railWidth)
+            .padding(10.dp)
+            .shadow(16.dp, railShape, clip = false, ambientColor = ZuekoViolet, spotColor = ZuekoSky)
+            .clip(railShape)
+            .background(ZuekoCyberGlass.copy(alpha = 0.90f))
+            .border(
+                width = 1.2.dp,
+                brush = Brush.verticalGradient(
+                    listOf(
+                        ZuekoViolet.copy(alpha = 0.72f),
+                        ZuekoSky.copy(alpha = 0.65f),
+                        ZuekoViolet.copy(alpha = 0.35f)
+                    )
+                ),
+                shape = railShape
+            )
+            .onFocusChanged { railHasFocus = it.hasFocus }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+                .padding(horizontal = 10.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Image(
-                painter = painterResource(id = R.drawable.zueko_logo),
-                contentDescription = "ZUEKO TV",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(54.dp)
-                    .padding(horizontal = 4.dp, vertical = 2.dp)
-            )
-            Spacer(Modifier.height(4.dp))
-
-            destinations.forEach { dest ->
-                val isSel = selected == dest
-                GlassFocusableCard(
-                    onClick = { onSelect(dest) },
-                    selected = isSel,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) { isFocused ->
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 11.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Icon(
-                            imageVector = iconForDestination(dest),
-                            contentDescription = dest.label,
-                            tint = if (isSel || isFocused) accent else ZuekoTextSecondary,
-                            modifier = Modifier.size(20.dp)
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (isExpanded) Arrangement.SpaceBetween else Arrangement.Center
+                ) {
+                    Image(
+                        painter = painterResource(id = R.drawable.zueko_logo),
+                        contentDescription = "ZUEKO TV",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .height(if (isExpanded) 48.dp else 36.dp)
+                            .weight(1f, fill = false)
+                    )
+                    if (isExpanded) {
+                        GlassIconButton(
+                            icon = if (pinnedExpanded) ZuekoIcons.SidebarCollapse else ZuekoIcons.SidebarExpand,
+                            contentDescription = "Colapsar o Fijar Rail",
+                            tint = ZuekoSky,
+                            buttonSize = 32.dp,
+                            iconSize = 16.dp,
+                            onClick = { pinnedExpanded = !pinnedExpanded }
                         )
+                    }
+                }
+
+                Spacer(Modifier.height(4.dp))
+
+                destinations.forEach { dest ->
+                    val isSel = selected == dest
+                    GlassFocusableCard(
+                        onClick = { onSelect(dest) },
+                        selected = isSel,
+                        shape = RoundedCornerShape(18.dp),
+                        focusScale = 1.05f,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { isFocused ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = if (isExpanded) 12.dp else 0.dp, vertical = 11.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = if (isExpanded) Arrangement.Start else Arrangement.Center
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (isSel || isFocused) {
+                                            Brush.linearGradient(
+                                                listOf(
+                                                    ZuekoViolet.copy(alpha = 0.35f),
+                                                    ZuekoSky.copy(alpha = 0.35f)
+                                                )
+                                            )
+                                        } else {
+                                            Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
+                                        }
+                                    )
+                                    .then(
+                                        if (isSel || isFocused) {
+                                            Modifier.border(
+                                                width = 1.4.dp,
+                                                brush = Brush.linearGradient(listOf(ZuekoViolet, ZuekoSky)),
+                                                shape = CircleShape
+                                            )
+                                        } else Modifier
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = iconForDestination(dest),
+                                    contentDescription = dest.label,
+                                    tint = if (isSel || isFocused) Color.White else ZuekoTextSecondary,
+                                    modifier = Modifier.size(19.dp)
+                                )
+                            }
+                            if (isExpanded) {
+                                Spacer(Modifier.width(10.dp))
+                                Text(
+                                    text = dest.label,
+                                    color = if (isSel || isFocused) Color.White else ZuekoTextSecondary,
+                                    fontWeight = if (isSel || isFocused) FontWeight.ExtraBold else FontWeight.Medium,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Bottom Orbital Zueko AI quick button inside Rail
+            GlassFocusableCard(
+                onClick = onOpenZuekoAi,
+                shape = RoundedCornerShape(18.dp),
+                focusScale = 1.05f,
+                modifier = Modifier.fillMaxWidth()
+            ) { isFocused ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = if (isExpanded) 12.dp else 0.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = if (isExpanded) Arrangement.Start else Arrangement.Center
+                ) {
+                    Icon(
+                        imageVector = ZuekoIcons.SaturnOrb,
+                        contentDescription = "Zueko AI",
+                        tint = if (isFocused) Color.White else ZuekoSky,
+                        modifier = Modifier.size(21.dp)
+                    )
+                    if (isExpanded) {
                         Spacer(Modifier.width(10.dp))
                         Text(
-                            text = dest.label,
-                            color = if (isSel || isFocused) Color.White else ZuekoTextSecondary,
-                            fontWeight = if (isSel || isFocused) FontWeight.Bold else FontWeight.Medium,
+                            text = "Zueko AI",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
                             fontSize = 13.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = 1
                         )
                     }
                 }
@@ -974,54 +1208,67 @@ private fun LiquidSideNavigation(
     }
 }
 
+/**
+ * Mobile Translucent Floating Capsule Dock with 4 clear sections:
+ * Inicio, TV en Vivo, Explorar, Ajustes.
+ */
 @Composable
-private fun LiquidBottomNavigation(
+private fun CyberOrbitalFloatingDock(
     destinations: List<AppDestination>,
     selected: AppDestination,
-    onSelect: (AppDestination) -> Unit
+    onSelect: (AppDestination) -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val accent = LocalDynamicAccentColor.current
-    GlassPanel(
-        modifier = Modifier
+    val capsuleShape = RoundedCornerShape(50)
+    Box(
+        modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 10.dp, vertical = 8.dp),
-        shape = RoundedCornerShape(22.dp),
-        extraOpacityBoost = 0.22f
+            .shadow(20.dp, capsuleShape, clip = false, ambientColor = ZuekoViolet, spotColor = ZuekoSky)
+            .clip(capsuleShape)
+            .background(ZuekoCyberGlassElevated.copy(alpha = 0.92f))
+            .border(
+                width = 1.3.dp,
+                brush = Brush.horizontalGradient(
+                    listOf(
+                        ZuekoViolet.copy(alpha = 0.78f),
+                        ZuekoSky.copy(alpha = 0.78f),
+                        ZuekoViolet.copy(alpha = 0.55f)
+                    )
+                ),
+                shape = capsuleShape
+            )
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 6.dp, vertical = 6.dp),
+                .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceEvenly,
             verticalAlignment = Alignment.CenterVertically
         ) {
             destinations.forEach { dest ->
                 val isSel = selected == dest
-                val shortLabel = when (dest) {
-                    AppDestination.LIVE_TV -> "En Vivo"
-                    else -> dest.label
-                }
                 GlassFocusableCard(
                     onClick = { onSelect(dest) },
                     selected = isSel,
-                    shape = RoundedCornerShape(14.dp),
-                    focusScale = 1.03f
+                    shape = RoundedCornerShape(50),
+                    focusScale = 1.04f
                 ) { isFocused ->
-                    Column(
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally
+                    Row(
+                        modifier = Modifier.padding(horizontal = if (isSel) 14.dp else 11.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
                             imageVector = iconForDestination(dest),
-                            contentDescription = shortLabel,
-                            tint = if (isSel || isFocused) accent else ZuekoTextSecondary,
+                            contentDescription = dest.label,
+                            tint = if (isSel || isFocused) ZuekoSky else ZuekoTextSecondary,
                             modifier = Modifier.size(19.dp)
                         )
                         Text(
-                            text = shortLabel,
+                            text = dest.label,
                             color = if (isSel || isFocused) Color.White else ZuekoTextSecondary,
-                            fontSize = 10.sp,
-                            fontWeight = if (isSel || isFocused) FontWeight.Bold else FontWeight.Normal,
+                            fontSize = 11.sp,
+                            fontWeight = if (isSel || isFocused) FontWeight.ExtraBold else FontWeight.Medium,
                             maxLines = 1
                         )
                     }

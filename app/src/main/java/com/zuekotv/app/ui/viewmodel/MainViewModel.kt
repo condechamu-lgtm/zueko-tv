@@ -17,13 +17,17 @@ import com.zuekotv.app.data.local.VodWatchlistEntity
 import com.zuekotv.app.data.local.WatchProgressEntity
 import com.zuekotv.app.data.model.AddonCatalogSpec
 import com.zuekotv.app.data.model.AddonDiagnosticResult
+import com.zuekotv.app.data.model.AddonQuickPingState
 import com.zuekotv.app.data.model.AiSemanticTitleSuggestion
 import com.zuekotv.app.data.model.AiWhatIsItAboutInfo
 import com.zuekotv.app.data.model.BufferProfile
 import com.zuekotv.app.data.model.BundledWallpaper
+import com.zuekotv.app.data.model.ChannelViewMode
 import com.zuekotv.app.data.model.DeviceUiMode
+import com.zuekotv.app.data.model.ExploreSubTab
 import com.zuekotv.app.data.model.ExternalSubtitleTrack
 import com.zuekotv.app.data.model.GroqMoodChip
+import com.zuekotv.app.data.model.HeroShowcaseItem
 import com.zuekotv.app.data.model.LowStorageTorrentPrompt
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.PlaybackRequest
@@ -33,6 +37,8 @@ import com.zuekotv.app.data.model.PresetWallpaper
 import com.zuekotv.app.data.model.RandomWallpaperInterval
 import com.zuekotv.app.data.model.RouletteFilterMode
 import com.zuekotv.app.data.model.RoulettePick
+import com.zuekotv.app.data.model.SmartFolderKind
+import com.zuekotv.app.data.model.SmartFolderSummary
 import com.zuekotv.app.data.model.SubtitleBgOption
 import com.zuekotv.app.data.model.SubtitleColorOption
 import com.zuekotv.app.data.model.SubtitleSizeOption
@@ -52,6 +58,7 @@ import com.zuekotv.app.data.stremio.VodCatalogAddonEngine
 import com.zuekotv.app.data.torrent.TorrentStreamEngine
 import com.zuekotv.app.data.weather.WeatherService
 import com.zuekotv.app.util.QrCodeGenerator
+import com.zuekotv.app.util.SmartFolderClassifier
 import com.zuekotv.app.util.SystemStorageAndMonitorHelper
 import com.zuekotv.app.util.VoiceDictationController
 import com.zuekotv.app.util.WallpaperCacheManager
@@ -82,21 +89,28 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
+import java.util.Calendar
 import java.util.Locale
 
 enum class AppDestination(val label: String) {
     HOME("Inicio"),
     LIVE_TV("TV en Vivo"),
+    EXPLORE("Explorar"),
+    SETTINGS("Ajustes"),
     MOVIES("Películas"),
     SERIES("Series"),
-    SOURCES("Listas"),
-    SETTINGS("Ajustes")
+    SOURCES("Listas");
+
+    companion object {
+        val PRIMARY_DOCK_TABS = listOf(HOME, LIVE_TV, EXPLORE, SETTINGS)
+    }
 }
 
 enum class VoiceTargetScreen {
     HOME,
     MOVIES,
-    SERIES
+    SERIES,
+    ZUEKO_AI
 }
 
 data class ChannelEpgNowNext(
@@ -583,6 +597,240 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _weatherInfo = MutableStateFlow<WeatherInfo?>(null)
     val weatherInfo: StateFlow<WeatherInfo?> = _weatherInfo.asStateFlow()
 
+    // --- v1.1.0 Cyber-Orbital Smart Folders, Explore Hub, Hero Banner, "Para ti hoy", Addon Ping & Zueko AI ---
+    val allActiveMediaItems: StateFlow<List<MediaItemEntity>> = repo.activeMediaItemsFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val recentStreamKeys: StateFlow<Set<String>> = combine(
+        repo.allWatchProgressFlow,
+        settings.map { it.lastLiveStreamKey to it.previousLiveStreamKey }.distinctUntilChanged()
+    ) { progressList, (lastLive, prevLive) ->
+        buildSet {
+            if (lastLive.isNotBlank()) add(lastLive)
+            if (prevLive.isNotBlank()) add(prevLive)
+            progressList.take(35).forEach { add(it.streamKey) }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    private val _selectedLiveSmartFolder = MutableStateFlow<SmartFolderKind?>(null)
+    val selectedLiveSmartFolder: StateFlow<SmartFolderKind?> = _selectedLiveSmartFolder.asStateFlow()
+
+    private val _exploreSubTab = MutableStateFlow(ExploreSubTab.FOLDERS_3D)
+    val exploreSubTab: StateFlow<ExploreSubTab> = _exploreSubTab.asStateFlow()
+
+    private val _openedExploreFolder = MutableStateFlow<SmartFolderKind?>(null)
+    val openedExploreFolder: StateFlow<SmartFolderKind?> = _openedExploreFolder.asStateFlow()
+
+    val liveSmartFolderSummaries: StateFlow<List<SmartFolderSummary>> = combine(
+        allActiveMediaItems,
+        recentStreamKeys,
+        deadChannelCount
+    ) { items, recents, deadCnt ->
+        val liveOnly = items.filter { it.mediaType == MediaType.LIVE }
+        val health = if (liveOnly.size + deadCnt > 0) {
+            (liveOnly.size.toFloat() / (liveOnly.size + deadCnt).toFloat()).coerceIn(0.65f, 1.0f)
+        } else 1.0f
+        SmartFolderKind.entries.map { kind ->
+            val cnt = liveOnly.count { SmartFolderClassifier.matchesSmartFolder(it, kind, recents) }
+            SmartFolderSummary(
+                kind = kind,
+                totalCount = cnt,
+                activeHealthFraction = if (cnt > 0) health else 0.15f,
+                statusText = if (cnt > 0) "Señal activa" else "Lista"
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val globalSmartFolderSummaries: StateFlow<List<SmartFolderSummary>> = combine(
+        allActiveMediaItems,
+        recentStreamKeys,
+        _movieCatalogRows,
+        _seriesCatalogRows,
+        vodWatchlist
+    ) { m3uItems, recents, mRows, sRows, wl ->
+        val vodCardsCount = (mRows.sumOf { it.items.size } + sRows.sumOf { it.items.size }).coerceAtMost(120)
+        SmartFolderKind.entries.map { kind ->
+            val m3uMatches = m3uItems.count { SmartFolderClassifier.matchesSmartFolder(it, kind, recents) }
+            val vodBonus = when (kind) {
+                SmartFolderKind.FAVORITES -> wl.size
+                SmartFolderKind.MOVIES_SERIES -> vodCardsCount
+                SmartFolderKind.ALL_LISTS -> vodCardsCount
+                else -> 0
+            }
+            val total = m3uMatches + vodBonus
+            SmartFolderSummary(
+                kind = kind,
+                totalCount = total,
+                activeHealthFraction = if (total > 0) 1.0f else 0.18f,
+                statusText = if (total > 0) "En línea" else "Disponible"
+            )
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val heroShowcaseItems: StateFlow<List<HeroShowcaseItem>> = combine(
+        continueWatching,
+        _homeAddonRows,
+        _movieCatalogRows,
+        _seriesCatalogRows,
+        allActiveMediaItems
+    ) { cw, addonRows, movieRows, seriesRows, m3uItems ->
+        val out = ArrayList<HeroShowcaseItem>(6)
+        val seenKeys = HashSet<String>()
+
+        // 1. Top "Continuar viendo" item
+        cw.firstOrNull()?.let { wp ->
+            val key = "hero_cw_${wp.streamKey}"
+            if (seenKeys.add(key)) {
+                out.add(
+                    HeroShowcaseItem(
+                        key = key,
+                        title = wp.seriesName.ifBlank { wp.title },
+                        synopsis = wp.subtitle.ifBlank { "Continúa exactamente donde lo dejaste en un clic." },
+                        backdropUrl = wp.backdropUrl.ifBlank { wp.logoUrl },
+                        posterUrl = wp.logoUrl,
+                        mediaType = wp.mediaType,
+                        qualityBadge = "1080p",
+                        languageBadge = "LATINO",
+                        extraBadge = "CONTINUAR VIENDO",
+                        vodCard = wp.imdbId.takeIf { it.isNotBlank() }?.let { id ->
+                            VodCatalogCardItem(
+                                id = id,
+                                imdbId = id.takeIf { it.startsWith("tt") }.orEmpty(),
+                                rawCatalogType = wp.rawType,
+                                mediaType = wp.mediaType,
+                                title = wp.seriesName.ifBlank { wp.title },
+                                posterUrl = wp.logoUrl,
+                                backdropUrl = wp.backdropUrl,
+                                sourceAddonId = wp.sourceAddonId
+                            )
+                        },
+                        m3uStreamKey = if (wp.imdbId.isBlank()) wp.streamKey else ""
+                    )
+                )
+            }
+        }
+
+        // 2. Top Addon & Catalog Featured Movies / Series
+        val featuredCards = (addonRows.flatMap { it.items.take(2) } +
+            movieRows.flatMap { it.items.take(3) } +
+            seriesRows.flatMap { it.items.take(2) })
+            .filter { it.backdropUrl.isNotBlank() || it.posterUrl.isNotBlank() }
+
+        for (card in featuredCards) {
+            if (out.size >= 5) break
+            val k = "hero_vod_${card.primaryMetaId}"
+            if (seenKeys.add(k)) {
+                out.add(
+                    HeroShowcaseItem(
+                        key = k,
+                        title = card.title,
+                        synopsis = card.synopsis.ifBlank {
+                            listOfNotNull(
+                                card.genre.takeIf { it.isNotBlank() },
+                                card.year.takeIf { it.isNotBlank() }?.let { "Estreno $it" },
+                                card.sourceAddonName.takeIf { it.isNotBlank() }
+                            ).joinToString(" • ")
+                        },
+                        backdropUrl = card.backdropUrl.ifBlank { card.posterUrl },
+                        posterUrl = card.posterUrl,
+                        mediaType = card.mediaType,
+                        qualityBadge = "4K / 1080p",
+                        languageBadge = "LATINO",
+                        extraBadge = card.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }.orEmpty(),
+                        vodCard = card
+                    )
+                )
+            }
+        }
+
+        // 3. Featured Live TV Channel (when available)
+        m3uItems.firstOrNull { it.mediaType == MediaType.LIVE && !it.isDeadSignal }?.let { live ->
+            if (out.size < 6) {
+                val clean = live.cleanTitle.ifBlank { live.title }
+                out.add(
+                    HeroShowcaseItem(
+                        key = "hero_live_${live.streamKey}",
+                        title = clean,
+                        synopsis = "Canal en vivo disponible en tu lista (${live.category}). Reproducción instantánea.",
+                        backdropUrl = live.backdropUrl.ifBlank { live.logoUrl },
+                        posterUrl = live.logoUrl,
+                        mediaType = MediaType.LIVE,
+                        qualityBadge = "FHD",
+                        languageBadge = "EN VIVO",
+                        extraBadge = live.category,
+                        m3uStreamKey = live.streamKey
+                    )
+                )
+            }
+        }
+
+        out
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val forYouTodayRow: StateFlow<List<VodCatalogCardItem>> = combine(
+        continueWatching,
+        _homeAddonRows,
+        _movieCatalogRows,
+        _seriesCatalogRows
+    ) { cw, addonRows, movieRows, seriesRows ->
+        val hour = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
+        val prefersSeries = cw.firstOrNull()?.mediaType == MediaType.SERIES
+        val timeTag = when {
+            hour in 5..11 -> "Ideal para tu mañana"
+            hour in 12..18 -> "Destacado para esta tarde"
+            else -> "Recomendado para esta noche"
+        }
+        val watchedIds = cw.mapNotNull { it.imdbId.takeIf { id -> id.isNotBlank() } }.toHashSet()
+        val orderedPool = if (prefersSeries) {
+            addonRows.flatMap { it.items.take(4) } + seriesRows.flatMap { it.items.take(6) } + movieRows.flatMap { it.items.take(6) }
+        } else {
+            addonRows.flatMap { it.items.take(4) } + movieRows.flatMap { it.items.take(7) } + seriesRows.flatMap { it.items.take(5) }
+        }
+
+        val picked = ArrayList<VodCatalogCardItem>(14)
+        val seen = HashSet<String>()
+        for (item in orderedPool) {
+            if (picked.size >= 14) break
+            val id = item.primaryMetaId
+            if (id.isNotBlank() && !watchedIds.contains(id) && seen.add(id)) {
+                picked.add(
+                    item.copy(
+                        aiReason = if (cw.isNotEmpty()) "✨ Porque viste ${cw.first().seriesName.ifBlank { cw.first().title }.take(22)}" else "✨ $timeTag"
+                    )
+                )
+            }
+        }
+        picked
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _addonQuickPing = MutableStateFlow(AddonQuickPingState())
+    val addonQuickPing: StateFlow<AddonQuickPingState> = _addonQuickPing.asStateFlow()
+    private var addonPingJob: Job? = null
+
+    private val _isCleaningM3uWithAi = MutableStateFlow(false)
+    val isCleaningM3uWithAi: StateFlow<Boolean> = _isCleaningM3uWithAi.asStateFlow()
+
+    // --- Floating Orbital "Zueko AI" Transverse Assistant State ---
+    private val _showZuekoAiModal = MutableStateFlow(false)
+    val showZuekoAiModal: StateFlow<Boolean> = _showZuekoAiModal.asStateFlow()
+
+    private val _zuekoAiQuery = MutableStateFlow("")
+    val zuekoAiQuery: StateFlow<String> = _zuekoAiQuery.asStateFlow()
+
+    private val _isLoadingZuekoAi = MutableStateFlow(false)
+    val isLoadingZuekoAi: StateFlow<Boolean> = _isLoadingZuekoAi.asStateFlow()
+
+    private val _zuekoAiAnswer = MutableStateFlow("")
+    val zuekoAiAnswer: StateFlow<String> = _zuekoAiAnswer.asStateFlow()
+
+    private val _zuekoAiMatchedM3u = MutableStateFlow<List<MediaItemEntity>>(emptyList())
+    val zuekoAiMatchedM3u: StateFlow<List<MediaItemEntity>> = _zuekoAiMatchedM3u.asStateFlow()
+
+    private val _zuekoAiMatchedVod = MutableStateFlow<List<VodCatalogCardItem>>(emptyList())
+    val zuekoAiMatchedVod: StateFlow<List<VodCatalogCardItem>> = _zuekoAiMatchedVod.asStateFlow()
+
+    private var zuekoAiJob: Job? = null
+
     private var startupRandomRotated = false
 
     init {
@@ -678,10 +926,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun navigateTo(dest: AppDestination) {
         _activeSeriesGroup.value = null
-        if (dest == AppDestination.LIVE_TV && settings.value.cineOnlyMode) {
-            _currentDestination.value = AppDestination.HOME
-        } else {
-            _currentDestination.value = dest
+        when (dest) {
+            AppDestination.LIVE_TV -> {
+                _currentDestination.value = if (settings.value.cineOnlyMode) AppDestination.HOME else AppDestination.LIVE_TV
+            }
+            AppDestination.MOVIES -> {
+                _exploreSubTab.value = ExploreSubTab.MOVIES
+                _currentDestination.value = AppDestination.EXPLORE
+            }
+            AppDestination.SERIES -> {
+                _exploreSubTab.value = ExploreSubTab.SERIES
+                _currentDestination.value = AppDestination.EXPLORE
+            }
+            AppDestination.SOURCES -> {
+                _exploreSubTab.value = ExploreSubTab.PLAYLISTS
+                _currentDestination.value = AppDestination.EXPLORE
+            }
+            AppDestination.EXPLORE -> {
+                _currentDestination.value = AppDestination.EXPLORE
+            }
+            else -> {
+                _currentDestination.value = dest
+            }
         }
     }
 
@@ -773,10 +1039,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             VoiceTargetScreen.MOVIES -> {
+                _exploreSubTab.value = ExploreSubTab.MOVIES
+                _currentDestination.value = AppDestination.EXPLORE
                 _movieCatalogSearch.value = clean
             }
             VoiceTargetScreen.SERIES -> {
+                _exploreSubTab.value = ExploreSubTab.SERIES
+                _currentDestination.value = AppDestination.EXPLORE
                 _seriesCatalogSearch.value = clean
+            }
+            VoiceTargetScreen.ZUEKO_AI -> {
+                _showZuekoAiModal.value = true
+                _zuekoAiQuery.value = clean
+                askZuekoAiOrbital(clean)
             }
         }
     }
@@ -1160,16 +1435,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 return@launch
             }
             _isLoadingVodStreams.value = true
-            val streams = runCatching {
-                repo.vodEngine.fetchStreamsForTarget(
+            val directOnly = settings.value.directHttpOnlyAddons
+            runCatching {
+                repo.vodEngine.observeStreamsForTargetFlow(
                     enabledAddons = enabledAddons,
                     mediaType = mediaType,
                     targetId = targetId,
                     rawCatalogType = rawCatalogType,
-                    sourceAddonId = sourceAddonId
-                )
-            }.getOrDefault(emptyList())
-            _activeVodStreams.value = streams
+                    sourceAddonId = sourceAddonId,
+                    directHttpOnly = directOnly
+                ).collect { progressiveSnapshot ->
+                    _activeVodStreams.value = progressiveSnapshot
+                }
+            }
             _isLoadingVodStreams.value = false
         }
     }
@@ -1210,10 +1488,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openWhatIsItAboutForActive() {
         val meta = _activeVodDetail.value ?: return
         val s = settings.value
-        if (!s.isGroqReady) return
         _showWhatIsItAboutDialog.value = true
-        _isLoadingWhatIsItAbout.value = true
         _whatIsItAboutError.value = ""
+        if (!s.isGroqReady) {
+            val localTags = meta.genres.split(',', '•', '/')
+                .map { it.trim() }
+                .filter { it.isNotBlank() }
+                .take(4)
+                .ifEmpty { listOf(meta.mediaType.label, meta.year.ifBlank { "Destacado" }) }
+            val cleanPremise = meta.synopsis.takeIf { it.isNotBlank() }
+                ?: "Título destacado de ${meta.mediaType.label} (${meta.year.ifBlank { "Catálogo" }}). Activa tu API Key gratuita de Groq en Ajustes para resúmenes generativos personalizados."
+            _isLoadingWhatIsItAbout.value = false
+            _whatIsItAboutInfo.value = AiWhatIsItAboutInfo(
+                title = meta.title,
+                premise = cleanPremise,
+                toneTags = localTags,
+                similarTitles = emptyList()
+            )
+            return
+        }
+        _isLoadingWhatIsItAbout.value = true
         _whatIsItAboutInfo.value = null
         viewModelScope.launch {
             repo.groqAiService.explainWhatIsItAbout(
@@ -3264,6 +3558,283 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _apkDownloadProgress.value = null
                 emitToast("Error descargando actualización: ${err.message}")
             }
+        }
+    }
+
+    // --- v1.1.0 Cyber-Orbital Actions: Smart Folders, Hero Banner, Addon Ping, In-Player Sources & Zueko AI ---
+
+    fun selectLiveSmartFolder(kind: SmartFolderKind?) {
+        _selectedLiveSmartFolder.value = kind
+        if (kind != null) {
+            _viewingDeadFolder.value = false
+        }
+    }
+
+    fun selectExploreSubTab(tab: ExploreSubTab) {
+        _exploreSubTab.value = tab
+    }
+
+    fun openExploreSmartFolder(kind: SmartFolderKind?) {
+        _openedExploreFolder.value = kind
+    }
+
+    fun openSmartFolderFromHome(kind: SmartFolderKind) {
+        _exploreSubTab.value = ExploreSubTab.FOLDERS_3D
+        _openedExploreFolder.value = kind
+        _currentDestination.value = AppDestination.EXPLORE
+    }
+
+    fun setChannelViewMode(mode: ChannelViewMode) {
+        viewModelScope.launch {
+            repo.settingsRepo.setChannelViewMode(mode)
+        }
+    }
+
+    fun setDirectHttpOnlyAddons(directOnly: Boolean) {
+        viewModelScope.launch {
+            repo.settingsRepo.setDirectHttpOnlyAddons(directOnly)
+            emitToast(
+                if (directOnly) "Prioridad HTTP Directo activada (torrents puros filtrados)"
+                else "Mostrando todas las fuentes (HTTP + Torrents)"
+            )
+            if (_activeVodDetail.value != null) {
+                refreshActiveVodStreams()
+            }
+        }
+    }
+
+    fun validateAddonManifestPing(rawUrl: String) {
+        addonPingJob?.cancel()
+        val trimmed = rawUrl.trim()
+        if (trimmed.isBlank()) {
+            _addonQuickPing.value = AddonQuickPingState()
+            return
+        }
+        _addonQuickPing.value = AddonQuickPingState(url = trimmed, isChecking = true)
+        addonPingJob = viewModelScope.launch {
+            val res = repo.vodEngine.quickValidateManifestPing(trimmed)
+            _addonQuickPing.value = res
+        }
+    }
+
+    fun selectStreamByIndexInActivePlayer(targetIndex: Int) {
+        val curReq = _activePlayback.value ?: return
+        if (targetIndex !in curReq.streamQueue.indices) return
+        val chosen = curReq.streamQueue[targetIndex]
+        emitToast("Cambiando a ${chosen.addonName} (${chosen.languageBadge} • ${chosen.qualityBadge})")
+
+        viewModelScope.launch {
+            val isTor = chosen.isTorrent &&
+                (chosen.infoHash.isNotBlank() || chosen.externalOrMagnetUri.startsWith("magnet:", true))
+            val rawTor = chosen.externalOrMagnetUri.ifBlank { chosen.infoHash }
+            val enrichedMagnet = if (isTor) {
+                TorrentStreamEngine.buildEnrichedMagnetUri(rawTor, chosen.trackerSources, embedFileIdx = chosen.fileIdx)
+            } else ""
+
+            if (isTor) {
+                repo.torrentEngine.startStream(
+                    magnetOrInfoHash = rawTor,
+                    extraTrackers = chosen.trackerSources,
+                    requestedFileIdx = chosen.fileIdx,
+                    maxPeers = settings.value.torrentMaxPeers
+                )
+            } else {
+                repo.torrentEngine.stopStream(cleanFiles = true)
+            }
+
+            val uaFromHeaders = chosen.requestHeaders.entries
+                .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
+                ?.value
+                ?.takeIf { it.isNotBlank() }
+                ?: UserAgentPreset.DEFAULT.agentString
+
+            val resumePos = watchProgressMap.value[curReq.streamKey]?.positionMs ?: curReq.startPositionMs
+            _activePlayback.value = curReq.copy(
+                streamUrl = if (isTor) enrichedMagnet else chosen.directUrl,
+                isTorrentStream = isTor,
+                torrentMagnetOrHash = enrichedMagnet,
+                torrentFileIdx = chosen.fileIdx,
+                torrentTrackers = chosen.trackerSources,
+                activeStreamIndex = targetIndex,
+                addonName = chosen.addonName,
+                userAgent = uaFromHeaders,
+                extraHeaders = chosen.requestHeaders,
+                startPositionMs = resumePos
+            )
+        }
+    }
+
+    fun playHeroShowcaseItem(hero: HeroShowcaseItem) {
+        if (hero.m3uStreamKey.isNotBlank()) {
+            viewModelScope.launch {
+                val item = repo.dao.getItemByKey(hero.m3uStreamKey)
+                if (item != null) {
+                    playMediaItem(item)
+                } else {
+                    continueWatching.value.firstOrNull { it.streamKey == hero.m3uStreamKey }?.let {
+                        playFromWatchProgress(it)
+                    }
+                }
+            }
+            return
+        }
+        val card = hero.vodCard ?: return
+        val cwMatch = continueWatching.value.firstOrNull {
+            it.imdbId == card.effectiveId || it.streamKey == card.primaryMetaId
+        }
+        if (cwMatch != null) {
+            playFromWatchProgress(cwMatch)
+        } else {
+            openVodCatalogItem(card)
+        }
+    }
+
+    fun openHeroDetailOrAiSummary(hero: HeroShowcaseItem) {
+        if (hero.vodCard != null) {
+            openVodCatalogItem(hero.vodCard)
+        } else if (hero.m3uStreamKey.isNotBlank()) {
+            viewModelScope.launch {
+                repo.dao.getItemByKey(hero.m3uStreamKey)?.let { item ->
+                    if (item.mediaType == MediaType.LIVE) {
+                        playMediaItem(item)
+                    } else {
+                        openItemDetail(item)
+                    }
+                }
+            }
+        }
+    }
+
+    fun toggleSourceEnabled(source: PlaylistSourceEntity) {
+        viewModelScope.launch {
+            val next = !source.isEnabled
+            repo.setSourceEnabled(source.id, next)
+            emitToast(
+                if (next) "Lista '${source.name}' visible y activa"
+                else "Lista '${source.name}' ocultada de TV y carpetas"
+            )
+        }
+    }
+
+    fun autoCleanM3uWithAi() {
+        if (_isCleaningM3uWithAi.value) return
+        _isCleaningM3uWithAi.value = true
+        viewModelScope.launch {
+            val key = if (settings.value.isGroqReady) settings.value.groqApiKey else ""
+            repo.autoCleanAndOrganizeM3uWithAi(key)
+                .onSuccess { count ->
+                    emitToast("✨ $count canales M3U limpiados y clasificados en Carpetas Inteligentes")
+                }
+                .onFailure { err ->
+                    emitToast("Organizador M3U: ${err.message}")
+                }
+            _isCleaningM3uWithAi.value = false
+        }
+    }
+
+    // --- Transverse Orbital "Zueko AI" Assistant ---
+
+    fun openZuekoAiModal() {
+        _showZuekoAiModal.value = true
+    }
+
+    fun closeZuekoAiModal() {
+        _showZuekoAiModal.value = false
+    }
+
+    fun setZuekoAiQuery(query: String) {
+        _zuekoAiQuery.value = query
+    }
+
+    fun askZuekoAiOrbital(promptOverride: String? = null) {
+        val q = (promptOverride ?: _zuekoAiQuery.value).trim()
+        if (q.length < 2) return
+        _zuekoAiQuery.value = q
+        zuekoAiJob?.cancel()
+        _isLoadingZuekoAi.value = true
+
+        zuekoAiJob = viewModelScope.launch {
+            val s = settings.value
+            val activeM3u = allActiveMediaItems.value
+            val qLower = q.lowercase(Locale.ROOT)
+            val addons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
+
+            // Match relevant M3U channels/items first using keywords or folder themes
+            val targetFolder = when {
+                qLower.contains("deporte") || qLower.contains("futbol") || qLower.contains("fútbol") || qLower.contains("espn") -> SmartFolderKind.SPORTS
+                qLower.contains("noticia") || qLower.contains("informativ") -> SmartFolderKind.NEWS
+                qLower.contains("infantil") || qLower.contains("niño") || qLower.contains("disney") || qLower.contains("cartoon") -> SmartFolderKind.KIDS
+                qLower.contains("musica") || qLower.contains("música") || qLower.contains("concierto") -> SmartFolderKind.MUSIC
+                else -> null
+            }
+
+            val tokenWords = qLower.split(' ', ',', '.', '¿', '?')
+                .map { it.trim() }
+                .filter { it.length >= 4 && it !in setOf("ponme", "quiero", "tengo", "canales", "pelicula", "película", "serie", "español", "latino") }
+
+            val localM3uCandidates = activeM3u.filter { item ->
+                val clean = item.cleanTitle.ifBlank { item.title }.lowercase(Locale.ROOT)
+                val cat = item.category.lowercase(Locale.ROOT)
+                (targetFolder != null && SmartFolderClassifier.matchesSmartFolder(item, targetFolder, recentStreamKeys.value)) ||
+                    (tokenWords.isNotEmpty() && tokenWords.any { w -> clean.contains(w) || cat.contains(w) })
+            }.take(40)
+
+            val m3uPoolForAi = (localM3uCandidates + activeM3u.take(30)).distinctBy { it.streamKey }.take(45)
+
+            if (s.isGroqReady) {
+                val contextLines = m3uPoolForAi.map { item ->
+                    "${item.streamKey} | ${item.mediaType.name} | ${item.cleanTitle.ifBlank { item.title }} | ${item.category}"
+                }
+                repo.groqAiService.askUniversalZuekoAssistant(
+                    apiKey = s.groqApiKey,
+                    model = s.groqModel,
+                    userPromptText = q,
+                    m3uContextLines = contextLines
+                ).onSuccess { reply ->
+                    val byKey = m3uPoolForAi.associateBy { it.streamKey }
+                    val matchedM3u = reply.matchedM3uKeys.mapNotNull { byKey[it] }
+                        .ifEmpty { localM3uCandidates.take(10) }
+
+                    val resolvedVod = coroutineScope {
+                        reply.recommendedTitles.map { sug ->
+                            async {
+                                resolveSemanticSuggestionToCard(sug, s.tmdbApiKey, addons, s.hideBaseCatalog)
+                            }
+                        }.awaitAll().filterNotNull()
+                    }
+
+                    _zuekoAiAnswer.value = reply.answerEs
+                    _zuekoAiMatchedM3u.value = matchedM3u
+                    _zuekoAiMatchedVod.value = VodCatalogAddonEngine.deduplicateCatalogCards(resolvedVod)
+                    _isLoadingZuekoAi.value = false
+                    return@launch
+                }.onFailure { err ->
+                    _zuekoAiAnswer.value = "${err.message ?: "Modo local activo"} — Mostrando resultados directos de tus listas y catálogo."
+                }
+            } else {
+                _zuekoAiAnswer.value = if (localM3uCandidates.isNotEmpty()) {
+                    "Encontré ${localM3uCandidates.size} canales/contenidos en tus listas M3U y opciones destacadas del catálogo VOD. (Conecta tu clave gratuita de Groq en Ajustes para conversación generativa completa)."
+                } else {
+                    "Aquí tienes sugerencias del catálogo para \"$q\". Activa tu API Key gratuita de Groq en Ajustes para recomendaciones conversacionales avanzadas."
+                }
+            }
+
+            // Local catalog cross-search fallback
+            val fallbackVod = runCatching {
+                val searchWord = tokenWords.firstOrNull() ?: q.take(24)
+                val mHits = repo.vodEngine.searchCatalog(MediaType.MOVIE, searchWord, s.tmdbApiKey, addons, s.hideBaseCatalog)
+                val sHits = repo.vodEngine.searchCatalog(MediaType.SERIES, searchWord, s.tmdbApiKey, addons, s.hideBaseCatalog)
+                VodCatalogAddonEngine.deduplicateCatalogCards(mHits.take(6) + sHits.take(6))
+                    .ifEmpty {
+                        (_movieCatalogRows.value.flatMap { it.items.take(4) } + _seriesCatalogRows.value.flatMap { it.items.take(4) })
+                            .distinctBy { it.primaryMetaId }
+                            .take(8)
+                    }
+            }.getOrDefault(emptyList())
+
+            _zuekoAiMatchedM3u.value = localM3uCandidates.take(12)
+            _zuekoAiMatchedVod.value = fallbackVod
+            _isLoadingZuekoAi.value = false
         }
     }
 

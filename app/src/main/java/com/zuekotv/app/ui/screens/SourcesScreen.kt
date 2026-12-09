@@ -1,9 +1,14 @@
 package com.zuekotv.app.ui.screens
 
+import android.content.ClipboardManager
+import android.content.Context
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -18,6 +23,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
@@ -35,7 +41,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
@@ -50,24 +58,33 @@ import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.ZuekoIcons
 import com.zuekotv.app.ui.theme.ZuekoAmber
 import com.zuekotv.app.ui.theme.ZuekoCyan
+import com.zuekotv.app.ui.theme.ZuekoEmerald
 import com.zuekotv.app.ui.theme.ZuekoRose
 import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoTextMuted
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
+import com.zuekotv.app.ui.theme.ZuekoViolet
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SourcesScreen(
     sources: List<PlaylistSourceEntity>,
     isSyncing: Boolean,
+    isCleaningM3uWithAi: Boolean = false,
     onOpenQrMagic: () -> Unit,
     onAddM3uUrl: (name: String, url: String, epgUrl: String, ua: UserAgentPreset, customUa: String, autoHours: Int) -> Unit,
     onAddM3uFile: (name: String, uri: Uri, ua: UserAgentPreset, customUa: String) -> Unit,
     onSyncSource: (PlaylistSourceEntity) -> Unit,
+    onToggleEnableSource: (PlaylistSourceEntity) -> Unit = {},
     onToggleLockSource: (PlaylistSourceEntity) -> Unit,
     onDeleteSource: (Long) -> Unit,
+    onAutoCleanM3uWithAi: () -> Unit = {},
     onShowToast: (String) -> Unit
 ) {
+    val context = LocalContext.current
     var uaPreset by remember { mutableStateOf(UserAgentPreset.DEFAULT) }
     var customUa by remember { mutableStateOf("") }
     var autoHours by remember { mutableIntStateOf(12) }
@@ -75,6 +92,10 @@ fun SourcesScreen(
     var m3uName by remember { mutableStateOf("") }
     var m3uUrl by remember { mutableStateOf("") }
     var m3uEpg by remember { mutableStateOf("") }
+
+    val dateFormatter = remember {
+        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("es", "ES"))
+    }
 
     val localM3uPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -86,11 +107,11 @@ fun SourcesScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(horizontal = 22.dp, vertical = 16.dp),
+        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 14.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Header
-        item {
+        // 1. Header + AI M3U Auto-Cleaner CTA
+        item(key = "sources_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
@@ -98,29 +119,38 @@ fun SourcesScreen(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Listas",
-                        fontSize = 24.sp,
+                        text = "Gestor Visual de Listas M3U",
+                        fontSize = 23.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White
                     )
                     Text(
-                        text = "Motor M3U / M3U8 de alta velocidad (IPTV en vivo, Películas VOD, Series y guía EPG XMLTV)",
+                        text = "Administra múltiples listas M3U / M3U8 con limpieza inteligente IA, carpetas automáticas y guía EPG",
                         fontSize = 12.sp,
                         color = ZuekoTextSecondary
                     )
                 }
                 if (isSyncing) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(color = ZuekoCyan, strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
+                        CircularProgressIndicator(color = ZuekoSky, strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("Indexando...", color = ZuekoCyan, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        Text("Indexando...", color = ZuekoSky, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }
+                } else if (sources.isNotEmpty()) {
+                    GlassButton(
+                        text = if (isCleaningM3uWithAi) "Organizando IA..." else "✨ Limpiar M3U con IA",
+                        icon = ZuekoIcons.Sparkles,
+                        accent = true,
+                        enabled = !isCleaningM3uWithAi,
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 9.dp),
+                        onClick = onAutoCleanM3uWithAi
+                    )
                 }
             }
         }
 
-        // 2. QR Celular Card (Simplified to M3U & Wallpaper)
-        item {
+        // 2. QR Celular Card
+        item(key = "sources_qr_card") {
             GlassPanel(modifier = Modifier.fillMaxWidth(), extraOpacityBoost = 0.08f) {
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(18.dp),
@@ -129,14 +159,14 @@ fun SourcesScreen(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "QR Celular (Enviar M3U y Fondo al TV)",
-                            color = ZuekoCyan,
+                            text = "QR Celular (Enviar M3U, Addons y Fondo al TV)",
+                            color = ZuekoSky,
                             fontWeight = FontWeight.Bold,
                             fontSize = 16.sp
                         )
                         Spacer(Modifier.height(4.dp))
                         Text(
-                            text = "Escanea el QR con tu teléfono en la misma red Wi-Fi para pegar enlaces M3U / M3U8, subir archivos .m3u o cambiar el fondo de pantalla al instante.",
+                            text = "Escanea el QR con tu teléfono en la misma red Wi-Fi para enviar enlaces M3U / M3U8, subir archivos .m3u o configurar add-ons sin escribir con el control remoto.",
                             color = ZuekoTextSecondary,
                             fontSize = 13.sp
                         )
@@ -152,20 +182,41 @@ fun SourcesScreen(
             }
         }
 
-        // 3. M3U / M3U8 URL + Local File Form
-        item {
+        // 3. M3U / M3U8 URL + Clipboard Paste + Local File Form
+        item(key = "sources_add_form") {
             GlassPanel(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = "Agregar Lista M3U / M3U8 (URL o Archivo Local)",
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White,
-                        fontSize = 16.sp
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Agregar Nueva Lista M3U / M3U8",
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White,
+                            fontSize = 16.sp
+                        )
+                        GlassButton(
+                            text = "Pegar URL",
+                            icon = ZuekoIcons.ClipboardPaste,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                            onClick = {
+                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                if (clipText.isNotBlank()) {
+                                    m3uUrl = clipText
+                                    onShowToast("URL pegada desde el portapapeles")
+                                } else {
+                                    onShowToast("El portapapeles está vacío")
+                                }
+                            }
+                        )
+                    }
                     GlassInput(
                         value = m3uName,
                         onValueChange = { m3uName = it },
-                        label = "Nombre de la lista (Ej: Mi IPTV M3U)"
+                        label = "Nombre personalizado (Ej: Deportes Premium / IPTV Casa)"
                     )
                     GlassInput(
                         value = m3uUrl,
@@ -216,18 +267,19 @@ fun SourcesScreen(
             }
         }
 
-        // 4. Saved M3U Lists
-        item {
+        // 4. Visual Multiple M3U Playlists Manager Cards
+        item(key = "sources_list_hdr") {
+            val activeListsCount = sources.count { it.isEnabled }
             Text(
-                text = "Tus listas M3U guardadas (${sources.size})",
-                fontWeight = FontWeight.Bold,
+                text = "Tus listas M3U cargadas (${sources.size} total • $activeListsCount activas)",
+                fontWeight = FontWeight.ExtraBold,
                 fontSize = 18.sp,
                 color = Color.White
             )
         }
 
         if (sources.isEmpty()) {
-            item {
+            item(key = "sources_empty") {
                 GlassPanel(modifier = Modifier.fillMaxWidth()) {
                     Text(
                         text = "No has agregado ninguna lista M3U / M3U8 todavía.",
@@ -237,64 +289,117 @@ fun SourcesScreen(
                 }
             }
         } else {
-            items(sources, key = { it.id }) { src ->
-                GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically
+            items(sources, key = { "m3u_card_${it.id}" }) { src ->
+                val lastUpdateStr = remember(src.lastSyncTimestamp) {
+                    if (src.lastSyncTimestamp > 0L) {
+                        dateFormatter.format(Date(src.lastSyncTimestamp))
+                    } else {
+                        "Pendiente de sincronizar"
+                    }
+                }
+
+                GlassPanel(
+                    modifier = Modifier.fillMaxWidth(),
+                    extraOpacityBoost = if (src.isEnabled) 0.10f else 0.0f
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = src.name,
+                                        color = if (src.isEnabled) Color.White else ZuekoTextMuted,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 17.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(
+                                                if (src.isEnabled) ZuekoEmerald.copy(alpha = 0.18f)
+                                                else Color.White.copy(alpha = 0.08f)
+                                            )
+                                            .border(
+                                                1.dp,
+                                                if (src.isEnabled) ZuekoEmerald.copy(alpha = 0.65f) else ZuekoTextMuted.copy(alpha = 0.4f),
+                                                RoundedCornerShape(50)
+                                            )
+                                            .padding(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = if (src.isEnabled) "● ACTIVA" else "OCULTA",
+                                            color = if (src.isEnabled) ZuekoEmerald else ZuekoTextMuted,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                    }
+                                    if (src.isParentalLocked) {
+                                        Text("🔒 PIN", color = ZuekoAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                                    }
+                                }
+
+                                Spacer(Modifier.height(4.dp))
+
                                 Text(
-                                    text = src.name,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 16.sp
-                                )
-                                Spacer(Modifier.width(8.dp))
-                                Text(
-                                    text = src.type.label,
-                                    color = ZuekoCyan,
-                                    fontSize = 11.sp,
+                                    text = "${src.itemCount} canales / títulos activos  •  Últ. actualización: $lastUpdateStr",
+                                    color = if (src.isEnabled) ZuekoSky else ZuekoTextMuted,
+                                    fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold
                                 )
-                                if (src.isParentalLocked) {
-                                    Spacer(Modifier.width(6.dp))
-                                    Text("🔒 PIN", color = ZuekoAmber, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                                }
+
+                                Text(
+                                    text = "UA: ${src.userAgentPreset.label}  •  ${src.url}",
+                                    color = ZuekoTextMuted,
+                                    fontSize = 11.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
-                            Spacer(Modifier.height(4.dp))
-                            Text(
-                                text = "${src.itemCount} elementos indexados • UA: ${src.userAgentPreset.label}",
-                                color = ZuekoSky,
-                                fontSize = 12.sp
-                            )
-                            Text(
-                                text = src.url,
-                                color = ZuekoTextMuted,
-                                fontSize = 11.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
                         }
 
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            GlassIconButton(
-                                icon = Icons.Default.Lock,
-                                contentDescription = "Control Parental",
-                                tint = if (src.isParentalLocked) ZuekoAmber else ZuekoTextMuted,
-                                onClick = { onToggleLockSource(src) }
-                            )
-                            GlassIconButton(
+                        // Quick Action Buttons: Actualizar | Ocultar/Mostrar | PIN | Eliminar
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            GlassButton(
+                                text = "Actualizar",
                                 icon = Icons.Default.Refresh,
-                                contentDescription = "Actualizar",
-                                tint = ZuekoCyan,
+                                accent = src.isEnabled,
+                                enabled = !isSyncing,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
                                 onClick = { onSyncSource(src) }
                             )
-                            GlassIconButton(
+                            GlassButton(
+                                text = if (src.isEnabled) "Ocultar lista" else "Mostrar lista",
+                                icon = if (src.isEnabled) ZuekoIcons.EyeHidden else ZuekoIcons.EyeVisible,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                onClick = { onToggleEnableSource(src) }
+                            )
+                            GlassButton(
+                                text = if (src.isParentalLocked) "Quitar PIN" else "Bloquear PIN",
+                                icon = Icons.Default.Lock,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                onClick = { onToggleLockSource(src) }
+                            )
+                            GlassButton(
+                                text = "Eliminar",
                                 icon = Icons.Default.Delete,
-                                contentDescription = "Eliminar",
-                                tint = ZuekoRose,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
                                 onClick = { onDeleteSource(src.id) }
                             )
                         }

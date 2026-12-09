@@ -43,10 +43,11 @@ class ZuekoTypeConverters {
         VodAddonEntity::class,
         VodWatchlistEntity::class,
         AiSynopsisCacheEntity::class,
+        AiChannelCleanCacheEntity::class,
         CategoryPrefEntity::class,
         EpgProgramEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 @TypeConverters(ZuekoTypeConverters::class)
@@ -228,6 +229,22 @@ abstract class ZuekoDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `ai_channel_clean_cache` (
+                        `rawSignature` TEXT NOT NULL,
+                        `cleanName` TEXT NOT NULL,
+                        `smartFolderCode` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`rawSignature`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): ZuekoDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -235,7 +252,7 @@ abstract class ZuekoDatabase : RoomDatabase() {
                     ZuekoDatabase::class.java,
                     "zueko_tv.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

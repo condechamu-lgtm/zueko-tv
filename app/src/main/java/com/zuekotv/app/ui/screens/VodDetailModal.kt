@@ -585,8 +585,8 @@ fun VodDetailScreenModal(
                         }
                     }
 
-                    isLoadingStreams -> {
-                        item {
+                    isLoadingStreams && streams.isEmpty() -> {
+                        item(key = "streams_loading_initial") {
                             GlassPanel(modifier = Modifier.fillMaxWidth()) {
                                 Row(
                                     modifier = Modifier.padding(20.dp),
@@ -594,26 +594,26 @@ fun VodDetailScreenModal(
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
                                     CircularProgressIndicator(color = animatedModalAccent, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
-                                    Text("Buscando fuentes en tus add-ons activos...", color = Color.White, fontSize = 14.sp)
+                                    Text("Consultando enlaces HTTP directos en tus complementos activos...", color = Color.White, fontSize = 14.sp)
                                 }
                             }
                         }
                     }
 
                     streams.isEmpty() -> {
-                        item {
+                        item(key = "streams_empty") {
                             GlassPanel(modifier = Modifier.fillMaxWidth()) {
                                 Column(
                                     modifier = Modifier.padding(20.dp),
                                     verticalArrangement = Arrangement.spacedBy(8.dp)
                                 ) {
                                     Text(
-                                        text = "No se encontraron fuentes para este título en los add-ons actuales.",
+                                        text = "No se encontraron enlaces directos HTTP para este título en los complementos activos.",
                                         color = ZuekoTextSecondary,
                                         fontSize = 13.sp
                                     )
                                     GlassButton(
-                                        text = "Gestionar Extensiones VOD",
+                                        text = "Gestionar Complementos (Addons)",
                                         icon = Icons.Default.Settings,
                                         onClick = onGoToAddonSettings
                                     )
@@ -623,7 +623,24 @@ fun VodDetailScreenModal(
                     }
 
                     else -> {
-                        item {
+                        if (isLoadingStreams) {
+                            item(key = "streams_progressive_banner") {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.padding(vertical = 2.dp)
+                                ) {
+                                    CircularProgressIndicator(color = animatedModalAccent, modifier = Modifier.size(15.dp), strokeWidth = 2.dp)
+                                    Text(
+                                        text = "Recibiendo fuentes en paralelo (${streams.size} listas para reproducir)...",
+                                        color = ZuekoSky,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
+                                }
+                            }
+                        }
+                        item(key = "streams_filter_chips") {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -642,10 +659,10 @@ fun VodDetailScreenModal(
                             when (selectedStreamFilter) {
                                 VodStreamFilterChip.ALL -> true
                                 VodStreamFilterChip.LATIN_ESP -> {
-                                    s.languageBadge == "Latino" ||
-                                        s.languageBadge == "Español" ||
-                                        s.languageBadge == "Castellano" ||
-                                        s.languageBadge == "Dual / Multi"
+                                    s.languageBadge.contains("Latino", ignoreCase = true) ||
+                                        s.languageBadge.contains("Español", ignoreCase = true) ||
+                                        s.languageBadge.contains("Castellano", ignoreCase = true) ||
+                                        s.languageBadge.contains("Dual", ignoreCase = true)
                                 }
                                 VodStreamFilterChip.Q_1080P -> s.qualityBadge == "1080p"
                                 VodStreamFilterChip.Q_4K -> s.qualityBadge == "4K"
@@ -654,7 +671,7 @@ fun VodDetailScreenModal(
                         }
 
                         if (filteredStreams.isEmpty()) {
-                            item {
+                            item(key = "streams_filter_empty") {
                                 GlassPanel(modifier = Modifier.fillMaxWidth()) {
                                     Text(
                                         text = "Ninguna fuente coincide con el filtro '${selectedStreamFilter.label}'. Elige 'Todos' para ver las ${streams.size} fuentes.",
@@ -816,13 +833,12 @@ private fun VodHeroInfoColumn(
                 onClick = onToggleWatchlist
             )
 
-            if (isGroqReady) {
-                GlassButton(
-                    text = "¿De qué trata? (IA)",
-                    icon = ZuekoIcons.Sparkles,
-                    onClick = onOpenWhatIsItAboutAi
-                )
-            }
+            // "Resumen IA sin spoilers" right beside "Ver Tráiler"
+            GlassButton(
+                text = "Resumen IA sin spoilers",
+                icon = ZuekoIcons.Sparkles,
+                onClick = onOpenWhatIsItAboutAi
+            )
 
             if (detail.youtubeTrailerId.isNotBlank()) {
                 GlassButton(
@@ -844,6 +860,13 @@ private fun VodStreamSourceCard(
     onOpenExternalApp: (() -> Unit)? = null
 ) {
     val dynAccent = LocalDynamicAccentColor.current
+    val friendlyLangBadge = when (stream.languageBadge) {
+        "Latino" -> "Español Latino"
+        "Castellano" -> "Castellano"
+        "Español" -> "Español Latino"
+        "Sub Español" -> "Subtitulado"
+        else -> stream.languageBadge
+    }
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
@@ -881,23 +904,27 @@ private fun VodStreamSourceCard(
                                 fg = ZuekoEmerald
                             )
                         }
-                        BadgePill(text = stream.addonName, bg = ZuekoViolet.copy(alpha = 0.28f), fg = Color.White)
+                        BadgePill(text = stream.addonName, bg = ZuekoViolet.copy(alpha = 0.30f), fg = Color.White)
                         BadgePill(
-                            text = when {
-                                stream.isYouTube -> "YouTube"
-                                stream.isTorrent -> "Torrent P2P"
-                                stream.requiresExternalApp -> "Web Externa"
-                                else -> "Directo"
-                            },
-                            bg = if (stream.isTorrent) Color(0xFF0EA5E9).copy(alpha = 0.24f) else ZuekoEmerald.copy(alpha = 0.20f),
-                            fg = if (stream.isTorrent) ZuekoSky else ZuekoEmerald
+                            text = friendlyLangBadge,
+                            bg = ZuekoSky.copy(alpha = 0.24f),
+                            fg = ZuekoSky
                         )
                         BadgePill(
                             text = stream.qualityBadge,
                             bg = if (stream.qualityBadge == "4K") ZuekoAmber.copy(alpha = 0.26f) else dynAccent.copy(alpha = 0.22f),
                             fg = if (stream.qualityBadge == "4K") ZuekoAmber else dynAccent
                         )
-                        BadgePill(text = stream.languageBadge, bg = ZuekoSky.copy(alpha = 0.20f), fg = ZuekoSky)
+                        BadgePill(
+                            text = when {
+                                stream.isYouTube -> "YouTube"
+                                stream.isTorrent -> "Torrent"
+                                stream.requiresExternalApp -> "Web Externa"
+                                else -> "HTTP Directo"
+                            },
+                            bg = if (stream.isTorrent) Color(0xFF0EA5E9).copy(alpha = 0.24f) else ZuekoEmerald.copy(alpha = 0.22f),
+                            fg = if (stream.isTorrent) ZuekoSky else ZuekoEmerald
+                        )
                         if (stream.sizeLabel.isNotBlank()) {
                             BadgePill(
                                 text = stream.sizeLabel,

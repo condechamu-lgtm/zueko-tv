@@ -43,13 +43,13 @@ import java.util.concurrent.TimeUnit
 
 class ZuekoRepository(private val context: Context) {
 
-    // Singleton OkHttpClient with HTTP/2 + 50 MB Disk Cache + Connection Pooling
+    // Singleton OkHttpClient with HTTP/2 + 40 MB Disk Cache + Connection Pooling
     val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .cache(Cache(File(context.cacheDir, "zueko_http_cache_50mb"), 50L * 1024L * 1024L))
+        .cache(Cache(File(context.cacheDir, "zueko_http_cache_40mb"), 40L * 1024L * 1024L))
         .connectionPool(ConnectionPool(16, 5, TimeUnit.MINUTES))
         .protocols(listOf(Protocol.HTTP_2, Protocol.HTTP_1_1))
-        .connectTimeout(15, TimeUnit.SECONDS)
-        .readTimeout(35, TimeUnit.SECONDS)
+        .connectTimeout(12, TimeUnit.SECONDS)
+        .readTimeout(28, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()

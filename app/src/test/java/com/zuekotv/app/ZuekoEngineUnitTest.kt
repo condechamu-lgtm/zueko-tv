@@ -620,17 +620,19 @@ class ZuekoEngineUnitTest {
     }
 
     @Test
-    fun cyberOrbitalNavigation_andTurboInstantBufferProfile_matchV120Specs() {
+    fun cyberOrbitalNavigation_andTurboInstantBufferProfile_matchV121AntiRamSpecs() {
         val turbo = com.zuekotv.app.data.model.BufferProfile.TURBO_INSTANT
-        assertEquals(15_000, turbo.minBufferMs)
-        assertEquals(50_000, turbo.maxBufferMs)
+        assertEquals(10_000, turbo.minBufferMs)
+        assertEquals(25_000, turbo.maxBufferMs)
         assertEquals(1_500, turbo.bufferForPlaybackMs)
         assertEquals(2_500, turbo.bufferForPlaybackAfterRebufferMs)
+        assertEquals(24 * 1024 * 1024, turbo.targetBufferBytes)
 
         assertEquals(
             listOf(
                 com.zuekotv.app.ui.viewmodel.AppDestination.HOME,
                 com.zuekotv.app.ui.viewmodel.AppDestination.LIVE_TV,
+                com.zuekotv.app.ui.viewmodel.AppDestination.MOVIES,
                 com.zuekotv.app.ui.viewmodel.AppDestination.CINE_PRO,
                 com.zuekotv.app.ui.viewmodel.AppDestination.PROFILE_AI,
                 com.zuekotv.app.ui.viewmodel.AppDestination.SETTINGS
@@ -964,4 +966,397 @@ class ZuekoEngineUnitTest {
             sortedPriorities
         )
     }
+
+    @Test
+    fun antiRamBestUrlSelector_rejectsOversizedRemuxes_prioritizesFastDirectHttp_andComputesRunnerUpFailover() {
+        val tvHealth = com.zuekotv.app.data.model.DeviceHealthTelemetry(
+            availRamMb = 510L,
+            totalRamMb = 2048L,
+            freeDiskMb = 900L,
+            torrentCacheMb = 12L,
+            imageCacheMb = 18L,
+            isTvOrLowRam = true
+        )
+
+        val giantRemux38Gb = com.zuekotv.app.data.model.VodAddonStream(
+            addonName = "Torrentio",
+            title = "Pelicula 2160p UHD BDRemux Español Latino HEVC",
+            qualityBadge = "4K",
+            languageBadge = "Latino",
+            isTorrent = true,
+            infoHash = "1111111111111111111111111111111111111111",
+            sizeGb = 38.4,
+            seeders = 210
+        )
+        val optimalTvTorrent = com.zuekotv.app.data.model.VodAddonStream(
+            addonName = "Torrentio",
+            title = "Pelicula 1080p WEB-DL x264 Español Latino",
+            qualityBadge = "1080p",
+            languageBadge = "Latino",
+            isTorrent = true,
+            infoHash = "2222222222222222222222222222222222222222",
+            sizeGb = 2.4,
+            seeders = 185
+        )
+        val fastDirectLatino = com.zuekotv.app.data.model.VodAddonStream(
+            addonName = "LAT-ADD",
+            title = "Directo HLS 1080p Español Latino",
+            qualityBadge = "1080p",
+            languageBadge = "Latino",
+            directUrl = "https://cdn.latadd.example.org/hls/movie/master.m3u8",
+            isTorrent = false
+        )
+
+        assertTrue(com.zuekotv.app.util.BestUrlSelectorEngine.isTorrentOversizedForTv(giantRemux38Gb, tvHealth))
+        assertFalse(com.zuekotv.app.util.BestUrlSelectorEngine.isTorrentOversizedForTv(optimalTvTorrent, tvHealth))
+
+        // Case A: Healthy direct HTTP + optimal torrent + 38GB Remux -> #1 is fast direct HTTP, #2 runner-up is 2.4GB torrent
+        val probes = mapOf(
+            2 to com.zuekotv.app.util.BestUrlSelectorEngine.HttpProbeTelemetry(
+                httpCode = 200,
+                latencyMs = 130L,
+                isHealthy = true
+            )
+        )
+        val resDirectWins = com.zuekotv.app.util.BestUrlSelectorEngine.selectBestVodStreamForTv(
+            streams = listOf(giantRemux38Gb, optimalTvTorrent, fastDirectLatino),
+            isTvDevice = true,
+            probes = probes,
+            health = tvHealth
+        )!!
+        assertEquals(2, resDirectWins.bestIndex)
+        assertEquals(1, resDirectWins.runnerUpIndex)
+        assertTrue(resDirectWins.ramSafeBadge.contains("0 MB caché P2P"))
+        assertTrue(resDirectWins.summaryLineEs.isNotBlank())
+
+        // Case B: Torrents only -> rejects 38GB Remux despite 210 seeders and selects 2.4GB 1080p Latino x264
+        val resTorrentOnly = com.zuekotv.app.util.BestUrlSelectorEngine.selectBestVodStreamForTv(
+            streams = listOf(giantRemux38Gb, optimalTvTorrent),
+            isTvDevice = true,
+            health = tvHealth
+        )!!
+        assertEquals(1, resTorrentOnly.bestIndex)
+        assertTrue(resTorrentOnly.ramSafeBadge.contains("≤200 MB"))
+    }
+
+    @Test
+    fun torrentSlidingWindow200MbPlan_preservesHeaderAndMoovTail_andPrunesPlayedPieces() {
+        // 4 GB video file split into 2,000 pieces of 2 MB each (total = 4,000 MB)
+        val pieceBytes = 2L * 1024L * 1024L
+        val plan = com.zuekotv.app.data.torrent.TorrentStreamEngine.computeSlidingWindowPiecePlan(
+            firstPiece = 0,
+            lastPiece = 1999,
+            currentPlayPiece = 600,
+            pieceLengthBytes = pieceBytes,
+            maxWindowBytes = com.zuekotv.app.data.torrent.TorrentStreamEngine.SLIDING_WINDOW_MAX_BYTES // 200 MB = 100 pieces
+        )
+
+        // First 2% header (0..39 = 40 pieces) and last 1% moov tail (1980..1999 = 20 pieces) always preserved
+        assertEquals(0..39, plan.headerRange)
+        assertEquals(1980..1999, plan.tailMoovRange)
+        assertEquals(100, plan.maxWindowPieces)
+
+        // Active sliding window covers piece 600 with small lookback + forward sequential lookahead
+        assertTrue(600 in plan.activeSlidingRange)
+        val totalRetainedPieces =
+            plan.headerRange.count() + plan.tailMoovRange.count() + plan.activeSlidingRange.count()
+        assertTrue("Expected total retained pieces <= 100 (~200 MB), got $totalRetainedPieces", totalRetainedPieces <= 100)
+
+        // Already-played pieces between header (40) and windowStart (plan.activeSlidingRange.first - 1) are marked for pruning!
+        assertEquals(1, plan.prunedPlayedRanges.size)
+        val pruned = plan.prunedPlayedRanges.first()
+        assertEquals(40, pruned.first)
+        assertEquals(plan.activeSlidingRange.first - 1, pruned.last)
+        assertTrue(pruned.none { it in plan.headerRange || it in plan.tailMoovRange || it in plan.activeSlidingRange })
+    }
+
+    @Test
+    fun progressiveLiveSubtitleTranslator_prioritizesCurrentPlaybackMinuteBatch_andPreserves100PercentTimestamps() = runBlocking {
+        // Build an 80-cue English SRT spanning 00:00:30 to 00:40:00 (every 30 seconds)
+        val sb = StringBuilder()
+        for (idx in 1..80) {
+            val totalSec = idx * 30
+            val mm = totalSec / 60
+            val ss = totalSec % 60
+            val startTs = String.format(java.util.Locale.US, "00:%02d:%02d,250", mm, ss)
+            val endTs = String.format(java.util.Locale.US, "00:%02d:%02d,900", mm, (ss + 4).coerceAtMost(59))
+            sb.append(idx).append('\n')
+            sb.append("$startTs --> $endTs\n")
+            sb.append("Original English line number $idx\n\n")
+        }
+        val rawSrt = sb.toString()
+        val parsedCues = GroqAiService.parseSubtitleBlocks(rawSrt)
+        assertEquals(80, parsedCues.size)
+        assertEquals(20L * 60_000L + 250L, GroqAiService.parseCueStartMs("00:20:00,250 --> 00:20:04,900"))
+
+        // User is currently watching around minute 20:00 (cue #40 lives in batch #2: cues 26..50)
+        val playbackPosMs = 20L * 60_000L
+        val orderedBatches = GroqAiService.orderBatchesAroundPlaybackPosition(
+            cues = parsedCues,
+            currentPositionMs = playbackPosMs,
+            batchSize = 25
+        )
+        assertEquals(4, orderedBatches.size)
+        // Batch containing cue #40 (26..50) MUST be translated first!
+        assertEquals(26, orderedBatches[0].first().index)
+        assertEquals(50, orderedBatches[0].last().index)
+        // Followed by forward batches (51..75, 76..80) and finally earlier batch (1..25)
+        assertEquals(51, orderedBatches[1].first().index)
+        assertEquals(76, orderedBatches[2].first().index)
+        assertEquals(1, orderedBatches[3].first().index)
+
+        // End-to-end progressive translation test with mock HTTP + Groq client & temp cache directory
+        var groqBatchCalls = 0
+        val mockClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                when {
+                    url == "https://subs.example.org/movie_en.srt" -> {
+                        okhttp3.Response.Builder()
+                            .request(req)
+                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(rawSrt.toResponseBody("text/plain; charset=utf-8".toMediaType()))
+                            .build()
+                    }
+                    url == "https://api.groq.com/openai/v1/chat/completions" -> {
+                        groqBatchCalls++
+                        val buf = okio.Buffer()
+                        req.body?.writeTo(buf)
+                        val bodyJson = org.json.JSONObject(buf.readUtf8())
+                        val userContent = bodyJson.getJSONArray("messages")
+                            .getJSONObject(1)
+                            .getString("content")
+                        val inArr = org.json.JSONArray(userContent)
+                        val outItems = org.json.JSONArray()
+                        for (i in 0 until inArr.length()) {
+                            val item = inArr.getJSONObject(i)
+                            val cueIdx = item.getInt("i")
+                            outItems.put(
+                                org.json.JSONObject()
+                                    .put("i", cueIdx)
+                                    .put("t", "Línea traducida al español #$cueIdx")
+                            )
+                        }
+                        val replyPayload = org.json.JSONObject()
+                            .put(
+                                "choices",
+                                org.json.JSONArray().put(
+                                    org.json.JSONObject().put(
+                                        "message",
+                                        org.json.JSONObject()
+                                            .put("role", "assistant")
+                                            .put("content", org.json.JSONObject().put("items", outItems).toString())
+                                    )
+                                )
+                            )
+                        okhttp3.Response.Builder()
+                            .request(req)
+                            .protocol(okhttp3.Protocol.HTTP_1_1)
+                            .code(200)
+                            .message("OK")
+                            .body(replyPayload.toString().toResponseBody("application/json; charset=utf-8".toMediaType()))
+                            .build()
+                    }
+                    else -> error("Unexpected URL in subtitle test: $url")
+                }
+            }
+            .build()
+
+        val tempRoot = java.nio.file.Files.createTempDirectory("zueko_sub_test").toFile()
+        val subsEsDir = java.io.File(tempRoot, "subs_es")
+        try {
+            val aiService = GroqAiService(mockClient)
+            var firstWindowCallbacks = 0
+            var firstSnapshotContainsCue40InSpanish = false
+
+            val finalFile = aiService.translateSubtitleProgressivelyToSpanish(
+                apiKey = "gsk_unit_test_key",
+                subtitleUrl = "https://subs.example.org/movie_en.srt",
+                cacheSubDir = subsEsDir,
+                currentPositionMs = playbackPosMs,
+                onFirstWindowReady = { partialFile ->
+                    firstWindowCallbacks++
+                    val partialText = partialFile.readText(Charsets.UTF_8)
+                    firstSnapshotContainsCue40InSpanish = partialText.contains("Línea traducida al español #40")
+                }
+            ).getOrThrow()
+
+            assertEquals(1, firstWindowCallbacks)
+            assertTrue("First progressive window must already contain Spanish cue #40 at minute 20:00", firstSnapshotContainsCue40InSpanish)
+            assertEquals(4, groqBatchCalls)
+
+            // Verify 100% of original timestamps and indices are preserved intact in final SRT
+            val translatedCues = GroqAiService.parseSubtitleBlocks(finalFile.readText(Charsets.UTF_8))
+            assertEquals(parsedCues.size, translatedCues.size)
+            for (i in parsedCues.indices) {
+                assertEquals(parsedCues[i].index, translatedCues[i].index)
+                assertEquals(parsedCues[i].timingLine, translatedCues[i].timingLine)
+                assertEquals("Línea traducida al español #${i + 1}", translatedCues[i].textLines.joinToString("\n"))
+            }
+
+            // Second call (e.g. after pause/rewind) hits local temp cache with 0 extra Groq calls!
+            aiService.translateSubtitleProgressivelyToSpanish(
+                apiKey = "gsk_unit_test_key",
+                subtitleUrl = "https://subs.example.org/movie_en.srt",
+                cacheSubDir = subsEsDir,
+                currentPositionMs = 5_000L
+            ).getOrThrow()
+            assertEquals(4, groqBatchCalls)
+
+            // Cleanup removes 100% of cached translated subtitle files
+            val freedBytes = GroqAiService.clearTranslatedSubtitlesCache(tempRoot)
+            assertTrue(freedBytes > 0L)
+            assertTrue(subsEsDir.listFiles().isNullOrEmpty())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun doctorZuekoAiDiagnostics_detectsDeadAddonsHighCacheModelDriftAndTurboTv_withOneTapFixes() {
+        // 1. Optimal system -> GREEN & zero fixes needed
+        val (greenLevel, greenFixes) = com.zuekotv.app.util.DoctorZuekoEngine.evaluateRulesLocally(
+            turboTvEnabled = true,
+            isTvOrLowRam = true,
+            availRamMb = 920L,
+            totalRamMb = 2048L,
+            freeDiskMb = 3200L,
+            totalCacheMb = 18L,
+            addonChecks = listOf(
+                com.zuekotv.app.util.DoctorZuekoEngine.AddonPingCheck(1L, "Cinemeta", true, 120L, 200),
+                com.zuekotv.app.util.DoctorZuekoEngine.AddonPingCheck(2L, "LAT-ADD", true, 185L, 200)
+            ),
+            activeM3uCount = 2,
+            brokenM3uNames = emptyList(),
+            totalChannels = 420,
+            netLatencyMs = 95L,
+            groqConfigured = true,
+            groqOk = true,
+            configuredGroqModel = "openai/gpt-oss-120b",
+            resolvedGroqModel = "openai/gpt-oss-120b"
+        )
+        assertEquals(com.zuekotv.app.data.model.DoctorHealthLevel.GREEN, greenLevel)
+        assertTrue(greenFixes.isEmpty())
+
+        // 2. Degraded TV state -> generates all 4 actionable 1-tap fixes
+        val (alertLevel, fixes) = com.zuekotv.app.util.DoctorZuekoEngine.evaluateRulesLocally(
+            turboTvEnabled = false,
+            isTvOrLowRam = true,
+            availRamMb = 310L,
+            totalRamMb = 1536L,
+            freeDiskMb = 410L,
+            totalCacheMb = 115L,
+            addonChecks = listOf(
+                com.zuekotv.app.util.DoctorZuekoEngine.AddonPingCheck(10L, "AddonCaido", false, 4000L, 502),
+                com.zuekotv.app.util.DoctorZuekoEngine.AddonPingCheck(11L, "NoTorrent", true, 160L, 200)
+            ),
+            activeM3uCount = 1,
+            brokenM3uNames = emptyList(),
+            totalChannels = 120,
+            netLatencyMs = 140L,
+            groqConfigured = true,
+            groqOk = true,
+            configuredGroqModel = "openai/gpt-oss-120b",
+            resolvedGroqModel = "openai/gpt-oss-20b"
+        )
+        assertEquals(com.zuekotv.app.data.model.DoctorHealthLevel.RED, alertLevel)
+        val kinds = fixes.map { it.kind }.toSet()
+        assertTrue(com.zuekotv.app.data.model.DoctorActionKind.DISABLE_DEAD_ADDONS in kinds)
+        assertTrue(com.zuekotv.app.data.model.DoctorActionKind.CLEAR_CACHE_AND_RAM in kinds)
+        assertTrue(com.zuekotv.app.data.model.DoctorActionKind.RECOVER_GROQ_MODEL in kinds)
+        assertTrue(com.zuekotv.app.data.model.DoctorActionKind.ENABLE_TURBO_TV in kinds)
+        assertEquals(
+            listOf(10L),
+            fixes.first { it.kind == com.zuekotv.app.data.model.DoctorActionKind.DISABLE_DEAD_ADDONS }.targetAddonIds
+        )
+    }
+
+    @Test
+    fun whatToWatchTodayFivePicks_crossesTasteDnaTimeOfDayAndMoods_andPersistsLocalJsonCache() {
+        val vodPool = (1..8).map { i ->
+            com.zuekotv.app.data.model.VodCatalogCardItem(
+                id = "tt800000$i",
+                imdbId = "tt800000$i",
+                mediaType = if (i % 4 == 0) MediaType.SERIES else MediaType.MOVIE,
+                title = "Película Destacada $i",
+                posterUrl = "https://img.example.org/p$i.jpg",
+                year = "2025",
+                rating = "8.${i % 5}",
+                genre = if (i % 2 == 0) "Thriller, Ciencia Ficción" else "Acción, Aventura",
+                sourceAddonName = "Cinemeta"
+            )
+        }
+        val m3uPool = listOf(
+            MediaItemEntity(
+                streamKey = "m3u_cine_1",
+                sourceId = 1L,
+                title = "HBO Estrenos HD",
+                cleanTitle = "HBO Estrenos",
+                streamUrl = "https://iptv.example.org/live/hbo.m3u8",
+                logoUrl = "https://img.example.org/hbo.png",
+                category = "Cine",
+                mediaType = MediaType.LIVE
+            )
+        )
+        val snapshot = com.zuekotv.app.data.model.UserTasteSnapshot(
+            topGenres = listOf(com.zuekotv.app.data.model.GenreAffinityScore("Thriller", 5.0f, 92))
+        )
+
+        val nightPicks = com.zuekotv.app.util.ZuekoTasteEngine.buildLocalTodayFivePicks(
+            vodCandidates = vodPool,
+            m3uCandidates = m3uPool,
+            snapshot = snapshot,
+            mood = com.zuekotv.app.data.model.TodayForYouMood.SUSPENSE,
+            hourOfDay = 22,
+            isWeekend = true,
+            lastFinishedTitle = "Dark",
+            rotationOffset = 0
+        )
+        assertEquals(5, nightPicks.size)
+        assertTrue(nightPicks.all { it.reasonTodayEs.contains("noche") })
+        assertTrue(nightPicks.first().reasonTodayEs.contains("Dark"))
+        assertTrue(nightPicks.any { it.m3uStreamKey == "m3u_cine_1" })
+
+        // Verify "🔄 Dame otras opciones para hoy" rotates selection
+        val rotatedPicks = com.zuekotv.app.util.ZuekoTasteEngine.buildLocalTodayFivePicks(
+            vodCandidates = vodPool,
+            m3uCandidates = emptyList(),
+            snapshot = snapshot,
+            mood = com.zuekotv.app.data.model.TodayForYouMood.AUTO,
+            hourOfDay = 22,
+            isWeekend = false,
+            rotationOffset = 1
+        )
+        assertEquals(5, rotatedPicks.size)
+
+        // Verify local DataStore JSON cache roundtrip preserves all 5 picks + VodCatalogCardItem metadata
+        val json = com.zuekotv.app.util.ZuekoTasteEngine.serializeTodayPicksToJson(nightPicks)
+        val restored = com.zuekotv.app.util.ZuekoTasteEngine.deserializeTodayPicksFromJson(json)
+        assertEquals(5, restored.size)
+        assertEquals(nightPicks.first().key, restored.first().key)
+        assertEquals(nightPicks.first().title, restored.first().title)
+        assertEquals(nightPicks.first().reasonTodayEs, restored.first().reasonTodayEs)
+        assertEquals(nightPicks.first().vodCard?.effectiveId, restored.first().vodCard?.effectiveId)
+    }
+
+    @Test
+    fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
+        assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
+        assertEquals(11, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.1", BuildConfig.VERSION_NAME)
+
+        val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
+            ?: java.io.File("app/signing/zueko-fixed.jks")
+        assertTrue("Permanent keystore zueko-fixed.jks must exist in repository", ksFile.exists())
+
+        val ks = java.security.KeyStore.getInstance("JKS")
+        ksFile.inputStream().use { ks.load(it, "ZuekoTvFixed2026!".toCharArray()) }
+        assertTrue(ks.containsAlias("zueko_fixed_key"))
+        val cert = ks.getCertificate("zueko_fixed_key") as java.security.cert.X509Certificate
+        assertTrue(cert.subjectX500Principal.name.contains("CN=ZUEKO TV"))
+    }
 }
+

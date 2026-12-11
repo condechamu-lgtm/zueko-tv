@@ -32,13 +32,14 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(na
 data class AppSettingsState(
     val isLoaded: Boolean = false,
     val deviceUiMode: DeviceUiMode = DeviceUiMode.UNSET,
+    val turboTvModeEnabled: Boolean = true,
     val cineOnlyMode: Boolean = false,
     val hideBaseCatalog: Boolean = false,
     val channelViewMode: ChannelViewMode = ChannelViewMode.GRID,
     val directHttpOnlyAddons: Boolean = false,
     val bufferProfile: BufferProfile = BufferProfile.TURBO_INSTANT,
-    val torrentMaxPeers: Int = 55,
-    val torrentMaxCacheMb: Int = 1024,
+    val torrentMaxPeers: Int = 45,
+    val torrentMaxCacheMb: Int = 200,
     val voiceBoostEnabled: Boolean = false,
     val preferredAudioLang: PreferredAudioLang = PreferredAudioLang.LATINO_ES,
     val preferredSubtitleLang: PreferredSubtitleLang = PreferredSubtitleLang.SPANISH,
@@ -76,7 +77,9 @@ data class AppSettingsState(
     val cachedWeatherTempC: Int? = null,
     val cachedWeatherCity: String = "",
     val cachedWeatherCondition: WeatherConditionKind = WeatherConditionKind.SUN,
-    val cachedWeatherFetchedAtMs: Long = 0L
+    val cachedWeatherFetchedAtMs: Long = 0L,
+    val cachedTodayForYouKey: String = "",
+    val cachedTodayForYouJson: String = ""
 ) {
     companion object {
         const val DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
@@ -106,13 +109,14 @@ class AppSettingsRepository(private val context: Context) {
 
     private object Keys {
         val DEVICE_UI_MODE = stringPreferencesKey("device_ui_mode")
+        val TURBO_TV_MODE = booleanPreferencesKey("turbo_tv_mode_v121")
         val CINE_ONLY_MODE = booleanPreferencesKey("cine_only_mode")
         val HIDE_BASE_CATALOG = booleanPreferencesKey("hide_base_catalog")
         val CHANNEL_VIEW_MODE = stringPreferencesKey("channel_view_mode")
         val DIRECT_HTTP_ONLY_ADDONS = booleanPreferencesKey("direct_http_only_addons_v120")
         val BUFFER_PROFILE = stringPreferencesKey("buffer_profile")
         val TORRENT_MAX_PEERS = intPreferencesKey("torrent_max_peers")
-        val TORRENT_MAX_CACHE_MB = intPreferencesKey("torrent_max_cache_mb")
+        val TORRENT_MAX_CACHE_MB = intPreferencesKey("torrent_max_cache_mb_v121")
         val VOICE_BOOST = booleanPreferencesKey("voice_boost_enabled")
         val PREF_AUDIO_LANG = stringPreferencesKey("preferred_audio_lang")
         val PREF_SUBTITLE_LANG = stringPreferencesKey("preferred_subtitle_lang")
@@ -151,6 +155,8 @@ class AppSettingsRepository(private val context: Context) {
         val WEATHER_CITY = stringPreferencesKey("weather_city")
         val WEATHER_CONDITION = stringPreferencesKey("weather_condition")
         val WEATHER_FETCHED_AT = longPreferencesKey("weather_fetched_at")
+        val TODAY_FOR_YOU_KEY = stringPreferencesKey("today_for_you_key_v121")
+        val TODAY_FOR_YOU_JSON = stringPreferencesKey("today_for_you_json_v121")
     }
 
     val settingsFlow: Flow<AppSettingsState> = context.dataStore.data.map { prefs ->
@@ -219,13 +225,14 @@ class AppSettingsRepository(private val context: Context) {
         AppSettingsState(
             isLoaded = true,
             deviceUiMode = uiMode,
+            turboTvModeEnabled = prefs[Keys.TURBO_TV_MODE] ?: true,
             cineOnlyMode = prefs[Keys.CINE_ONLY_MODE] ?: false,
             hideBaseCatalog = prefs[Keys.HIDE_BASE_CATALOG] ?: false,
             channelViewMode = chViewMode,
             directHttpOnlyAddons = prefs[Keys.DIRECT_HTTP_ONLY_ADDONS] ?: false,
             bufferProfile = bufProfile,
-            torrentMaxPeers = (prefs[Keys.TORRENT_MAX_PEERS] ?: 55).coerceIn(20, 100),
-            torrentMaxCacheMb = (prefs[Keys.TORRENT_MAX_CACHE_MB] ?: 1024).coerceIn(256, 4096),
+            torrentMaxPeers = (prefs[Keys.TORRENT_MAX_PEERS] ?: 45).coerceIn(20, 100),
+            torrentMaxCacheMb = (prefs[Keys.TORRENT_MAX_CACHE_MB] ?: 200).coerceIn(150, 2048),
             voiceBoostEnabled = prefs[Keys.VOICE_BOOST] ?: false,
             preferredAudioLang = prefAudio,
             preferredSubtitleLang = prefSub,
@@ -263,12 +270,25 @@ class AppSettingsRepository(private val context: Context) {
             cachedWeatherTempC = prefs[Keys.WEATHER_TEMP_C],
             cachedWeatherCity = prefs[Keys.WEATHER_CITY] ?: "",
             cachedWeatherCondition = weatherCond,
-            cachedWeatherFetchedAtMs = prefs[Keys.WEATHER_FETCHED_AT] ?: 0L
+            cachedWeatherFetchedAtMs = prefs[Keys.WEATHER_FETCHED_AT] ?: 0L,
+            cachedTodayForYouKey = prefs[Keys.TODAY_FOR_YOU_KEY] ?: "",
+            cachedTodayForYouJson = prefs[Keys.TODAY_FOR_YOU_JSON] ?: ""
         )
     }
 
     suspend fun setDeviceUiMode(mode: DeviceUiMode) {
         context.dataStore.edit { it[Keys.DEVICE_UI_MODE] = mode.name }
+    }
+
+    suspend fun setTurboTvModeEnabled(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.TURBO_TV_MODE] = enabled }
+    }
+
+    suspend fun saveCachedTodayForYou(cacheKey: String, jsonPayload: String) {
+        context.dataStore.edit {
+            it[Keys.TODAY_FOR_YOU_KEY] = cacheKey
+            it[Keys.TODAY_FOR_YOU_JSON] = jsonPayload
+        }
     }
 
     suspend fun setCineOnlyMode(enabled: Boolean) {
@@ -296,7 +316,7 @@ class AppSettingsRepository(private val context: Context) {
     }
 
     suspend fun setTorrentMaxCacheMb(maxCacheMb: Int) {
-        context.dataStore.edit { it[Keys.TORRENT_MAX_CACHE_MB] = maxCacheMb.coerceIn(256, 4096) }
+        context.dataStore.edit { it[Keys.TORRENT_MAX_CACHE_MB] = maxCacheMb.coerceIn(150, 2048) }
     }
 
     suspend fun toggleWallpaperRotationExclusion(wallpaperKey: String) {

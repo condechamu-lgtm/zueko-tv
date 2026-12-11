@@ -1,6 +1,7 @@
 package com.zuekotv.app.data.model
 
 import androidx.annotation.DrawableRes
+import androidx.compose.runtime.Immutable
 import com.zuekotv.app.R
 
 enum class SourceType(val label: String) {
@@ -50,6 +51,7 @@ enum class SmartFolderKind(
     ALL_LISTS("Todas las Listas", "Vista global de todas tus fuentes activas")
 }
 
+@Immutable
 data class SmartFolderSummary(
     val kind: SmartFolderKind,
     val totalCount: Int,
@@ -57,6 +59,7 @@ data class SmartFolderSummary(
     val statusText: String = "Conectado"
 )
 
+@Immutable
 data class HeroShowcaseItem(
     val key: String,
     val title: String,
@@ -71,6 +74,7 @@ data class HeroShowcaseItem(
     val m3uStreamKey: String = ""
 )
 
+@Immutable
 data class AddonQuickPingState(
     val url: String = "",
     val isChecking: Boolean = false,
@@ -80,6 +84,7 @@ data class AddonQuickPingState(
     val message: String = ""
 )
 
+@Immutable
 data class ZuekoAiUniversalReply(
     val answerEs: String,
     val matchedM3uKeys: List<String> = emptyList(),
@@ -117,39 +122,44 @@ enum class BufferProfile(
     val minBufferMs: Int,
     val maxBufferMs: Int,
     val bufferForPlaybackMs: Int,
-    val bufferForPlaybackAfterRebufferMs: Int
+    val bufferForPlaybackAfterRebufferMs: Int,
+    val targetBufferBytes: Int
 ) {
     TURBO_INSTANT(
-        label = "Arranque Instantáneo (1.5s • Recomendado)",
-        shortLabel = "Instantáneo",
-        minBufferMs = 15_000,
-        maxBufferMs = 50_000,
+        label = "Turbo TV Anti-RAM (1.5s • 24 MB máx)",
+        shortLabel = "Turbo TV",
+        minBufferMs = 10_000,
+        maxBufferMs = 25_000,
         bufferForPlaybackMs = 1_500,
-        bufferForPlaybackAfterRebufferMs = 2_500
+        bufferForPlaybackAfterRebufferMs = 2_500,
+        targetBufferBytes = 24 * 1024 * 1024
     ),
     LIGHT(
-        label = "Ligero (TV poca RAM)",
+        label = "Ligero Extremo (TV 1-2 GB RAM • 16 MB)",
         shortLabel = "Ligero",
         minBufferMs = 10_000,
         maxBufferMs = 25_000,
         bufferForPlaybackMs = 1_500,
-        bufferForPlaybackAfterRebufferMs = 3_000
+        bufferForPlaybackAfterRebufferMs = 3_000,
+        targetBufferBytes = 16 * 1024 * 1024
     ),
     BALANCED(
-        label = "Equilibrado",
+        label = "Equilibrado (32 MB)",
         shortLabel = "Equilibrado",
         minBufferMs = 15_000,
         maxBufferMs = 50_000,
         bufferForPlaybackMs = 2_500,
-        bufferForPlaybackAfterRebufferMs = 5_000
+        bufferForPlaybackAfterRebufferMs = 5_000,
+        targetBufferBytes = 32 * 1024 * 1024
     ),
     HIGH(
-        label = "Alto (Wi-Fi inestable)",
+        label = "Alto (Wi-Fi inestable • 48 MB)",
         shortLabel = "Alto",
         minBufferMs = 30_000,
         maxBufferMs = 90_000,
         bufferForPlaybackMs = 3_000,
-        bufferForPlaybackAfterRebufferMs = 6_000
+        bufferForPlaybackAfterRebufferMs = 6_000,
+        targetBufferBytes = 48 * 1024 * 1024
     )
 }
 
@@ -301,6 +311,7 @@ enum class BundledWallpaper(
 
 // --- Universal VOD Catalog & Open Add-on Models ---
 
+@Immutable
 data class AddonCatalogSpec(
     val rawType: String,
     val id: String,
@@ -314,6 +325,7 @@ data class AddonCatalogSpec(
     val filterOptions: List<String> = emptyList()
 )
 
+@Immutable
 data class VodCatalogCardItem(
     val id: String,
     val imdbId: String = "",
@@ -334,6 +346,7 @@ data class VodCatalogCardItem(
     val primaryMetaId: String get() = id.ifBlank { imdbId }
 }
 
+@Immutable
 data class VodCatalogRow(
     val rowId: String,
     val title: String,
@@ -343,6 +356,7 @@ data class VodCatalogRow(
     val addonName: String = ""
 )
 
+@Immutable
 data class VodEpisodeInfo(
     val episodeId: String,
     val season: Int,
@@ -353,6 +367,7 @@ data class VodEpisodeInfo(
     val released: String = ""
 )
 
+@Immutable
 data class VodDetailedMeta(
     val imdbId: String,
     val rawCatalogType: String = "",
@@ -374,6 +389,7 @@ data class VodDetailedMeta(
     val cast: String = ""
 )
 
+@Immutable
 data class VodAddonStream(
     val addonName: String,
     val title: String,
@@ -407,6 +423,7 @@ data class VodAddonStream(
         }
 }
 
+@Immutable
 data class AddonDiagnosticResult(
     val addonId: Long,
     val isOk: Boolean,
@@ -422,6 +439,7 @@ data class AddonDiagnosticResult(
     val checkedAtMs: Long = System.currentTimeMillis()
 )
 
+@Immutable
 data class ExternalSubtitleTrack(
     val id: String,
     val url: String,
@@ -431,6 +449,7 @@ data class ExternalSubtitleTrack(
 
 // --- Live Player Isolated Technical Monitor Metrics ---
 
+@Immutable
 data class LivePlayerMonitorMetrics(
     val torrentCacheBytes: Long = 0L,
     val freeDiskBytes: Long = 0L,
@@ -470,12 +489,14 @@ enum class QuickTasteFeedback(val code: String, val label: String) {
     NOT_FOR_ME("NOT_FOR_ME", "No es para mí")
 }
 
+@Immutable
 data class GenreAffinityScore(
     val genre: String,
     val weight: Float,
     val percentage: Int
 )
 
+@Immutable
 data class UserTasteSnapshot(
     val totalInteractions: Int = 0,
     val completedCount: Int = 0,
@@ -529,6 +550,7 @@ enum class SettingsHubSubTab(val label: String) {
     SYSTEM_AI_PLAYER("Sistema, Caché & Groq AI")
 }
 
+@Immutable
 data class AtmosphereWallpaperItem(
     val key: String,
     val label: String,
@@ -539,6 +561,7 @@ data class AtmosphereWallpaperItem(
     val isCustomPhoto: Boolean get() = customFilePath.isNotBlank()
 }
 
+@Immutable
 data class RemakeSpotlightItem(
     val id: String,
     val title: String,
@@ -553,6 +576,7 @@ data class RemakeSpotlightItem(
     val vodCard: VodCatalogCardItem
 )
 
+@Immutable
 data class UpcomingReleaseItem(
     val id: String,
     val title: String,
@@ -567,15 +591,114 @@ data class UpcomingReleaseItem(
     val vodCard: VodCatalogCardItem? = null
 )
 
+@Immutable
+data class DeviceHealthTelemetry(
+    val availRamMb: Long = 1024L,
+    val totalRamMb: Long = 2048L,
+    val freeDiskMb: Long = 2048L,
+    val torrentCacheMb: Long = 0L,
+    val imageCacheMb: Long = 0L,
+    val isTvOrLowRam: Boolean = true
+) {
+    val isRamTight: Boolean get() = availRamMb < 550L || isTvOrLowRam
+    val isDiskTight: Boolean get() = freeDiskMb < 1200L
+}
+
+@Immutable
 data class BestUrlSelectionResult(
     val bestIndex: Int,
     val score: Int,
     val latencyMs: Long = 0L,
     val httpStatus: Int = 0,
     val reasonEs: String,
-    val isAiVerified: Boolean = false
+    val isAiVerified: Boolean = false,
+    val runnerUpIndex: Int = -1,
+    val summaryLineEs: String = "",
+    val ramSafeBadge: String = "Seguro para RAM del TV"
 )
 
+enum class MoviesGridFilterChip(val label: String, val genreToken: String = "") {
+    RECENT_RELEASES("Estrenos"),
+    TOP_YEAR("Top del Año"),
+    TOP_MONTH("Top del Mes"),
+    REMAKES("Remakes"),
+    UPCOMING("Por Estrenar"),
+    GENRE_ACTION("Acción", "Action"),
+    GENRE_SCIFI("Ciencia Ficción", "Sci-Fi"),
+    GENRE_THRILLER("Suspenso", "Thriller"),
+    GENRE_COMEDY("Comedia", "Comedy"),
+    GENRE_ANIMATION("Animación", "Animation"),
+    GENRE_DRAMA("Drama", "Drama"),
+    GENRE_HORROR("Terror", "Horror")
+}
+
+enum class TodayForYouMood(val label: String, val promptHint: String) {
+    AUTO("Auto", "Equilibrio ideal según mi ADN Cinéfilo y la hora actual del día"),
+    RELAXED("Relajado", "Algo fluido, entretenido y agradable para desconectar sin estrés"),
+    ACTION("Acción", "Acción intensa, aventura y ritmo trepidante"),
+    SUSPENSE("Suspenso", "Suspenso atrapante, misterio o giros inteligentes"),
+    SHORT_UNDER_95("Corta < 95 min", "Historia ágil, directa y compacta de menos de 95 minutos"),
+    FAMILY("En familia", "Aventura, comedia o animación ideal para disfrutar todos juntos")
+}
+
+@Immutable
+data class TodayForYouPick(
+    val key: String,
+    val title: String,
+    val year: String = "",
+    val rating: String = "",
+    val mediaType: MediaType = MediaType.MOVIE,
+    val posterUrl: String = "",
+    val backdropUrl: String = "",
+    val reasonTodayEs: String,
+    val sourceBadge: String = "Catálogo",
+    val vodCard: VodCatalogCardItem? = null,
+    val m3uStreamKey: String = ""
+)
+
+enum class DoctorHealthLevel(val label: String) {
+    GREEN("Óptimo"),
+    YELLOW("Atención"),
+    RED("Acción recomendada")
+}
+
+enum class DoctorActionKind {
+    DISABLE_DEAD_ADDONS,
+    CLEAR_CACHE_AND_RAM,
+    RECOVER_GROQ_MODEL,
+    ENABLE_TURBO_TV
+}
+
+@Immutable
+data class DoctorActionFix(
+    val kind: DoctorActionKind,
+    val buttonLabel: String,
+    val descriptionEs: String,
+    val targetAddonIds: List<Long> = emptyList()
+)
+
+@Immutable
+data class DoctorZuekoReport(
+    val level: DoctorHealthLevel,
+    val headlineEs: String,
+    val aiDiagnosisEs: String,
+    val addonsChecked: Int,
+    val addonsHealthy: Int,
+    val avgAddonLatencyMs: Long,
+    val m3uListsActive: Int,
+    val m3uChannelsTotal: Int,
+    val groqStatusEs: String,
+    val activeGroqModel: String,
+    val networkLatencyMs: Long,
+    val availRamMb: Long,
+    val totalRamMb: Long,
+    val freeDiskMb: Long,
+    val cacheUsedMb: Long,
+    val actions: List<DoctorActionFix> = emptyList(),
+    val checkedAtMs: Long = System.currentTimeMillis()
+)
+
+@Immutable
 data class RoulettePick(
     val key: String,
     val title: String,
@@ -594,6 +717,7 @@ data class RoulettePick(
     val m3uStreamKey: String = ""
 )
 
+@Immutable
 data class AiSemanticTitleSuggestion(
     val title: String,
     val originalTitle: String = "",
@@ -602,6 +726,7 @@ data class AiSemanticTitleSuggestion(
     val reason: String = ""
 )
 
+@Immutable
 data class AiWhatIsItAboutInfo(
     val title: String,
     val premise: String,
@@ -609,11 +734,13 @@ data class AiWhatIsItAboutInfo(
     val similarTitles: List<AiSemanticTitleSuggestion>
 )
 
+@Immutable
 data class AiStreamAdvice(
     val recommendedIndex: Int,
     val explanation: String
 )
 
+@Immutable
 data class LowStorageTorrentPrompt(
     val freeDiskMb: Long,
     val pendingStream: VodAddonStream,
@@ -632,6 +759,7 @@ enum class TorrentStreamPhase {
     ERROR
 }
 
+@Immutable
 data class TorrentSessionState(
     val phase: TorrentStreamPhase = TorrentStreamPhase.IDLE,
     val statusText: String = "",
@@ -647,6 +775,7 @@ data class TorrentSessionState(
     val errorMessage: String = ""
 )
 
+@Immutable
 data class AiRecommendation(
     val streamKey: String,
     val title: String,
@@ -655,6 +784,7 @@ data class AiRecommendation(
     val synopsisEs: String
 )
 
+@Immutable
 data class UpdateReleaseInfo(
     val tagName: String,
     val versionClean: String,
@@ -673,6 +803,7 @@ sealed class QrUploadEvent {
     data class RemoteSearchSent(val query: String) : QrUploadEvent()
 }
 
+@Immutable
 data class PlaybackRequest(
     val streamKey: String,
     val imdbId: String = "",

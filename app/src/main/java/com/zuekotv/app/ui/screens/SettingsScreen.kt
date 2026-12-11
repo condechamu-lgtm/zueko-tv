@@ -96,6 +96,11 @@ import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoTextMuted
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoViolet
+import androidx.compose.foundation.focusGroup
+import com.zuekotv.app.data.model.DoctorActionFix
+import com.zuekotv.app.data.model.DoctorHealthLevel
+import com.zuekotv.app.data.model.DoctorZuekoReport
+import com.zuekotv.app.util.BestUrlSelectorEngine
 import kotlinx.coroutines.delay
 import java.io.File
 import java.util.Locale
@@ -107,6 +112,13 @@ fun SettingsScreen(
     settings: AppSettingsState,
     activeHubTab: SettingsHubSubTab = SettingsHubSubTab.STREMIO_ADDONS,
     onSelectHubTab: (SettingsHubSubTab) -> Unit = {},
+    // Doctor Zueko AI & Anti-RAM / Anti-Cache Controls
+    doctorReport: DoctorZuekoReport? = null,
+    isRunningDoctorAi: Boolean = false,
+    onRunDoctorAiNow: () -> Unit = {},
+    onApplyDoctorFix: (DoctorActionFix) -> Unit = {},
+    onFreeRamAndCacheNow: () -> Unit = {},
+    onToggleTurboTvMode: (Boolean) -> Unit = {},
     // M3U Sources Hub props
     m3uSources: List<PlaylistSourceEntity> = emptyList(),
     isSyncingM3u: Boolean = false,
@@ -264,13 +276,17 @@ fun SettingsScreen(
         String.format(Locale.US, "%.1f MB", mb)
     }
 
+    val liveHealth = remember(torrentCacheBytes, doctorReport?.checkedAtMs) {
+        BestUrlSelectorEngine.readDeviceHealthTelemetry(context)
+    }
+
     Column(modifier = Modifier.fillMaxSize()) {
-        // Fixed Header + 5 Hub Tabs
+        // Fixed Header + Quick Doctor AI / RAM Release + 5 Hub Tabs
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 22.dp, end = 22.dp, top = 16.dp, bottom = 10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -280,28 +296,53 @@ fun SettingsScreen(
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = "Fuentes & Ajustes PRO",
-                        fontSize = 23.sp,
+                        fontSize = 21.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White
                     )
                     Text(
-                        text = "Complementos Stremio (Torrents + Directos + Debrid), Listas M3U, Puente QR, Fondos Dinámicos (1 min) y Auto-Update In-Place",
-                        fontSize = 12.sp,
-                        color = ZuekoTextSecondary,
-                        maxLines = 2,
+                        text = "RAM libre: ${liveHealth.availRamMb}/${liveHealth.totalRamMb} MB • Disco libre: ${liveHealth.freeDiskMb} MB • Caché: $torrentCacheMbText",
+                        fontSize = 11.5.sp,
+                        color = ZuekoEmerald,
+                        maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                GlassButton(
-                    text = "Enviar desde Celular (QR)",
-                    icon = ZuekoIcons.QrCode,
-                    accent = true,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 9.dp),
-                    onClick = onOpenQrMagic
-                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    GlassButton(
+                        text = if (isRunningDoctorAi) "Analizando..." else "🩺 Diagnóstico IA",
+                        icon = ZuekoIcons.SaturnOrb,
+                        accent = activeHubTab == SettingsHubSubTab.SYSTEM_AI_PLAYER,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        onClick = {
+                            onSelectHubTab(SettingsHubSubTab.SYSTEM_AI_PLAYER)
+                            onRunDoctorAiNow()
+                        }
+                    )
+                    GlassButton(
+                        text = "Liberar RAM y Caché ahora",
+                        icon = Icons.Default.Delete,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        onClick = onFreeRamAndCacheNow
+                    )
+                    GlassButton(
+                        text = "Enviar desde Celular (QR)",
+                        icon = ZuekoIcons.QrCode,
+                        accent = true,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        onClick = onOpenQrMagic
+                    )
+                }
             }
 
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.focusGroup()
+            ) {
                 items(SettingsHubSubTab.entries, key = { "hub_tab_${it.name}" }) { tab ->
                     GlassFilterChip(
                         label = tab.label,
@@ -992,9 +1033,175 @@ fun SettingsScreen(
                 }
             }
 
-            // TAB 5: SISTEMA, AUTO-UPDATE IN-PLACE, REPRODUCTOR/CACHÉ TORRENT & GROQ AI
+            // TAB 5: SISTEMA, DOCTOR ZUEKO AI, AUTO-UPDATE IN-PLACE, REPRODUCTOR/CACHÉ TORRENT & GROQ AI
             if (activeHubTab == SettingsHubSubTab.SYSTEM_AI_PLAYER) {
-                // Auto-Update In-Place Card at Top
+                // "🩺 Diagnóstico Inteligente IA" ("Doctor Zueko AI") + Live Health Monitor + 1-Tap Fixes
+                item(key = "settings_doctor_zueko_ai") {
+                    GlassPanel(
+                        modifier = Modifier.fillMaxWidth(),
+                        borderAlpha = 0.60f,
+                        extraOpacityBoost = 0.16f
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Icon(
+                                        imageVector = ZuekoIcons.SaturnOrb,
+                                        contentDescription = null,
+                                        tint = ZuekoEmerald,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                    Text(
+                                        text = "🩺 Diagnóstico Inteligente IA (Doctor Zueko AI)",
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 16.5.sp,
+                                        color = Color.White
+                                    )
+                                }
+
+                                doctorReport?.let { rep ->
+                                    val (badgeColor, badgeLabel) = when (rep.level) {
+                                        DoctorHealthLevel.GREEN -> ZuekoEmerald to "● VERDE • ${rep.level.label}"
+                                        DoctorHealthLevel.YELLOW -> ZuekoAmber to "● AMARILLO • ${rep.level.label}"
+                                        DoctorHealthLevel.RED -> ZuekoRose to "● ROJO • ${rep.level.label}"
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(50))
+                                            .background(badgeColor.copy(alpha = 0.20f))
+                                            .border(1.dp, badgeColor.copy(alpha = 0.75f), RoundedCornerShape(50))
+                                            .padding(horizontal = 10.dp, vertical = 4.dp)
+                                    ) {
+                                        Text(
+                                            text = badgeLabel,
+                                            color = badgeColor,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+
+                            // Real-time TV Health Monitor Strip
+                            Text(
+                                text = "Monitor en tiempo real: RAM disponible ${liveHealth.availRamMb}/${liveHealth.totalRamMb} MB • Almacenamiento libre ${liveHealth.freeDiskMb} MB • Caché Torrent $torrentCacheMbText • Caché Imágenes ${liveHealth.imageCacheMb} MB",
+                                color = ZuekoSky,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                GlassButton(
+                                    text = if (isRunningDoctorAi) "Analizando addons, M3U, red y RAM..." else "Analizar mi app ahora",
+                                    icon = ZuekoIcons.Sparkles,
+                                    accent = true,
+                                    enabled = !isRunningDoctorAi,
+                                    onClick = onRunDoctorAiNow
+                                )
+                                GlassButton(
+                                    text = "Liberar RAM y Caché ahora",
+                                    icon = Icons.Default.Delete,
+                                    onClick = onFreeRamAndCacheNow
+                                )
+                            }
+
+                            if (isRunningDoctorAi) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        color = ZuekoEmerald,
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.2.dp
+                                    )
+                                    Text(
+                                        text = "Probando en paralelo latencia de Addons Stremio, listas M3U, modelo Groq y memoria del TV...",
+                                        color = ZuekoTextSecondary,
+                                        fontSize = 12.sp
+                                    )
+                                }
+                            }
+
+                            doctorReport?.let { rep ->
+                                val cardBorder = when (rep.level) {
+                                    DoctorHealthLevel.GREEN -> ZuekoEmerald
+                                    DoctorHealthLevel.YELLOW -> ZuekoAmber
+                                    DoctorHealthLevel.RED -> ZuekoRose
+                                }
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0xCC070B16))
+                                        .border(1.dp, cardBorder.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = rep.headlineEs,
+                                        color = cardBorder,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 14.sp
+                                    )
+                                    Text(
+                                        text = rep.aiDiagnosisEs,
+                                        color = Color.White,
+                                        fontSize = 13.sp,
+                                        lineHeight = 18.sp
+                                    )
+                                    Text(
+                                        text = "Red: ${if (rep.networkLatencyMs > 0) "${rep.networkLatencyMs} ms" else "Error"} • " +
+                                            "Addons OK: ${rep.addonsHealthy}/${rep.addonsChecked} (${rep.avgAddonLatencyMs} ms) • " +
+                                            "Listas M3U: ${rep.m3uListsActive} (${rep.m3uChannelsTotal} canales) • " +
+                                            "Groq: ${rep.groqStatusEs} [${rep.activeGroqModel}]",
+                                        color = ZuekoTextSecondary,
+                                        fontSize = 11.5.sp
+                                    )
+
+                                    if (rep.actions.isNotEmpty()) {
+                                        Text(
+                                            text = "Soluciones automáticas en 1 toque:",
+                                            color = ZuekoSky,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 12.sp
+                                        )
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            rep.actions.forEach { fix ->
+                                                GlassButton(
+                                                    text = fix.buttonLabel,
+                                                    icon = Icons.Default.Check,
+                                                    accent = true,
+                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                    onClick = { onApplyDoctorFix(fix) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Auto-Update In-Place Card
                 item(key = "settings_inplace_updater") {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -1032,12 +1239,12 @@ fun SettingsScreen(
                     }
                 }
 
-                // Interface Mode (Mobile / TV)
+                // Interface Mode (Mobile / TV + Modo Turbo TV)
                 item(key = "settings_interface") {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(
-                                text = "Interfaz Adaptativa (Dock Flotante Móvil / Rail Orbital Neón TV)",
+                                text = "Interfaz Adaptativa y Modo Turbo TV Anti-RAM (60 FPS)",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
                                 color = dynAccent
@@ -1060,6 +1267,12 @@ fun SettingsScreen(
                                 )
                             }
                             SettingsSwitchCard(
+                                title = "Modo Turbo TV Automático (Anti-RAM / 60 FPS)",
+                                subtitle = "Limita Coil a 15% RAM y 40 MB disco, ExoPlayer a 24 MB máx. y elimina sombras/blur pesados",
+                                checked = settings.turboTvModeEnabled,
+                                onToggle = { onToggleTurboTvMode(!settings.turboTvModeEnabled) }
+                            )
+                            SettingsSwitchCard(
                                 title = "Solo Cine y Series (ocultar TV en Vivo)",
                                 subtitle = "Oculta la pestaña y accesos de TV en Vivo si solo usas Películas y Series VOD",
                                 checked = settings.cineOnlyMode,
@@ -1069,12 +1282,12 @@ fun SettingsScreen(
                     }
                 }
 
-                // Player, Buffer 1.5s & Sequential Torrent Cache Limit
+                // Player, Buffer 1.5s / 24 MB & Sequential Sliding-Window Torrent Cache (~200 MB)
                 item(key = "settings_player_torrent") {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
                         Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                             Text(
-                                text = "Reproductor Media3 PRO, Búfer 1.5s y Motor Torrent P2P Secuencial",
+                                text = "Reproductor Media3 Ligero (24 MB) y Torrents con Ventana Deslizante (~200 MB)",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
                                 color = dynAccent
@@ -1113,7 +1326,7 @@ fun SettingsScreen(
                             }
 
                             Text(
-                                text = "Búfer de reproducción ExoPlayer:",
+                                text = "Búfer de reproducción ExoPlayer (techo estricto de RAM):",
                                 color = ZuekoTextSecondary,
                                 fontSize = 13.sp
                             )
@@ -1128,7 +1341,7 @@ fun SettingsScreen(
                             }
                             val activeBuf = settings.bufferProfile
                             Text(
-                                text = "Activo: min ${activeBuf.minBufferMs / 1000}s • máx ${activeBuf.maxBufferMs / 1000}s • arranque ${activeBuf.bufferForPlaybackMs}ms • rebuffer ${activeBuf.bufferForPlaybackAfterRebufferMs}ms",
+                                text = "Activo: techo RAM ${activeBuf.targetBufferBytes / (1024 * 1024)} MB • min ${activeBuf.minBufferMs / 1000}s • máx ${activeBuf.maxBufferMs / 1000}s • arranque ${activeBuf.bufferForPlaybackMs}ms • rebuffer ${activeBuf.bufferForPlaybackAfterRebufferMs}ms",
                                 color = ZuekoSky,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Medium
@@ -1142,22 +1355,22 @@ fun SettingsScreen(
                             )
 
                             Text(
-                                text = "Motor Torrent Secuencial (Cabecera 2% + Índice moov 1% + Autolimpieza)",
+                                text = "Motor Torrent con Ventana Deslizante (Cabecera 2% + moov 1% + Borrado Total)",
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 14.sp
                             )
                             Text(
-                                text = "Límite máximo de caché temporal de Torrents (autolimpieza inmediata al cerrar o cambiar de fuente):",
+                                text = "Ventana deslizante máxima en disco (descarta piezas ya reproducidas y elimina el 100% al cerrar):",
                                 color = ZuekoTextSecondary,
                                 fontSize = 12.sp
                             )
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(
-                                    512 to "512 MB (TV compacto)",
-                                    1024 to "1 GB (Recomendado)",
-                                    2048 to "2 GB (4K HDR)",
-                                    4096 to "4 GB (Máximo)"
+                                    200 to "200 MB (Ventana TV • Recomendado)",
+                                    350 to "350 MB (Equilibrado)",
+                                    512 to "512 MB (Wi-Fi lento)",
+                                    1024 to "1 GB (4K amplio)"
                                 ).forEach { (limitMb, label) ->
                                     GlassFilterChip(
                                         label = label,
@@ -1174,8 +1387,8 @@ fun SettingsScreen(
                             )
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(
-                                    40 to "40 peers (TV poca RAM)",
-                                    50 to "50 peers (Equilibrado)",
+                                    35 to "35 peers (TV poca RAM)",
+                                    45 to "45 peers (Recomendado)",
                                     60 to "60 peers (Rápido)"
                                 ).forEach { (peers, label) ->
                                     GlassFilterChip(
@@ -1186,9 +1399,9 @@ fun SettingsScreen(
                                 }
                             }
                             GlassButton(
-                                text = "Limpiar caché de torrents ahora ($torrentCacheMbText)",
+                                text = "Limpiar caché de torrents y subtítulos ahora ($torrentCacheMbText)",
                                 icon = Icons.Default.Delete,
-                                onClick = onClearTorrentCacheNow
+                                onClick = onFreeRamAndCacheNow
                             )
                         }
                     }

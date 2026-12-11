@@ -14,6 +14,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,9 +29,11 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.ui.res.painterResource
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
@@ -87,6 +90,9 @@ import com.zuekotv.app.ui.theme.ZuekoSpaceDark
 import com.zuekotv.app.ui.theme.ZuekoTextPrimary
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoViolet
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import java.io.File
 
 private data class BackgroundVisualSpec(
@@ -117,7 +123,8 @@ fun CosmicBackgroundLayer(
         settings.bundledBlurredPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
     }
 
-    val android12BlurMod = if (blurFraction > 0.01f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
+    val android12BlurMod = if (!isTv && blurFraction > 0.01f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         Modifier.blur((blurFraction * 26f).dp)
     } else {
         Modifier
@@ -127,7 +134,7 @@ fun CosmicBackgroundLayer(
         settings.presetWallpaper == PresetWallpaper.QUANTUM_ABYSS ||
         settings.presetWallpaper == PresetWallpaper.AURORA_VIOLET
 
-    val drift = if (isAnimatedPreset) {
+    val drift = if (isAnimatedPreset && !isTv) {
         val infinite = rememberInfiniteTransition(label = "cosmic_drift")
         val anim by infinite.animateFloat(
             initialValue = 0f,
@@ -172,11 +179,13 @@ fun CosmicBackgroundLayer(
                     when {
                         spec.preset == PresetWallpaper.BUNDLED_IMAGE -> {
                             val bundled = spec.bundled
-                            val bundledReq = remember(bundled.resId) {
+                            val bundledReq = remember(bundled.resId, isTv) {
                                 ImageRequest.Builder(context)
                                     .data(bundled.resId)
+                                    .size(if (isTv) 1280 else 1920, if (isTv) 720 else 1080)
+                                    .precision(coil.size.Precision.INEXACT)
                                     .bitmapConfig(Bitmap.Config.RGB_565)
-                                    .memoryCacheKey("wp_bundled_${bundled.name}")
+                                    .memoryCacheKey("wp_bundled_${bundled.name}_${if (isTv) "tv" else "mob"}")
                                     .crossfade(false)
                                     .build()
                             }
@@ -187,7 +196,7 @@ fun CosmicBackgroundLayer(
                                 modifier = Modifier.fillMaxSize()
                             )
 
-                            if (blurFraction > 0.01f && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && bundledBlurFile != null) {
+                            if (!isTv && blurFraction > 0.01f && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && bundledBlurFile != null) {
                                 val bBlurReq = remember(bundledBlurFile.absolutePath, bundled.name) {
                                     ImageRequest.Builder(context)
                                         .data(bundledBlurFile)
@@ -210,9 +219,11 @@ fun CosmicBackgroundLayer(
                             val cacheStamp = remember(sharpFile.absolutePath, spec.customTimestamp) {
                                 sharpFile.lastModified().takeIf { it > 0L } ?: spec.customTimestamp
                             }
-                            val sharpReq = remember(sharpFile.absolutePath, cacheStamp) {
+                            val sharpReq = remember(sharpFile.absolutePath, cacheStamp, isTv) {
                                 ImageRequest.Builder(context)
                                     .data(sharpFile)
+                                    .size(if (isTv) 1280 else 1920, if (isTv) 720 else 1080)
+                                    .precision(coil.size.Precision.INEXACT)
                                     .bitmapConfig(Bitmap.Config.RGB_565)
                                     .memoryCacheKey("wp_sharp_${cacheStamp}")
                                     .diskCacheKey("wp_sharp_${cacheStamp}")
@@ -226,7 +237,7 @@ fun CosmicBackgroundLayer(
                                 modifier = Modifier.fillMaxSize()
                             )
 
-                            if (blurFraction > 0.01f && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && customBlurFile != null) {
+                            if (!isTv && blurFraction > 0.01f && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && customBlurFile != null) {
                                 val blurReq = remember(customBlurFile.absolutePath, spec.customTimestamp) {
                                     ImageRequest.Builder(context)
                                         .data(customBlurFile)
@@ -340,40 +351,57 @@ fun CosmicBackgroundLayer(
 
 /**
  * Cyber-Orbital Liquid Glass container:
- * Translucent `#0A0D18` dark liquid crystal with fine neon purple (`#A855F7`) & sky blue (`#38BDF8`) border.
+ * Lightweight `Color(0xCC0A0D18)` dark translucent panel with `1.dp` `#A855F7`/`#38BDF8` border
+ * (zero heavy GPU shadows on Android TV for locked 60 FPS).
  */
 @Composable
 fun GlassPanel(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(22.dp),
-    borderAlpha: Float = 0.34f,
+    borderAlpha: Float = 0.36f,
     extraOpacityBoost: Float = 0.0f,
     content: @Composable BoxScope.() -> Unit
 ) {
-    val baseOpacity = (LocalGlassOpacity.current + 0.36f + extraOpacityBoost).coerceIn(0.42f, 0.94f)
+    val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
+    val baseOpacity = if (isTv) {
+        (0.80f + extraOpacityBoost * 0.5f).coerceIn(0.76f, 0.96f)
+    } else {
+        (LocalGlassOpacity.current + 0.36f + extraOpacityBoost).coerceIn(0.42f, 0.94f)
+    }
     val accent = LocalDynamicAccentColor.current
 
-    val glassBrush = remember(baseOpacity, accent) {
-        Brush.linearGradient(
-            colors = listOf(
-                lerp(ZuekoCyberGlassElevated, accent, 0.06f).copy(alpha = (baseOpacity + 0.06f).coerceAtMost(0.96f)),
-                ZuekoCyberGlass.copy(alpha = baseOpacity)
+    val glassBrush = remember(baseOpacity, accent, isTv) {
+        if (isTv) {
+            Brush.linearGradient(
+                colors = listOf(
+                    Color(0xCC0A0D18).copy(alpha = baseOpacity),
+                    ZuekoCyberGlass.copy(alpha = baseOpacity)
+                )
             )
-        )
+        } else {
+            Brush.linearGradient(
+                colors = listOf(
+                    lerp(ZuekoCyberGlassElevated, accent, 0.06f).copy(alpha = (baseOpacity + 0.06f).coerceAtMost(0.96f)),
+                    ZuekoCyberGlass.copy(alpha = baseOpacity)
+                )
+            )
+        }
     }
     val borderBrush = remember(borderAlpha, accent) {
         Brush.linearGradient(
             colors = listOf(
-                ZuekoViolet.copy(alpha = borderAlpha * 0.92f),
+                ZuekoViolet.copy(alpha = borderAlpha * 0.95f),
                 ZuekoSky.copy(alpha = borderAlpha * 0.95f),
                 accent.copy(alpha = borderAlpha * 0.65f)
             )
         )
     }
 
+    val shadowMod = if (isTv) Modifier else Modifier.shadow(elevation = 8.dp, shape = shape, clip = false)
+
     Box(
         modifier = modifier
-            .shadow(elevation = 10.dp, shape = shape, clip = false)
+            .then(shadowMod)
             .clip(shape)
             .background(glassBrush)
             .border(width = 1.dp, brush = borderBrush, shape = shape),
@@ -383,7 +411,7 @@ fun GlassPanel(
 
 /**
  * Interactive Cyber-Orbital Liquid Glass card supporting Mobile Touch + Android TV D-Pad Focus
- * with Neon Violet (`#A855F7`) + Sky Blue (`#38BDF8`) orbital focus ring & spring micro-animation.
+ * with Neon Violet (`#A855F7`) + Sky Blue (`#38BDF8`) orbital focus ring & zero heavy GPU shadow on TV.
  */
 @Composable
 fun GlassFocusableCard(
@@ -391,20 +419,21 @@ fun GlassFocusableCard(
     modifier: Modifier = Modifier,
     shape: Shape = RoundedCornerShape(18.dp),
     selected: Boolean = false,
-    focusScale: Float = 1.045f,
+    focusScale: Float = 1.04f,
     onFocused: (() -> Unit)? = null,
     content: @Composable BoxScope.(isFocused: Boolean) -> Unit
 ) {
+    val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
         targetValue = if (isFocused) focusScale else 1f,
-        animationSpec = spring(
+        animationSpec = if (isTv) tween(durationMillis = 110) else spring(
             dampingRatio = Spring.DampingRatioNoBouncy,
             stiffness = Spring.StiffnessMediumLow
         ),
         label = "orbital_focus_scale"
     )
-    val baseOpacity = (LocalGlassOpacity.current + 0.36f).coerceIn(0.42f, 0.90f)
+    val baseOpacity = if (isTv) 0.80f else (LocalGlassOpacity.current + 0.36f).coerceIn(0.42f, 0.90f)
     val accent = LocalDynamicAccentColor.current
     val latestOnFocused by rememberUpdatedState(onFocused)
 
@@ -412,8 +441,8 @@ fun GlassFocusableCard(
         when {
             isFocused -> Brush.linearGradient(
                 listOf(
-                    lerp(ZuekoCyberGlassElevated, ZuekoSky, 0.24f).copy(alpha = 0.94f),
-                    lerp(ZuekoCyberGlass, ZuekoViolet, 0.28f).copy(alpha = 0.92f)
+                    lerp(ZuekoCyberGlassElevated, ZuekoSky, 0.24f).copy(alpha = 0.95f),
+                    lerp(ZuekoCyberGlass, ZuekoViolet, 0.28f).copy(alpha = 0.94f)
                 )
             )
             selected -> Brush.linearGradient(
@@ -424,8 +453,8 @@ fun GlassFocusableCard(
             )
             else -> Brush.linearGradient(
                 listOf(
-                    ZuekoCyberGlassElevated.copy(alpha = (baseOpacity + 0.06f).coerceAtMost(0.92f)),
-                    ZuekoCyberGlass.copy(alpha = baseOpacity)
+                    ZuekoCyberGlassElevated.copy(alpha = (baseOpacity + 0.05f).coerceAtMost(0.92f)),
+                    Color(0xCC0A0D18).copy(alpha = baseOpacity)
                 )
             )
         }
@@ -442,8 +471,8 @@ fun GlassFocusableCard(
             selected -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.95f), ZuekoSky.copy(alpha = 0.95f)))
             else -> Brush.linearGradient(
                 listOf(
-                    ZuekoViolet.copy(alpha = 0.28f),
-                    ZuekoSky.copy(alpha = 0.24f),
+                    ZuekoViolet.copy(alpha = 0.30f),
+                    ZuekoSky.copy(alpha = 0.26f),
                     Color.White.copy(alpha = 0.10f)
                 )
             )
@@ -451,17 +480,22 @@ fun GlassFocusableCard(
     }
 
     val interactionSource = remember { MutableInteractionSource() }
+    val shadowMod = if (isTv) {
+        Modifier
+    } else {
+        Modifier.shadow(
+            elevation = if (isFocused) 16.dp else 5.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = if (isFocused) ZuekoViolet else Color.Black,
+            spotColor = if (isFocused) ZuekoSky else Color.Black
+        )
+    }
 
     Box(
         modifier = modifier
             .scale(scale)
-            .shadow(
-                elevation = if (isFocused) 20.dp else 6.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = if (isFocused) ZuekoViolet else Color.Black,
-                spotColor = if (isFocused) ZuekoSky else Color.Black
-            )
+            .then(shadowMod)
             .clip(shape)
             .background(bgBrush)
             .onFocusChanged { state ->
@@ -505,14 +539,15 @@ fun GlassButton(
     enabled: Boolean = true,
     contentPadding: PaddingValues = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
 ) {
+    val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
     var isFocused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (isFocused && enabled) 1.05f else 1f,
-        animationSpec = tween(140),
+        targetValue = if (isFocused && enabled) 1.04f else 1f,
+        animationSpec = tween(110),
         label = "btn_scale"
     )
     val shape = RoundedCornerShape(14.dp)
-    val baseOpacity = (LocalGlassOpacity.current + 0.42f).coerceIn(0.48f, 0.92f)
+    val baseOpacity = if (isTv) 0.82f else (LocalGlassOpacity.current + 0.42f).coerceIn(0.48f, 0.92f)
     val dynAccent = LocalDynamicAccentColor.current
 
     val bgBrush = when {
@@ -522,7 +557,7 @@ fun GlassButton(
         else -> Brush.linearGradient(
             listOf(
                 ZuekoCyberGlassElevated.copy(alpha = baseOpacity),
-                ZuekoCyberGlass.copy(alpha = baseOpacity)
+                Color(0xCC0A0D18).copy(alpha = baseOpacity)
             )
         )
     }
@@ -533,6 +568,18 @@ fun GlassButton(
         else -> BorderStroke(1.dp, Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.34f), ZuekoSky.copy(alpha = 0.34f))))
     }
 
+    val shadowMod = if (isTv) {
+        Modifier
+    } else {
+        Modifier.shadow(
+            elevation = if (isFocused) 14.dp else 4.dp,
+            shape = shape,
+            clip = false,
+            ambientColor = if (isFocused) ZuekoViolet else Color.Black,
+            spotColor = if (isFocused) dynAccent else Color.Black
+        )
+    }
+
     Surface(
         onClick = { if (enabled) onClick() },
         enabled = enabled,
@@ -541,13 +588,7 @@ fun GlassButton(
         border = borderStroke,
         modifier = modifier
             .scale(scale)
-            .shadow(
-                elevation = if (isFocused) 16.dp else 4.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = if (isFocused) ZuekoViolet else Color.Black,
-                spotColor = if (isFocused) dynAccent else Color.Black
-            )
+            .then(shadowMod)
             .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
     ) {
         Row(
@@ -850,14 +891,308 @@ fun MediaArtwork(
 }
 
 /**
- * Applies Android 12+ RenderEffect hardware blur ONLY on key background layers when an active modal is open (60 FPS).
+ * Applies Android 12+ RenderEffect hardware blur ONLY on mobile when an active modal is open (0 blur on Android TV for locked 60 FPS).
  */
 @Composable
 fun Modifier.optionalKeyPanelBlur(active: Boolean): Modifier {
+    val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
     val enabled = LocalEnableRealBlur.current
-    return if (active && enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    return if (!isTv && active && enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         this.blur(16.dp)
     } else {
         this
+    }
+}
+
+@androidx.compose.runtime.Immutable
+private data class IsolatedWallpaperSlice(
+    val preset: PresetWallpaper,
+    val bundled: BundledWallpaper,
+    val bundledBlurredPath: String,
+    val customWallpaperPath: String,
+    val customBlurredPath: String,
+    val wallpaperTimestamp: Long,
+    val backgroundDim: Float,
+    val backgroundBlur: Float
+)
+
+/**
+ * Completely Isolated Dynamic Atmosphere Background Composable:
+ * Collects ONLY wallpaper visual state via `distinctUntilChanged` in its own leaf scope so that
+ * the 1-minute random wallpaper timer NEVER recomposes the Side Rail, TopStatusBar, grids, or D-Pad focus.
+ */
+@Composable
+fun IsolatedAtmosphereBackground(
+    settingsFlow: kotlinx.coroutines.flow.StateFlow<AppSettingsState>,
+    modifier: Modifier = Modifier
+) {
+    val initial = remember(settingsFlow) {
+        val s = settingsFlow.value
+        IsolatedWallpaperSlice(
+            preset = s.presetWallpaper,
+            bundled = s.bundledWallpaper,
+            bundledBlurredPath = s.bundledBlurredPath,
+            customWallpaperPath = s.customWallpaperPath,
+            customBlurredPath = s.customBlurredPath,
+            wallpaperTimestamp = s.wallpaperTimestamp,
+            backgroundDim = s.backgroundDim,
+            backgroundBlur = s.backgroundBlur
+        )
+    }
+    val sliceFlow = remember(settingsFlow) {
+        settingsFlow.map { s ->
+            IsolatedWallpaperSlice(
+                preset = s.presetWallpaper,
+                bundled = s.bundledWallpaper,
+                bundledBlurredPath = s.bundledBlurredPath,
+                customWallpaperPath = s.customWallpaperPath,
+                customBlurredPath = s.customBlurredPath,
+                wallpaperTimestamp = s.wallpaperTimestamp,
+                backgroundDim = s.backgroundDim,
+                backgroundBlur = s.backgroundBlur
+            )
+        }.distinctUntilChanged()
+    }
+    val slice by sliceFlow.collectAsStateWithLifecycle(initialValue = initial)
+    val isolatedSettings = remember(slice) {
+        AppSettingsState(
+            isLoaded = true,
+            presetWallpaper = slice.preset,
+            bundledWallpaper = slice.bundled,
+            bundledBlurredPath = slice.bundledBlurredPath,
+            customWallpaperPath = slice.customWallpaperPath,
+            customBlurredPath = slice.customBlurredPath,
+            wallpaperTimestamp = slice.wallpaperTimestamp,
+            backgroundDim = slice.backgroundDim,
+            backgroundBlur = slice.backgroundBlur
+        )
+    }
+    CosmicBackgroundLayer(settings = isolatedSettings, modifier = modifier)
+}
+
+/**
+ * Rigid Exclusive Top Status Bar (`52.dp` fixed height at the top of `Column(Modifier.fillMaxSize())`):
+ * - Left: Saturn Orb icon + 3D ZUEKO logo + current section label + direct Search / Zueko AI & Voice buttons.
+ * - Right: Clean permanent Hora & Temperatura capsule (NEVER covered by any drawer, detail view, or animation).
+ */
+@Composable
+fun TopStatusBar(
+    sectionLabel: String,
+    weatherInfo: com.zuekotv.app.data.model.WeatherInfo?,
+    onOpenZuekoAiSearch: () -> Unit,
+    onStartVoiceSearch: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
+    var nowMs by remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            val delayToNextMinute = (60_000L - (nowMs % 60_000L)).coerceIn(1_000L, 60_000L)
+            kotlinx.coroutines.delay(delayToNextMinute)
+        }
+    }
+
+    val is24Hour = android.text.format.DateFormat.is24HourFormat(context)
+    val esLocale = remember { java.util.Locale("es", "ES") }
+
+    val timeText = remember(nowMs / 60_000L, is24Hour) {
+        val pattern = if (is24Hour) "HH:mm" else "h:mm a"
+        java.text.SimpleDateFormat(pattern, esLocale).format(java.util.Date(nowMs))
+    }
+
+    val dateText = remember(nowMs / 60_000L) {
+        val rawDay = java.text.SimpleDateFormat("EEE", esLocale).format(java.util.Date(nowMs))
+            .replace(".", "")
+            .trim()
+            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(esLocale) else it.toString() }
+        val dayNum = java.text.SimpleDateFormat("d", esLocale).format(java.util.Date(nowMs))
+        val rawMonth = java.text.SimpleDateFormat("MMM", esLocale).format(java.util.Date(nowMs))
+            .replace(".", "")
+            .trim()
+            .lowercase(esLocale)
+        "$rawDay, $dayNum $rawMonth"
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(52.dp)
+            .background(Color(0xE6070A14))
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = if (isTv) 18.dp else 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            // Left: Saturn Icon + Logo + Current Section + Direct Search / Zueko AI Access
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                modifier = Modifier.weight(1f, fill = false)
+            ) {
+                Icon(
+                    imageVector = ZuekoIcons.SaturnOrb,
+                    contentDescription = "Saturno ZUEKO TV",
+                    tint = ZuekoSky,
+                    modifier = Modifier.size(22.dp)
+                )
+
+                Image(
+                    painter = painterResource(id = com.zuekotv.app.R.drawable.zueko_logo),
+                    contentDescription = "ZUEKO TV",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.height(28.dp)
+                )
+
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(ZuekoViolet.copy(alpha = 0.22f))
+                        .border(1.dp, ZuekoViolet.copy(alpha = 0.60f), RoundedCornerShape(50))
+                        .padding(horizontal = 10.dp, vertical = 3.dp)
+                ) {
+                    Text(
+                        text = sectionLabel,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                GlassFocusableCard(
+                    onClick = onOpenZuekoAiSearch,
+                    shape = RoundedCornerShape(50),
+                    focusScale = 1.04f
+                ) { isFocused ->
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = ZuekoIcons.Sparkles,
+                            contentDescription = "Buscar / Zueko AI",
+                            tint = if (isFocused) Color.White else ZuekoSky,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        Text(
+                            text = if (isTv) "Buscar / Zueko AI" else "Zueko AI",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                GlassIconButton(
+                    icon = ZuekoIcons.Microphone,
+                    contentDescription = "Búsqueda por voz",
+                    tint = ZuekoSky,
+                    buttonSize = 32.dp,
+                    iconSize = 16.dp,
+                    onClick = onStartVoiceSearch
+                )
+            }
+
+            Spacer(Modifier.width(8.dp))
+
+            // Right: Permanent Clean Capsule of Live Time, Date & Temperature (NEVER occluded)
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(Color(0xDD0D1224))
+                    .border(
+                        width = 1.dp,
+                        brush = Brush.horizontalGradient(listOf(ZuekoViolet.copy(alpha = 0.55f), ZuekoSky.copy(alpha = 0.65f))),
+                        shape = RoundedCornerShape(50)
+                    )
+                    .padding(horizontal = 12.dp, vertical = 5.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = timeText,
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+                Text(
+                    text = "·",
+                    color = ZuekoSky,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 12.sp
+                )
+                Text(
+                    text = dateText,
+                    color = ZuekoTextSecondary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    softWrap = false
+                )
+
+                if (weatherInfo != null) {
+                    Box(
+                        modifier = Modifier
+                            .width(1.dp)
+                            .height(14.dp)
+                            .background(Color.White.copy(alpha = 0.22f))
+                    )
+                    val (wIcon, wTint) = when (weatherInfo.condition) {
+                        com.zuekotv.app.data.model.WeatherConditionKind.SUN -> ZuekoIcons.WeatherSun to com.zuekotv.app.ui.theme.ZuekoAmber
+                        com.zuekotv.app.data.model.WeatherConditionKind.NIGHT -> ZuekoIcons.WeatherNight to ZuekoViolet
+                        com.zuekotv.app.data.model.WeatherConditionKind.CLOUD -> ZuekoIcons.WeatherCloud to ZuekoSky
+                        com.zuekotv.app.data.model.WeatherConditionKind.RAIN -> ZuekoIcons.WeatherRain to com.zuekotv.app.ui.theme.ZuekoCyan
+                        com.zuekotv.app.data.model.WeatherConditionKind.SNOW -> ZuekoIcons.WeatherSnow to Color.White
+                    }
+                    Icon(
+                        imageVector = wIcon,
+                        contentDescription = null,
+                        tint = wTint,
+                        modifier = Modifier.size(15.dp)
+                    )
+                    val tempCity = if (weatherInfo.city.isNotBlank() && isTv) {
+                        "${weatherInfo.temperatureC}°C · ${weatherInfo.city}"
+                    } else {
+                        "${weatherInfo.temperatureC}°C"
+                    }
+                    Text(
+                        text = tempCity,
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+
+        // Bottom 1.dp Cyber-Orbital neon divider
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(1.dp)
+                .background(
+                    Brush.horizontalGradient(
+                        listOf(
+                            ZuekoViolet.copy(alpha = 0.60f),
+                            ZuekoSky.copy(alpha = 0.70f),
+                            ZuekoViolet.copy(alpha = 0.40f)
+                        )
+                    )
+                )
+        )
     }
 }

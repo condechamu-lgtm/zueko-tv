@@ -6,6 +6,7 @@ import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.speech.RecognizerIntent
@@ -73,6 +74,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.compose.foundation.focusGroup
+import com.zuekotv.app.data.model.BundledWallpaper
 import com.zuekotv.app.data.model.CineProSubTab
 import com.zuekotv.app.data.model.DeviceUiMode
 import com.zuekotv.app.data.model.MediaType
@@ -80,6 +83,8 @@ import com.zuekotv.app.ui.components.CosmicBackgroundLayer
 import com.zuekotv.app.ui.components.GlassFocusableCard
 import com.zuekotv.app.ui.components.GlassIconButton
 import com.zuekotv.app.ui.components.GlassPanel
+import com.zuekotv.app.ui.components.IsolatedAtmosphereBackground
+import com.zuekotv.app.ui.components.TopStatusBar
 import com.zuekotv.app.ui.components.ZuekoIcons
 import com.zuekotv.app.ui.components.optionalKeyPanelBlur
 import com.zuekotv.app.ui.player.ProPlayerScreen
@@ -93,6 +98,7 @@ import com.zuekotv.app.ui.screens.HomeScreen
 import com.zuekotv.app.ui.screens.LiveTvScreen
 import com.zuekotv.app.ui.screens.LowStorageTorrentWarningDialog
 import com.zuekotv.app.ui.screens.MediaDetailDialog
+import com.zuekotv.app.ui.screens.MoviesCleanGridScreen
 import com.zuekotv.app.ui.screens.OrbitalRouletteDialog
 import com.zuekotv.app.ui.screens.ParentalPinDialog
 import com.zuekotv.app.ui.screens.ProfileAiScreen
@@ -121,6 +127,30 @@ import com.zuekotv.app.ui.viewmodel.MainViewModel
 import com.zuekotv.app.ui.viewmodel.VoiceTargetScreen
 import com.zuekotv.app.util.DynamicAccentExtractor
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+
+@androidx.compose.runtime.Immutable
+private data class ThemeShellSlice(
+    val glassOpacity: Float,
+    val enableRealBlur: Boolean,
+    val deviceUiMode: DeviceUiMode,
+    val dynamicAccentEnabled: Boolean
+)
+
+/**
+ * Strips 1-minute random wallpaper rotation fields from UI shell settings so that
+ * `BackgroundAtmosphereEngine`'s 60s timer NEVER recomposes TopStatusBar, Side Rail, grids, or D-Pad focus.
+ */
+private fun com.zuekotv.app.data.prefs.AppSettingsState.withoutWallpaperTickFields(): com.zuekotv.app.data.prefs.AppSettingsState {
+    return copy(
+        bundledWallpaper = BundledWallpaper.PACK_01,
+        bundledBlurredPath = "",
+        customWallpaperPath = "",
+        customBlurredPath = "",
+        wallpaperTimestamp = 0L
+    )
+}
 
 class MainActivity : ComponentActivity() {
 
@@ -132,24 +162,40 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val context = LocalContext.current
-            val settings by viewModel.settings.collectAsStateWithLifecycle()
+            val themeSliceFlow = remember(viewModel.settings) {
+                viewModel.settings.map { s ->
+                    ThemeShellSlice(
+                        glassOpacity = s.glassOpacity,
+                        enableRealBlur = s.enableRealBlurAndroid12,
+                        deviceUiMode = s.deviceUiMode,
+                        dynamicAccentEnabled = s.dynamicAccentEnabled
+                    )
+                }.distinctUntilChanged()
+            }
+            val themeSlice by themeSliceFlow.collectAsStateWithLifecycle(
+                initialValue = ThemeShellSlice(
+                    glassOpacity = viewModel.settings.value.glassOpacity,
+                    enableRealBlur = viewModel.settings.value.enableRealBlurAndroid12,
+                    deviceUiMode = viewModel.settings.value.deviceUiMode,
+                    dynamicAccentEnabled = viewModel.settings.value.dynamicAccentEnabled
+                )
+            )
             val activePlayback by viewModel.activePlayback.collectAsStateWithLifecycle()
 
-            var bgAccent by remember { mutableStateOf(ZuekoCyan) }
-            LaunchedEffect(
-                settings.dynamicAccentEnabled,
-                settings.presetWallpaper,
-                settings.bundledWallpaper,
-                settings.customWallpaperPath,
-                settings.wallpaperTimestamp
-            ) {
-                bgAccent = DynamicAccentExtractor.extractForBackground(context, settings)
+            var bgAccent by remember { mutableStateOf(ZuekoSky) }
+            LaunchedEffect(themeSlice.dynamicAccentEnabled, themeSlice.deviceUiMode) {
+                val isTvMode = themeSlice.deviceUiMode == DeviceUiMode.TV || ZuekoApplication.isTvOrLowRamDevice(context)
+                bgAccent = if (isTvMode || !themeSlice.dynamicAccentEnabled) {
+                    ZuekoSky
+                } else {
+                    DynamicAccentExtractor.extractForBackground(context, viewModel.settings.value)
+                }
             }
 
             // Enforce landscape lock in TV mode and flexible rotation in Mobile/Tablet mode
-            LaunchedEffect(settings.deviceUiMode, activePlayback != null) {
+            LaunchedEffect(themeSlice.deviceUiMode, activePlayback != null) {
                 if (activePlayback == null) {
-                    when (settings.deviceUiMode) {
+                    when (themeSlice.deviceUiMode) {
                         DeviceUiMode.TV -> {
                             requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
                         }
@@ -162,10 +208,10 @@ class MainActivity : ComponentActivity() {
             }
 
             ZuekoTheme(
-                glassOpacity = settings.glassOpacity,
-                enableRealBlur = settings.enableRealBlurAndroid12,
+                glassOpacity = themeSlice.glassOpacity,
+                enableRealBlur = themeSlice.enableRealBlur,
                 dynamicAccentColor = bgAccent,
-                deviceUiMode = settings.deviceUiMode
+                deviceUiMode = themeSlice.deviceUiMode
             ) {
                 ZuekoRootApp(viewModel = viewModel)
             }
@@ -200,7 +246,13 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val context = LocalContext.current
     val showSplash by viewModel.showSplash.collectAsStateWithLifecycle()
     val destination by viewModel.currentDestination.collectAsStateWithLifecycle()
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val uiSettingsFlow = remember(viewModel.settings) {
+        viewModel.settings.map { it.withoutWallpaperTickFields() }.distinctUntilChanged()
+    }
+    val settings by uiSettingsFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.settings.value.withoutWallpaperTickFields()
+    )
+    val weatherInfo by viewModel.weatherInfo.collectAsStateWithLifecycle()
     val activePlayback by viewModel.activePlayback.collectAsStateWithLifecycle()
     val torrentSessionState by viewModel.torrentSessionState.collectAsStateWithLifecycle()
     val isInPipMode by viewModel.isInPipMode.collectAsStateWithLifecycle()
@@ -400,8 +452,8 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                 onSelectStreamIndexFromQueue = { idx -> viewModel.selectStreamByIndexInActivePlayer(idx) },
                 onSelectBestUrlAiInPlayer = { viewModel.selectBestUrlInActivePlayer() },
                 onAutoRescueStream = { viewModel.autoRescueLiveM3uInPlayer() },
-                onTranslateSubtitleToSpanish = { trk, prog ->
-                    viewModel.translateSubtitleTrackToSpanish(trk, prog)
+                onTranslateSubtitleToSpanish = { trk, posMs, onFirstReady, prog ->
+                    viewModel.translateSubtitleTrackToSpanish(trk, posMs, onFirstReady, prog)
                 },
                 onExplainErrorWithAi = { title, err -> viewModel.explainErrorWithAi(title, err) },
                 onPlayNextVodEpisode = { meta, ep -> viewModel.playNextVodEpisodeFromPlayer(meta, ep) },
@@ -451,65 +503,157 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     }
 
     val showVodDetailModal = isLoadingVodMeta || activeVodDetail != null
-    // Real-time blur reserved strictly for active modals (60 FPS rule)
     val hasActiveModal = detailItem != null || qrUrl.isNotBlank() || showPinDialog || showAiDialog ||
         showZuekoAiModal || showAddM3uQuickDialog || showOrbitalRouletteDialog ||
         availableUpdate != null || configuringAddon != null ||
         isRecordingVoice || isTranscribingVoice || aiErrorTitle != null || lowStorageTorrentPrompt != null
 
-    Box(modifier = Modifier.fillMaxSize()) {
-        // 4. Global Dynamic Atmosphere Background (1-min shuffle + 1200ms Crossfade) + 5-Section Adaptive Cyber-Orbital Layout
-        Box(modifier = Modifier.fillMaxSize().optionalKeyPanelBlur(hasActiveModal)) {
-            CosmicBackgroundLayer(settings = settings)
+    val topSectionLabel = when {
+        showVodDetailModal -> activeVodDetail?.title?.take(28)?.ifBlank { "Detalles" } ?: "Detalles"
+        activeHubAddon != null -> activeHubAddon?.name?.take(26) ?: "Add-on"
+        else -> destination.label
+    }
 
-            if (useSideRail) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .windowInsetsPadding(WindowInsets.systemBars)
-                ) {
-                    CyberOrbitalSideRail(
-                        destinations = visibleDestinations,
-                        selected = destination,
-                        onSelect = { viewModel.navigateTo(it) },
-                        onOpenZuekoAi = { viewModel.openZuekoAiModal() }
-                    )
-                    Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        // 4A. Completely Isolated Dynamic Atmosphere Background (1-min shuffle never recomposes UI or D-Pad focus!)
+        IsolatedAtmosphereBackground(
+            settingsFlow = viewModel.settings,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        // 4B. Rigid Root Shell: Column(Modifier.fillMaxSize()) -> [TopStatusBar 52.dp] + [Content Area weight(1f)]
+        //     No drawer, detail view, or animation ever invades TopStatusBar (Time & Temperature permanently visible).
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.systemBars)
+                .optionalKeyPanelBlur(hasActiveModal)
+        ) {
+            TopStatusBar(
+                sectionLabel = topSectionLabel,
+                weatherInfo = weatherInfo,
+                onOpenZuekoAiSearch = { viewModel.openZuekoAiModal() },
+                onStartVoiceSearch = { triggerVoiceSearch(VoiceTargetScreen.ZUEKO_AI) }
+            )
+
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+            ) {
+                if (useSideRail) {
+                    Row(modifier = Modifier.fillMaxSize()) {
+                        CyberOrbitalSideRail(
+                            destinations = visibleDestinations,
+                            selected = destination,
+                            onSelect = {
+                                if (showVodDetailModal) viewModel.closeVodDetail()
+                                if (activeHubAddon != null) viewModel.closeAddonHub()
+                                viewModel.navigateTo(it)
+                            },
+                            onOpenZuekoAi = { viewModel.openZuekoAiModal() }
+                        )
+                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                            DestinationHost(
+                                destination = destination,
+                                viewModel = viewModel,
+                                onStartVoiceDictation = triggerVoiceSearch
+                            )
+                        }
+                    }
+                } else {
+                    Box(modifier = Modifier.fillMaxSize()) {
                         DestinationHost(
                             destination = destination,
                             viewModel = viewModel,
                             onStartVoiceDictation = triggerVoiceSearch
                         )
+
+                        CyberOrbitalFloatingDock(
+                            destinations = visibleDestinations,
+                            selected = destination,
+                            onSelect = { viewModel.navigateTo(it) },
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
                     }
                 }
-            } else {
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                ) {
-                    DestinationHost(
-                        destination = destination,
-                        viewModel = viewModel,
-                        onStartVoiceDictation = triggerVoiceSearch
-                    )
 
-                    // Floating Capsule Dock (5 Sections: Inicio, TV en Vivo, Cine PRO, Mi Perfil IA, Fuentes & Ajustes)
-                    CyberOrbitalFloatingDock(
-                        destinations = visibleDestinations,
-                        selected = destination,
-                        onSelect = { viewModel.navigateTo(it) },
-                        modifier = Modifier
-                            .align(Alignment.BottomCenter)
-                            .padding(horizontal = 10.dp, vertical = 8.dp)
+                // 6. Dedicated Add-on Hub Sheet (Strictly inside Content Area below 52.dp TopStatusBar)
+                activeHubAddon?.let { hubAddon ->
+                    AddonHubScreenModal(
+                        addon = hubAddon,
+                        catalogSpecs = hubCatalogSpecs,
+                        selectedSpec = selectedHubSpec,
+                        selectedFilterOption = selectedHubFilterOption,
+                        items = hubItems,
+                        isLoading = isLoadingHub,
+                        isLoadingMore = isLoadingMoreHub,
+                        canLoadMore = canLoadMoreHub,
+                        onSelectSpec = { viewModel.selectHubSpec(it) },
+                        onSelectFilterOption = { viewModel.selectHubFilterOption(it) },
+                        onLoadMore = { viewModel.loadMoreHubItems() },
+                        onOpenItem = { viewModel.openVodCatalogItem(it) },
+                        onConfigureAddon = { viewModel.openAddonConfigure(it) },
+                        onDismiss = { viewModel.closeAddonHub() }
+                    )
+                }
+
+                // 7. Two-Column VOD Detail Sheet (Strictly inside Content Area below 52.dp TopStatusBar!)
+                if (showVodDetailModal) {
+                    val enabledStreamAddonCount = remember(vodAddons) {
+                        vodAddons.count { it.isEnabled && it.supportsStream }
+                    }
+                    val inWatchlist = remember(activeVodDetail?.imdbId, vodWatchlist) {
+                        val id = activeVodDetail?.imdbId.orEmpty()
+                        id.isNotBlank() && vodWatchlist.any { it.imdbId == id }
+                    }
+                    val inWeeklyPlan = remember(activeVodDetail?.imdbId, weeklyPlanItems) {
+                        val id = activeVodDetail?.imdbId.orEmpty()
+                        id.isNotBlank() && weeklyPlanItems.any { it.itemKey == id || it.imdbId == id }
+                    }
+                    val curTasteFeedback = remember(activeVodDetail?.imdbId, tasteEvents) {
+                        val id = activeVodDetail?.imdbId.orEmpty()
+                        tasteEvents.firstOrNull { it.itemKey == id }?.quickFeedback.orEmpty()
+                    }
+                    VodDetailScreenModal(
+                        meta = activeVodDetail,
+                        isLoadingMeta = isLoadingVodMeta,
+                        selectedEpisode = selectedVodEpisode,
+                        streams = activeVodStreams,
+                        isLoadingStreams = isLoadingVodStreams,
+                        installedAddonCount = enabledStreamAddonCount,
+                        isInWatchlist = inWatchlist,
+                        isInWeeklyPlan = inWeeklyPlan,
+                        currentTasteFeedback = curTasteFeedback,
+                        isGroqReady = settings.isGroqReady,
+                        isStreamAssistantReady = settings.isStreamAssistantReady,
+                        isAskingStreamAssistant = isAskingStreamAssistant,
+                        aiStreamExplanation = aiStreamExplanation,
+                        dynamicAccentEnabled = settings.dynamicAccentEnabled,
+                        watchProgressMap = watchProgressMap,
+                        onSelectEpisode = { viewModel.selectVodEpisode(it) },
+                        onPlayStream = { stream, fromStart -> viewModel.playVodStream(stream, forceFromStart = fromStart) },
+                        onResumeQuick = { fromStart -> viewModel.resumeCurrentVodDetail(forceFromStart = fromStart) },
+                        onPlayBestUrlForTvAi = { viewModel.selectAndPlayBestVodUrlForTv(playImmediately = true) },
+                        onAddToWeeklyPlan = { viewModel.toggleActiveVodWeeklyPlan() },
+                        onRateTasteFeedback = { viewModel.rateActiveVodTaste(it) },
+                        onToggleWatchlist = { viewModel.toggleActiveVodWatchlist() },
+                        onOpenWhatIsItAboutAi = { viewModel.openWhatIsItAboutForActive() },
+                        onAskAiBestStream = { viewModel.selectAndPlayBestVodUrlForTv(playImmediately = false) },
+                        onToggleEpisodeWatched = { ep, watched -> viewModel.toggleVodEpisodeWatched(ep, watched) },
+                        onRefreshStreams = { viewModel.refreshActiveVodStreams() },
+                        onGoToAddonSettings = { viewModel.navigateToVodAddonSettings() },
+                        onShowToast = { viewModel.emitToast(it) },
+                        onDismiss = { viewModel.closeVodDetail() }
                     )
                 }
             }
         }
 
-        // Transverse Floating Orbital "Zueko AI" Button (Accessible across all main screens)
-        if (!showVodDetailModal && activeHubAddon == null) {
+        // Mobile-only Floating Zueko AI FAB (Eliminated on Android TV so nothing ever steals D-Pad focus!)
+        if (!isTv && !showVodDetailModal && activeHubAddon == null) {
             ZuekoAiOrbitalFab(
                 onClick = { viewModel.openZuekoAiModal() },
                 modifier = Modifier
@@ -579,76 +723,6 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                 onPlayBestUrlAi = { viewModel.playOrbitalRouletteBestUrl(it) },
                 onOpenFullSheet = { viewModel.openOrbitalRouletteFullSheet(it) },
                 onDismiss = { viewModel.closeOrbitalRoulette() }
-            )
-        }
-
-        // 6. Dedicated Stremio-Style Add-on Hub Modal (Category/Genre filters + Infinite skip pagination)
-        activeHubAddon?.let { hubAddon ->
-            AddonHubScreenModal(
-                addon = hubAddon,
-                catalogSpecs = hubCatalogSpecs,
-                selectedSpec = selectedHubSpec,
-                selectedFilterOption = selectedHubFilterOption,
-                items = hubItems,
-                isLoading = isLoadingHub,
-                isLoadingMore = isLoadingMoreHub,
-                canLoadMore = canLoadMoreHub,
-                onSelectSpec = { viewModel.selectHubSpec(it) },
-                onSelectFilterOption = { viewModel.selectHubFilterOption(it) },
-                onLoadMore = { viewModel.loadMoreHubItems() },
-                onOpenItem = { viewModel.openVodCatalogItem(it) },
-                onConfigureAddon = { viewModel.openAddonConfigure(it) },
-                onDismiss = { viewModel.closeAddonHub() }
-            )
-        }
-
-        // 7. Fullscreen Cinematographic VOD Detail Modal (Liquid Glass + Mejor URL IA + Lista Semanal + ADN Feedback + Hybrid Streams)
-        if (showVodDetailModal) {
-            val enabledStreamAddonCount = remember(vodAddons) {
-                vodAddons.count { it.isEnabled && it.supportsStream }
-            }
-            val inWatchlist = remember(activeVodDetail?.imdbId, vodWatchlist) {
-                val id = activeVodDetail?.imdbId.orEmpty()
-                id.isNotBlank() && vodWatchlist.any { it.imdbId == id }
-            }
-            val inWeeklyPlan = remember(activeVodDetail?.imdbId, weeklyPlanItems) {
-                val id = activeVodDetail?.imdbId.orEmpty()
-                id.isNotBlank() && weeklyPlanItems.any { it.itemKey == id || it.imdbId == id }
-            }
-            val curTasteFeedback = remember(activeVodDetail?.imdbId, tasteEvents) {
-                val id = activeVodDetail?.imdbId.orEmpty()
-                tasteEvents.firstOrNull { it.itemKey == id }?.quickFeedback.orEmpty()
-            }
-            VodDetailScreenModal(
-                meta = activeVodDetail,
-                isLoadingMeta = isLoadingVodMeta,
-                selectedEpisode = selectedVodEpisode,
-                streams = activeVodStreams,
-                isLoadingStreams = isLoadingVodStreams,
-                installedAddonCount = enabledStreamAddonCount,
-                isInWatchlist = inWatchlist,
-                isInWeeklyPlan = inWeeklyPlan,
-                currentTasteFeedback = curTasteFeedback,
-                isGroqReady = settings.isGroqReady,
-                isStreamAssistantReady = settings.isStreamAssistantReady,
-                isAskingStreamAssistant = isAskingStreamAssistant,
-                aiStreamExplanation = aiStreamExplanation,
-                dynamicAccentEnabled = settings.dynamicAccentEnabled,
-                watchProgressMap = watchProgressMap,
-                onSelectEpisode = { viewModel.selectVodEpisode(it) },
-                onPlayStream = { stream, fromStart -> viewModel.playVodStream(stream, forceFromStart = fromStart) },
-                onResumeQuick = { fromStart -> viewModel.resumeCurrentVodDetail(forceFromStart = fromStart) },
-                onPlayBestUrlForTvAi = { viewModel.selectAndPlayBestVodUrlForTv(playImmediately = true) },
-                onAddToWeeklyPlan = { viewModel.toggleActiveVodWeeklyPlan() },
-                onRateTasteFeedback = { viewModel.rateActiveVodTaste(it) },
-                onToggleWatchlist = { viewModel.toggleActiveVodWatchlist() },
-                onOpenWhatIsItAboutAi = { viewModel.openWhatIsItAboutForActive() },
-                onAskAiBestStream = { viewModel.selectAndPlayBestVodUrlForTv(playImmediately = false) },
-                onToggleEpisodeWatched = { ep, watched -> viewModel.toggleVodEpisodeWatched(ep, watched) },
-                onRefreshStreams = { viewModel.refreshActiveVodStreams() },
-                onGoToAddonSettings = { viewModel.navigateToVodAddonSettings() },
-                onShowToast = { viewModel.emitToast(it) },
-                onDismiss = { viewModel.closeVodDetail() }
             )
         }
 
@@ -876,6 +950,20 @@ private fun DestinationHost(
     val isTestingGroq by viewModel.isTestingGroq.collectAsStateWithLifecycle()
     val groqConnectionStatus by viewModel.groqConnectionStatus.collectAsStateWithLifecycle()
 
+    val todayForYouMood by viewModel.todayForYouMood.collectAsStateWithLifecycle()
+    val todayForYouPicks by viewModel.todayForYouPicks.collectAsStateWithLifecycle()
+    val isLoadingTodayForYou by viewModel.isLoadingTodayForYou.collectAsStateWithLifecycle()
+    val doctorReport by viewModel.doctorReport.collectAsStateWithLifecycle()
+    val isRunningDoctorAi by viewModel.isRunningDoctorAi.collectAsStateWithLifecycle()
+
+    val context = LocalContext.current
+
+    LaunchedEffect(movieCatalogRows.size, allActiveMediaItems.size, settings.isLoaded) {
+        if (settings.isLoaded) {
+            viewModel.ensureTodayForYouLoaded()
+        }
+    }
+
     when (destination) {
         AppDestination.HOME -> HomeScreen(
             cineOnlyMode = settings.cineOnlyMode,
@@ -890,6 +978,12 @@ private fun DestinationHost(
             onStartVoiceDictation = { onStartVoiceDictation(VoiceTargetScreen.HOME) },
             heroItems = heroShowcaseItems,
             forYouTodayItems = forYouTodayRow,
+            todayForYouMood = todayForYouMood,
+            todayForYouPicks = todayForYouPicks,
+            isLoadingTodayForYou = isLoadingTodayForYou,
+            onSelectTodayForYouMood = { viewModel.selectTodayForYouMood(it) },
+            onRefreshTodayForYou = { viewModel.refreshTodayForYouPicks(forceNewRotation = true) },
+            onOpenTodayForYouPick = { viewModel.openTodayForYouPick(it) },
             smartFolders = globalSmartFolders,
             onPlayHero = { viewModel.playHeroShowcaseItem(it) },
             onHeroDetailOrAi = { viewModel.openHeroDetailOrAiSummary(it) },
@@ -946,9 +1040,42 @@ private fun DestinationHost(
             onSelectBestLiveUrlForTv = { ch -> viewModel.selectBestLiveM3uUrlForTv(ch) }
         )
 
+        AppDestination.MOVIES -> MoviesCleanGridScreen(
+            movieCatalogRows = movieCatalogRows,
+            topYearMovies = topYearMovies,
+            topMonthMovies = topMonthMovies,
+            bestRemakes = bestRemakes,
+            upcomingReleases = upcomingReleases,
+            m3uMovies = movies,
+            isLoadingCatalog = isLoadingMovieCatalog,
+            onRefreshCatalog = { viewModel.refreshCatalog(MediaType.MOVIE, force = true) },
+            onOpenVodCard = { card ->
+                if (card.id.startsWith("m3u_")) {
+                    val m3uKey = card.id.removePrefix("m3u_")
+                    movies.firstOrNull { it.streamKey == m3uKey }?.let { viewModel.openItemDetail(it) }
+                } else {
+                    viewModel.openVodCatalogItem(card)
+                }
+            },
+            onOpenUpcomingTrailerOrSheet = { upcoming ->
+                val card = upcoming.vodCard
+                if (card != null) {
+                    viewModel.openVodCatalogItem(card)
+                } else {
+                    val uri = if (upcoming.youtubeTrailerId.isNotBlank()) {
+                        Uri.parse("https://www.youtube.com/watch?v=${upcoming.youtubeTrailerId}")
+                    } else {
+                        Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode("${upcoming.title} trailer oficial español")}")
+                    }
+                    runCatching {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                }
+            }
+        )
+
         AppDestination.CINE_PRO,
         AppDestination.EXPLORE,
-        AppDestination.MOVIES,
         AppDestination.SERIES -> CineProScreen(
             activeSubTab = cineProSubTab,
             onSelectSubTab = { viewModel.selectCineProSubTab(it) },
@@ -1051,6 +1178,12 @@ private fun DestinationHost(
             settings = settings,
             activeHubTab = settingsHubSubTab,
             onSelectHubTab = { viewModel.selectSettingsHubSubTab(it) },
+            doctorReport = doctorReport,
+            isRunningDoctorAi = isRunningDoctorAi,
+            onRunDoctorAiNow = { viewModel.runDoctorZuekoAiNow() },
+            onApplyDoctorFix = { viewModel.applyDoctorZuekoFix(it) },
+            onFreeRamAndCacheNow = { viewModel.freeRamAndAllCachesNow() },
+            onToggleTurboTvMode = { viewModel.setTurboTvModeEnabled(it) },
             m3uSources = sources,
             isSyncingM3u = isSyncing,
             isCleaningM3uWithAi = isCleaningM3uWithAi,
@@ -1146,6 +1279,7 @@ private fun iconForDestination(dest: AppDestination): ImageVector = when (dest) 
 private fun compactDockLabel(dest: AppDestination): String = when (dest) {
     AppDestination.HOME -> "Inicio"
     AppDestination.LIVE_TV -> "TV Vivo"
+    AppDestination.MOVIES -> "Películas"
     AppDestination.CINE_PRO -> "Cine PRO"
     AppDestination.PROFILE_AI -> "Perfil IA"
     AppDestination.SETTINGS -> "Ajustes"
@@ -1155,7 +1289,8 @@ private fun compactDockLabel(dest: AppDestination): String = when (dest) {
 /**
  * Android TV / Horizontal Collapsible Cyber-Orbital Side Rail:
  * Features neon focus rings (`#A855F7` -> `#38BDF8`), smooth spring width transition,
- * automatic expansion on D-Pad focus, and 3D Saturn logo header.
+ * automatic expansion on D-Pad focus, `focusGroup()` for seamless Left/Right D-Pad memory,
+ * zero heavy GPU shadows on TV (60 FPS), and 3D Saturn logo header.
  */
 @Composable
 private fun CyberOrbitalSideRail(
@@ -1181,11 +1316,17 @@ private fun CyberOrbitalSideRail(
             .fillMaxHeight()
             .width(railWidth)
             .padding(10.dp)
-            .shadow(16.dp, railShape, clip = false, ambientColor = ZuekoViolet, spotColor = ZuekoSky)
+            .then(
+                if (!isTv) {
+                    Modifier.shadow(14.dp, railShape, clip = false, ambientColor = ZuekoViolet, spotColor = ZuekoSky)
+                } else {
+                    Modifier
+                }
+            )
             .clip(railShape)
-            .background(ZuekoCyberGlass.copy(alpha = 0.90f))
+            .background(Color(0xCC0A0D18))
             .border(
-                width = 1.2.dp,
+                width = 1.dp,
                 brush = Brush.verticalGradient(
                     listOf(
                         ZuekoViolet.copy(alpha = 0.72f),
@@ -1195,6 +1336,7 @@ private fun CyberOrbitalSideRail(
                 ),
                 shape = railShape
             )
+            .focusGroup()
             .onFocusChanged { railHasFocus = it.hasFocus }
     ) {
         Column(
@@ -1339,8 +1481,8 @@ private fun CyberOrbitalSideRail(
 }
 
 /**
- * Mobile Translucent Floating Capsule Dock with 5 Adaptive Sections:
- * Inicio, TV en Vivo, Cine PRO, Mi Perfil IA, Fuentes & Ajustes.
+ * Mobile Translucent Floating Capsule Dock with Adaptive Sections:
+ * Inicio, TV en Vivo, Películas, Cine PRO, Mi Perfil IA, Fuentes & Ajustes.
  */
 @Composable
 private fun CyberOrbitalFloatingDock(
@@ -1349,15 +1491,22 @@ private fun CyberOrbitalFloatingDock(
     onSelect: (AppDestination) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isTv = LocalIsTvDevice.current
     val capsuleShape = RoundedCornerShape(50)
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .shadow(20.dp, capsuleShape, clip = false, ambientColor = ZuekoViolet, spotColor = ZuekoSky)
+            .then(
+                if (!isTv) {
+                    Modifier.shadow(16.dp, capsuleShape, clip = false, ambientColor = ZuekoViolet, spotColor = ZuekoSky)
+                } else {
+                    Modifier
+                }
+            )
             .clip(capsuleShape)
-            .background(ZuekoCyberGlassElevated.copy(alpha = 0.92f))
+            .background(Color(0xCC0A0D18))
             .border(
-                width = 1.3.dp,
+                width = 1.dp,
                 brush = Brush.horizontalGradient(
                     listOf(
                         ZuekoViolet.copy(alpha = 0.78f),
@@ -1367,6 +1516,7 @@ private fun CyberOrbitalFloatingDock(
                 ),
                 shape = capsuleShape
             )
+            .focusGroup()
     ) {
         Row(
             modifier = Modifier

@@ -311,6 +311,8 @@ private fun createConfiguredExoPlayer(
             bufferProfile.bufferForPlaybackMs,
             bufferProfile.bufferForPlaybackAfterRebufferMs
         )
+        .setTargetBufferBytes(bufferProfile.targetBufferBytes)
+        .setPrioritizeTimeOverSizeThresholds(false)
         .build()
 
     val dataSourceFactory = OkHttpDataSource.Factory(StreamPlayerHttp.streamingOkHttpClient)
@@ -379,7 +381,7 @@ fun ProPlayerScreen(
     onSelectStreamIndexFromQueue: ((Int) -> Unit)? = null,
     onSelectBestUrlAiInPlayer: (() -> Unit)? = null,
     onAutoRescueStream: (() -> Unit)? = null,
-    onTranslateSubtitleToSpanish: (suspend (ExternalSubtitleTrack, (Int, Int) -> Unit) -> Result<ExternalSubtitleTrack>)? = null,
+    onTranslateSubtitleToSpanish: (suspend (ExternalSubtitleTrack, Long, (ExternalSubtitleTrack) -> Unit, (Int, Int) -> Unit) -> Result<ExternalSubtitleTrack>)? = null,
     onExplainErrorWithAi: ((String, String) -> Unit)? = null,
     onPlayNextVodEpisode: (VodDetailedMeta, VodEpisodeInfo) -> Unit,
     onRecallLastChannel: () -> Unit,
@@ -393,6 +395,9 @@ fun ProPlayerScreen(
     val config = LocalConfiguration.current
     val isLandscape = config.screenWidthDp >= config.screenHeightDp
     val hasNextStreamInQueue = request.streamQueue.size > 1 && request.activeStreamIndex + 1 < request.streamQueue.size
+    val playerScope = rememberCoroutineScope()
+    var isProgressiveSubTranslating by remember(request.streamKey) { mutableStateOf(false) }
+    var progressiveSubStatusText by remember(request.streamKey) { mutableStateOf("") }
 
     // Immediately free Coil poster bitmaps from RAM upon entering fullscreen player
     LaunchedEffect(Unit) {
@@ -2138,41 +2143,78 @@ fun ProPlayerScreen(
     }
 
     if (showTracksDialog) {
+        val applyTranslatedTrackToExo: (ExternalSubtitleTrack, Boolean) -> Unit = { newEsTrack, closeMenu ->
+            val updatedSubs = listOf(newEsTrack) + activeExternalSubtitles.filterNot { it.url == newEsTrack.url }
+            activeExternalSubtitles = updatedSubs
+            val updatedReq = effectivePlayRequest.copy(externalSubtitles = updatedSubs)
+            val pos = primaryPlayer.currentPosition
+            val keepPlaying = primaryPlayer.playWhenReady
+            val negClipUs = if (subtitleSyncOffsetMs < 0L) (-subtitleSyncOffsetMs) * 1000L else 0L
+            primaryPlayer.trackSelectionParameters = primaryPlayer.trackSelectionParameters
+                .buildUpon()
+                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                .setPreferredTextLanguages("es-419", "es", "spa")
+                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                .build()
+            primaryPlayer.setMediaSource(
+                buildIptvMediaSource(
+                    context = context,
+                    request = updatedReq,
+                    stage = SourceFallbackStage.AUTO,
+                    subtitleNegativeClipUs = negClipUs
+                )
+            )
+            primaryPlayer.prepare()
+            if (pos > 0L && request.mediaType != MediaType.LIVE) {
+                primaryPlayer.seekTo(pos)
+            }
+            primaryPlayer.playWhenReady = keepPlaying
+            if (closeMenu) {
+                gestureOverlayText = "🌐 Subtítulos en español activos (traduciendo resto en 2° plano...)"
+                gestureOverlayTick++
+                showTracksDialog = false
+            } else {
+                gestureOverlayText = "✓ Traducción completa de subtítulos en español en caché"
+                gestureOverlayTick++
+            }
+        }
+
         TrackSelectorDialog(
             player = primaryPlayer,
             isGroqReady = isGroqReady,
             externalSubtitles = activeExternalSubtitles,
-            onTranslateSubtitleToSpanish = onTranslateSubtitleToSpanish,
-            onTranslatedSpanishTrackReady = { newEsTrack ->
-                val updatedSubs = listOf(newEsTrack) + activeExternalSubtitles.filterNot { it.url == newEsTrack.url }
-                activeExternalSubtitles = updatedSubs
-                val updatedReq = effectivePlayRequest.copy(externalSubtitles = updatedSubs)
-                val pos = primaryPlayer.currentPosition
-                val keepPlaying = primaryPlayer.playWhenReady
-                val negClipUs = if (subtitleSyncOffsetMs < 0L) (-subtitleSyncOffsetMs) * 1000L else 0L
-                primaryPlayer.trackSelectionParameters = primaryPlayer.trackSelectionParameters
-                    .buildUpon()
-                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                    .setPreferredTextLanguages("es-419", "es", "spa")
-                    .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                    .build()
-                primaryPlayer.setMediaSource(
-                    buildIptvMediaSource(
-                        context = context,
-                        request = updatedReq,
-                        stage = SourceFallbackStage.AUTO,
-                        subtitleNegativeClipUs = negClipUs
-                    )
-                )
-                primaryPlayer.prepare()
-                if (pos > 0L && request.mediaType != MediaType.LIVE) {
-                    primaryPlayer.seekTo(pos)
+            isTranslatingSub = isProgressiveSubTranslating,
+            translateProgressText = progressiveSubStatusText,
+            onStartProgressiveTranslation = if (onTranslateSubtitleToSpanish != null) {
+                { targetSub ->
+                    if (!isProgressiveSubTranslating) {
+                        isProgressiveSubTranslating = true
+                        val activePos = primaryPlayer.currentPosition.coerceAtLeast(0L)
+                        progressiveSubStatusText = "Traduciendo bloque del minuto actual (~25 líneas)..."
+                        playerScope.launch {
+                            var firstMounted = false
+                            val res = onTranslateSubtitleToSpanish(
+                                targetSub,
+                                activePos,
+                                { firstReadyTrack ->
+                                    firstMounted = true
+                                    applyTranslatedTrackToExo(firstReadyTrack, true)
+                                },
+                                { done, total ->
+                                    progressiveSubStatusText = "🌐 Traduciendo ($done/$total líneas)..."
+                                }
+                            )
+                            isProgressiveSubTranslating = false
+                            res.onSuccess { finalTrack ->
+                                progressiveSubStatusText = ""
+                                applyTranslatedTrackToExo(finalTrack, !firstMounted)
+                            }.onFailure { err ->
+                                progressiveSubStatusText = err.message ?: "Error al traducir subtítulos"
+                            }
+                        }
+                    }
                 }
-                primaryPlayer.playWhenReady = keepPlaying
-                gestureOverlayText = "✨ Subtítulos traducidos al español activados"
-                gestureOverlayTick++
-                showTracksDialog = false
-            },
+            } else null,
             voiceBoostEnabled = voiceBoostEnabled,
             onToggleVoiceBoost = onToggleVoiceBoost,
             subtitleSyncOffsetMs = subtitleSyncOffsetMs,
@@ -2534,8 +2576,9 @@ private fun TrackSelectorDialog(
     player: ExoPlayer,
     isGroqReady: Boolean,
     externalSubtitles: List<ExternalSubtitleTrack>,
-    onTranslateSubtitleToSpanish: (suspend (ExternalSubtitleTrack, (Int, Int) -> Unit) -> Result<ExternalSubtitleTrack>)?,
-    onTranslatedSpanishTrackReady: (ExternalSubtitleTrack) -> Unit,
+    isTranslatingSub: Boolean,
+    translateProgressText: String,
+    onStartProgressiveTranslation: ((ExternalSubtitleTrack) -> Unit)?,
     voiceBoostEnabled: Boolean,
     onToggleVoiceBoost: (Boolean) -> Unit,
     subtitleSyncOffsetMs: Long,
@@ -2546,25 +2589,27 @@ private fun TrackSelectorDialog(
     onUpdateSubtitleStyle: (SubtitleSizeOption?, SubtitleColorOption?, SubtitleBgOption?) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val scope = rememberCoroutineScope()
     val dynAccent = LocalDynamicAccentColor.current
     val tracks: Tracks = player.currentTracks
     val audioChoices = remember(tracks) { extractTrackChoices(tracks, C.TRACK_TYPE_AUDIO) }
     val textChoices = remember(tracks) { extractTrackChoices(tracks, C.TRACK_TYPE_TEXT) }
 
     val translatableExternalSub = remember(externalSubtitles) {
-        externalSubtitles.firstOrNull { sub ->
+        val alreadyHasSpanish = externalSubtitles.any { sub ->
+            val l = sub.language.lowercase(Locale.ROOT)
+            l.startsWith("es") || l.contains("spa") || l.contains("lat") || sub.url.startsWith("file:", ignoreCase = true)
+        }
+        val nonSpanish = externalSubtitles.firstOrNull { sub ->
             val l = sub.language.lowercase(Locale.ROOT)
             sub.url.startsWith("http", ignoreCase = true) &&
                 !l.startsWith("es") &&
                 !l.contains("spa") &&
                 !l.contains("lat")
         }
+        if (alreadyHasSpanish) nonSpanish else nonSpanish
     }
-    var isTranslatingSub by remember { mutableStateOf(false) }
-    var translateProgressText by remember { mutableStateOf("") }
 
-    Dialog(onDismissRequest = { if (!isTranslatingSub) onDismiss() }) {
+    Dialog(onDismissRequest = onDismiss) {
         GlassPanel(extraOpacityBoost = 0.60f, modifier = Modifier.fillMaxWidth()) {
             Column(
                 modifier = Modifier
@@ -2572,7 +2617,7 @@ private fun TrackSelectorDialog(
                     .heightIn(max = 560.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                Text("Audio, Voces y Subtítulos", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color.White)
+                Text("Audio, Modo Noche y Subtítulos", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color.White)
                 Spacer(Modifier.height(12.dp))
 
                 // Voice / Audio Boost (+10 dB) via LoudnessEnhancer
@@ -2588,7 +2633,7 @@ private fun TrackSelectorDialog(
                     ) {
                         Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
                             Text(
-                                text = "Refuerzo de Audio / Voces (+10 dB)",
+                                text = "Modo Noche / Refuerzo de Voces (+10 dB)",
                                 color = Color.White,
                                 fontWeight = FontWeight.SemiBold,
                                 fontSize = 13.sp
@@ -2701,38 +2746,24 @@ private fun TrackSelectorDialog(
                 }
 
                 Spacer(Modifier.height(14.dp))
-                Text("Subtítulos (Internos y de Add-ons VOD)", color = dynAccent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                Text("Subtítulos (SRT/VTT y Traducción Progresiva IA)", color = dynAccent, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
                 Spacer(Modifier.height(6.dp))
 
-                // AI External Subtitle Translator (.srt / .vtt -> Spanish .srt without pausing playback)
-                if (isGroqReady && translatableExternalSub != null && onTranslateSubtitleToSpanish != null) {
+                // Progressive Live AI Subtitle Translator (~25 cues/batch, active playback minute FIRST)
+                if (translatableExternalSub != null && onStartProgressiveTranslation != null) {
                     GlassButton(
-                        text = if (isTranslatingSub) {
-                            translateProgressText.ifBlank { "Traduciendo subtítulos con IA..." }
-                        } else {
-                            "Traducir subtítulos a Español (IA)"
+                        text = when {
+                            isTranslatingSub -> translateProgressText.ifBlank { "🌐 Traduciendo minuto actual..." }
+                            !isGroqReady -> "🌐 Traducir a Español (IA) — Configura Groq en Ajustes"
+                            else -> "🌐 Traducir a Español (IA)"
                         },
                         icon = ZuekoIcons.Translate,
                         accent = true,
-                        enabled = !isTranslatingSub,
+                        enabled = !isTranslatingSub && isGroqReady,
                         modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
-                        onClick = {
-                            isTranslatingSub = true
-                            translateProgressText = "Descargando y traduciendo..."
-                            scope.launch {
-                                val res = onTranslateSubtitleToSpanish(translatableExternalSub) { done, total ->
-                                    translateProgressText = "Traduciendo ($done/$total líneas)..."
-                                }
-                                isTranslatingSub = false
-                                res.onSuccess { esTrack ->
-                                    onTranslatedSpanishTrackReady(esTrack)
-                                }.onFailure { err ->
-                                    translateProgressText = err.message ?: "Error al traducir"
-                                }
-                            }
-                        }
+                        onClick = { onStartProgressiveTranslation(translatableExternalSub) }
                     )
-                    if (!isTranslatingSub && translateProgressText.isNotBlank()) {
+                    if (translateProgressText.isNotBlank()) {
                         Text(
                             text = translateProgressText,
                             color = ZuekoAmber,

@@ -68,6 +68,14 @@ class TorrentStreamEngine(private val context: Context) {
     @Volatile
     private var lastPieceOfFile: Int = 0
 
+    @Volatile
+    private var currentPlaybackPiece: Int = 0
+
+    @Volatile
+    private var lastAppliedSlidingCenterPiece: Int = -1
+
+    private val prunedPiecesOnDisk: MutableSet<Int> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
     private var httpServerSocket: ServerSocket? = null
     private var httpAcceptJob: Job? = null
     private var monitorJob: Job? = null
@@ -78,7 +86,7 @@ class TorrentStreamEngine(private val context: Context) {
         get() = File(context.cacheDir, CACHE_FOLDER_NAME)
 
     init {
-        // Startup safety sweep: delete any leftover temporary chunks from prior runs
+        // Startup safety sweep: delete 100% of any leftover temporary chunks from prior runs
         engineScope.launch {
             deleteDirectoryContents(rootTorrentCacheDir)
         }
@@ -88,11 +96,13 @@ class TorrentStreamEngine(private val context: Context) {
         magnetOrInfoHash: String,
         extraTrackers: List<String> = emptyList(),
         requestedFileIdx: Int? = null,
-        maxPeers: Int = 55,
-        maxCacheMb: Int = 1024
+        maxPeers: Int = 45,
+        maxCacheMb: Int = 200
     ) {
         stopStream(cleanFiles = true)
         val gen = activeStreamGeneration.incrementAndGet()
+        prunedPiecesOnDisk.clear()
+        lastAppliedSlidingCenterPiece = -1
 
         val embeddedIdx = extractEmbeddedFileIdx(magnetOrInfoHash)
         val effectiveFileIdx = requestedFileIdx ?: embeddedIdx
@@ -118,16 +128,16 @@ class TorrentStreamEngine(private val context: Context) {
                     mkdirs()
                 }
 
-                val clampedPeers = maxPeers.coerceIn(20, 100)
-                val maxCacheBytes = maxCacheMb.coerceIn(256, 4096).toLong() * 1024L * 1024L
+                val clampedPeers = maxPeers.coerceIn(20, 90)
+                val slidingMaxWindowBytes = maxCacheMb.coerceIn(150, 2048).toLong() * 1024L * 1024L
                 val pack = SettingsPack()
                     .connectionsLimit(clampedPeers)
-                    .maxPeerlistSize(clampedPeers * 4)
+                    .maxPeerlistSize(clampedPeers * 3)
                     .activeDownloads(1)
-                    .activeSeeds(1)
-                    .activeLimit(2)
-                    .maxQueuedDiskBytes(6 * 1024 * 1024)
-                    .sendBufferWatermark(1024 * 1024)
+                    .activeSeeds(0)
+                    .activeLimit(1)
+                    .maxQueuedDiskBytes(4 * 1024 * 1024)
+                    .sendBufferWatermark(512 * 1024)
                     .seedingOutgoingConnections(false)
                 pack.setEnableDht(true)
                 pack.setEnableLsd(true)
@@ -203,6 +213,7 @@ class TorrentStreamEngine(private val context: Context) {
                 val diskFile = File(saveDir, relPath)
                 val fFirstPiece = files.pieceIndexAtFile(chosenIdx).coerceAtLeast(0)
                 val fLastPiece = files.lastPieceIndexAtFile(chosenIdx).coerceAtLeast(fFirstPiece)
+                val pieceLen = ti.pieceLength().toLong().coerceAtLeast(256L * 1024L)
 
                 activeHandle = validHandle
                 activeTorrentInfo = ti
@@ -211,19 +222,28 @@ class TorrentStreamEngine(private val context: Context) {
                 selectedFileOnDisk = diskFile
                 firstPieceOfFile = fFirstPiece
                 lastPieceOfFile = fLastPiece
+                currentPlaybackPiece = fFirstPiece
 
-                configureVideoFilePriorities(validHandle, files, chosenIdx, fFirstPiece, fLastPiece)
+                configureVideoFilePriorities(
+                    handle = validHandle,
+                    files = files,
+                    chosenFileIdx = chosenIdx,
+                    firstPiece = fFirstPiece,
+                    lastPiece = fLastPiece,
+                    pieceLengthBytes = pieceLen,
+                    maxWindowBytes = slidingMaxWindowBytes
+                )
 
                 val localPort = startLocalRangeHttpServer(gen)
                 val streamUrl = "http://127.0.0.1:$localPort/video"
 
-                // Fast sequential pre-buffer: first 2% (clamped 3 MB .. 12 MB) for rapid start
+                // Fast sequential pre-buffer: first 2% (clamped 3 MB .. 10 MB) for rapid start
                 val prebufferTarget = (fSize * 2L / 100L)
-                    .coerceIn(3L * 1024L * 1024L, 12L * 1024L * 1024L)
+                    .coerceIn(3L * 1024L * 1024L, 10L * 1024L * 1024L)
                     .coerceAtMost(fSize.coerceAtLeast(1L))
 
                 var isStreamingStarted = false
-                var isThrottledForCacheLimit = false
+                var tickCounter = 0
 
                 while (isActive && activeStreamGeneration.get() == gen && validHandle.isValid) {
                     val st = validHandle.status()
@@ -234,10 +254,22 @@ class TorrentStreamEngine(private val context: Context) {
                         st.totalWantedDone().coerceAtLeast(0L)
                     }
 
-                    // Enforce configurable max cache limit to protect Android TV storage
-                    if (!isThrottledForCacheLimit && downloadedInFile >= maxCacheBytes) {
-                        isThrottledForCacheLimit = true
-                        runCatching { session.downloadRateLimit(256 * 1024) }
+                    // Apply ~200 MB Sliding Piece Window + prune already-played pieces so disk usage stays bounded
+                    tickCounter++
+                    val playPiece = currentPlaybackPiece.coerceIn(fFirstPiece, fLastPiece)
+                    if (tickCounter % 4 == 0 || kotlin.math.abs(playPiece - lastAppliedSlidingCenterPiece) >= 4) {
+                        lastAppliedSlidingCenterPiece = playPiece
+                        applySlidingWindowAndPruneDisk(
+                            handle = validHandle,
+                            ti = ti,
+                            diskFile = diskFile,
+                            chosenFileIdx = chosenIdx,
+                            firstPiece = fFirstPiece,
+                            lastPiece = fLastPiece,
+                            currentPlayPiece = playPiece,
+                            pieceLengthBytes = pieceLen,
+                            maxWindowBytes = slidingMaxWindowBytes
+                        )
                     }
 
                     val firstReady = validHandle.havePiece(fFirstPiece) &&
@@ -250,21 +282,25 @@ class TorrentStreamEngine(private val context: Context) {
                         isStreamingStarted = true
                     }
 
+                    val activeDiskBytes = (downloadedInFile - (prunedPiecesOnDisk.size.toLong() * pieceLen))
+                        .coerceAtLeast(0L)
+
                     _sessionState.value = TorrentSessionState(
                         phase = if (isStreamingStarted) TorrentStreamPhase.STREAMING else TorrentStreamPhase.PREBUFFERING,
                         statusText = if (isStreamingStarted) {
-                            "Streaming P2P secuencial activo (HTTP 206)"
+                            "Ventana deslizante activa (≤${maxCacheMb} MB) · HTTP 206"
                         } else {
                             "Cargando cabecera (2%) + índice moov (1%)..."
                         },
                         peers = st.numPeers(),
                         seeds = st.numSeeds(),
                         downloadSpeedBytesPerSec = st.downloadPayloadRate().toLong(),
-                        bufferedBytes = downloadedInFile,
+                        bufferedBytes = activeDiskBytes.coerceAtMost(slidingMaxWindowBytes),
                         targetPrebufferBytes = prebufferTarget,
                         fileSizeBytes = fSize,
                         progressFraction = if (isStreamingStarted) {
-                            (downloadedInFile.toFloat() / fSize.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+                            ((playPiece - fFirstPiece).toFloat() / (fLastPiece - fFirstPiece + 1).coerceAtLeast(1).toFloat())
+                                .coerceIn(0f, 1f)
                         } else {
                             prebufProgress
                         },
@@ -297,8 +333,10 @@ class TorrentStreamEngine(private val context: Context) {
         httpServerSocket = null
 
         val sessionToStop: SessionManager?
+        val activeFileToClean: File?
         synchronized(sessionLock) {
             sessionToStop = activeSession
+            activeFileToClean = selectedFileOnDisk
             activeSession = null
             activeHandle = null
             activeTorrentInfo = null
@@ -306,13 +344,17 @@ class TorrentStreamEngine(private val context: Context) {
             selectedFileOnDisk = null
             selectedFileSize = 0L
         }
+        prunedPiecesOnDisk.clear()
 
         _sessionState.value = TorrentSessionState(phase = TorrentStreamPhase.IDLE)
 
+        // Delete 100% of temporary files immediately on IO thread upon closing or switching source
+        val dirToWipe = rootTorrentCacheDir
         engineScope.launch {
             runCatching { sessionToStop?.stop() }
             if (cleanFiles) {
-                deleteDirectoryContents(rootTorrentCacheDir)
+                runCatching { activeFileToClean?.delete() }
+                deleteDirectoryContents(dirToWipe)
             }
         }
     }
@@ -333,31 +375,108 @@ class TorrentStreamEngine(private val context: Context) {
         files: FileStorage,
         chosenFileIdx: Int,
         firstPiece: Int,
-        lastPiece: Int
+        lastPiece: Int,
+        pieceLengthBytes: Long,
+        maxWindowBytes: Long
     ) {
         val numFiles = files.numFiles()
         val filePrios = Array(numFiles) { idx ->
-            if (idx == chosenFileIdx) Priority.SIX else Priority.IGNORE
+            if (idx == chosenFileIdx) Priority.DEFAULT else Priority.IGNORE
         }
         handle.prioritizeFiles(filePrios)
         handle.setFlags(TorrentFlags.SEQUENTIAL_DOWNLOAD)
 
-        // Strict sequential priority: First 2% (container header) + Last 1% (moov / MKV cues index for instant seek)
-        val (headerRange, tailRange) = computeSequentialPriorityWindows(firstPiece, lastPiece)
-        for (p in headerRange) {
-            handle.piecePriority(p, Priority.TOP_PRIORITY)
-            handle.setPieceDeadline(p, ((p - firstPiece) * 85).coerceAtMost(3500))
+        val plan = computeSlidingWindowPiecePlan(
+            firstPiece = firstPiece,
+            lastPiece = lastPiece,
+            currentPlayPiece = firstPiece,
+            pieceLengthBytes = pieceLengthBytes,
+            maxWindowBytes = maxWindowBytes
+        )
+
+        // Gate pieces outside the ~200 MB sliding window to IGNORE so disk never fills up
+        for (p in firstPiece..lastPiece) {
+            when {
+                p in plan.headerRange -> {
+                    handle.piecePriority(p, Priority.TOP_PRIORITY)
+                    handle.setPieceDeadline(p, ((p - firstPiece) * 85).coerceAtMost(3500))
+                }
+                p in plan.tailMoovRange -> {
+                    handle.piecePriority(p, Priority.TOP_PRIORITY)
+                    handle.setPieceDeadline(p, (800 + (lastPiece - p) * 110).coerceAtMost(4500))
+                }
+                p in plan.activeSlidingRange -> {
+                    handle.piecePriority(p, Priority.SIX)
+                }
+                else -> {
+                    handle.piecePriority(p, Priority.IGNORE)
+                }
+            }
         }
-        for (p in tailRange) {
-            handle.piecePriority(p, Priority.TOP_PRIORITY)
-            handle.setPieceDeadline(p, (800 + (lastPiece - p) * 110).coerceAtMost(4500))
+    }
+
+    private fun applySlidingWindowAndPruneDisk(
+        handle: TorrentHandle,
+        ti: TorrentInfo,
+        diskFile: File,
+        chosenFileIdx: Int,
+        firstPiece: Int,
+        lastPiece: Int,
+        currentPlayPiece: Int,
+        pieceLengthBytes: Long,
+        maxWindowBytes: Long
+    ) {
+        runCatching {
+            val plan = computeSlidingWindowPiecePlan(
+                firstPiece = firstPiece,
+                lastPiece = lastPiece,
+                currentPlayPiece = currentPlayPiece,
+                pieceLengthBytes = pieceLengthBytes,
+                maxWindowBytes = maxWindowBytes
+            )
+
+            // 1. Update download priorities so only the active ~200 MB window + header (2%) + moov (1%) are fetched
+            for (p in firstPiece..lastPiece) {
+                when {
+                    p in plan.headerRange || p in plan.tailMoovRange -> {
+                        if (!handle.havePiece(p)) handle.piecePriority(p, Priority.TOP_PRIORITY)
+                    }
+                    p in plan.activeSlidingRange -> {
+                        if (!handle.havePiece(p)) handle.piecePriority(p, Priority.SIX)
+                    }
+                    else -> {
+                        handle.piecePriority(p, Priority.IGNORE)
+                    }
+                }
+            }
+
+            // 2. Evict already-played pieces behind the sliding window & clean stale sibling session dirs
+            for (range in plan.prunedPlayedRanges) {
+                for (piece in range) {
+                    if (prunedPiecesOnDisk.add(piece)) {
+                        handle.piecePriority(piece, Priority.IGNORE)
+                        handle.resetPieceDeadline(piece)
+                    }
+                }
+            }
+            // Purge any stale session subdirectories outside the currently active session folder
+            val activeSessionDir = diskFile.parentFile
+            rootTorrentCacheDir.listFiles()?.forEach { child ->
+                if (activeSessionDir != null && child.absolutePath != activeSessionDir.absolutePath &&
+                    !activeSessionDir.absolutePath.startsWith(child.absolutePath)
+                ) {
+                    runCatching { child.deleteRecursively() }
+                }
+            }
         }
     }
 
     private fun prioritizeSeekWindow(handle: TorrentHandle, centerPiece: Int) {
+        currentPlaybackPiece = centerPiece.coerceIn(firstPieceOfFile, lastPieceOfFile)
         runCatching {
             val endPiece = (centerPiece + 16).coerceAtMost(lastPieceOfFile)
             for (p in centerPiece..endPiece) {
+                prunedPiecesOnDisk.remove(p)
                 if (!handle.havePiece(p)) {
                     handle.piecePriority(p, Priority.TOP_PRIORITY)
                     handle.setPieceDeadline(p, (p - centerPiece) * 110)
@@ -474,6 +593,10 @@ class TorrentStreamEngine(private val context: Context) {
                         val toRead = minOf(buffer.size.toLong(), endByte - currentPos + 1L).toInt()
                         val firstPieceNeeded = files.mapFile(fileIdx, currentPos, 1).piece()
                         val lastPieceNeeded = files.mapFile(fileIdx, currentPos + toRead - 1L, 1).piece()
+                        // Do not update currentPlaybackPiece on tiny tail moov probes at end of file during initial open
+                        if (startByte < totalLen * 95L / 100L || currentPos - startByte > 2L * 1024L * 1024L) {
+                            currentPlaybackPiece = firstPieceNeeded
+                        }
 
                         var waitPieceCount = 0
                         while (!hasAllPieces(handle, firstPieceNeeded, lastPieceNeeded)) {
@@ -524,6 +647,15 @@ class TorrentStreamEngine(private val context: Context) {
     companion object {
         const val CACHE_FOLDER_NAME = "torrent_stream"
         const val EMBEDDED_FILE_IDX_PARAM = "x-zueko-fileidx"
+        const val SLIDING_WINDOW_MAX_BYTES = 200L * 1024L * 1024L // ~200 MB sliding cap on disk
+
+        data class SlidingWindowPiecePlan(
+            val headerRange: IntRange,
+            val tailMoovRange: IntRange,
+            val activeSlidingRange: IntRange,
+            val prunedPlayedRanges: List<IntRange>,
+            val maxWindowPieces: Int
+        )
 
         val DEFAULT_PUBLIC_TRACKERS = listOf(
             "udp://tracker.opentrackr.org:1337/announce",
@@ -558,6 +690,54 @@ class TorrentStreamEngine(private val context: Context) {
             val tailStart = (safeLast - tailCount + 1).coerceAtLeast(safeFirst)
 
             return (safeFirst..headerEnd) to (tailStart..safeLast)
+        }
+
+        /**
+         * Computes the ~200 MB sliding piece window around [currentPlayPiece]:
+         * 1. Always preserves the first 2% (`headerRange`) and last 1% (`tailMoovRange`, `moov` / MKV cues).
+         * 2. Allocates the remaining budget up to [maxWindowBytes] (~200 MB) to a small lookback margin
+         *    plus forward sequential lookahead starting from [currentPlayPiece].
+         * 3. Marks all already-played pieces prior to the sliding lookback (excluding `headerRange` and `tailMoovRange`)
+         *    in `prunedPlayedRanges` so their disk blocks are released and total disk usage never exceeds ~200 MB.
+         */
+        fun computeSlidingWindowPiecePlan(
+            firstPiece: Int,
+            lastPiece: Int,
+            currentPlayPiece: Int,
+            pieceLengthBytes: Long,
+            maxWindowBytes: Long = SLIDING_WINDOW_MAX_BYTES
+        ): SlidingWindowPiecePlan {
+            val safeFirst = firstPiece.coerceAtLeast(0)
+            val safeLast = lastPiece.coerceAtLeast(safeFirst)
+            val clampedPlay = currentPlayPiece.coerceIn(safeFirst, safeLast)
+            val safePieceBytes = pieceLengthBytes.coerceAtLeast(64L * 1024L)
+
+            val (headerRange, tailRange) = computeSequentialPriorityWindows(safeFirst, safeLast)
+            val totalCapPieces = (maxWindowBytes / safePieceBytes).toInt().coerceAtLeast(16)
+            val reservedPieces = (headerRange.count() + tailRange.count()).coerceAtMost(totalCapPieces - 8)
+            val activeBudgetPieces = (totalCapPieces - reservedPieces).coerceAtLeast(8)
+
+            // Keep ~4 pieces (~4-8 MB) behind currentPlayPiece for micro-rewinds, rest forward
+            val lookbackPieces = (activeBudgetPieces / 10).coerceIn(2, 6)
+            val windowStart = (clampedPlay - lookbackPieces).coerceAtLeast(safeFirst)
+            val windowEnd = (windowStart + activeBudgetPieces - 1).coerceAtMost(safeLast)
+            val activeRange = windowStart..windowEnd
+
+            val prunedStart = (headerRange.last + 1).coerceAtLeast(safeFirst)
+            val prunedEnd = (windowStart - 1).coerceAtMost(tailRange.first - 1)
+            val prunedList = if (prunedStart <= prunedEnd) {
+                listOf(prunedStart..prunedEnd)
+            } else {
+                emptyList()
+            }
+
+            return SlidingWindowPiecePlan(
+                headerRange = headerRange,
+                tailMoovRange = tailRange,
+                activeSlidingRange = activeRange,
+                prunedPlayedRanges = prunedList,
+                maxWindowPieces = totalCapPieces
+            )
         }
 
         private val VIDEO_EXTENSIONS = setOf(

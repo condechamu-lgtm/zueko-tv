@@ -102,23 +102,32 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import coil.imageLoader
+import com.zuekotv.app.data.model.DoctorActionFix
+import com.zuekotv.app.data.model.DoctorActionKind
+import com.zuekotv.app.data.model.DoctorZuekoReport
+import com.zuekotv.app.data.model.TodayForYouMood
+import com.zuekotv.app.data.model.TodayForYouPick
+import com.zuekotv.app.util.DoctorZuekoEngine
 import java.io.File
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
 import java.util.Locale
 
 enum class AppDestination(val label: String) {
     HOME("Inicio"),
     LIVE_TV("TV en Vivo"),
+    MOVIES("Películas"),
     CINE_PRO("Cine PRO"),
     PROFILE_AI("Mi Perfil IA"),
     SETTINGS("Fuentes & Ajustes"),
     EXPLORE("Explorar"),
-    MOVIES("Películas"),
     SERIES("Series"),
     SOURCES("Listas");
 
     companion object {
-        val PRIMARY_DOCK_TABS = listOf(HOME, LIVE_TV, CINE_PRO, PROFILE_AI, SETTINGS)
+        val PRIMARY_DOCK_TABS = listOf(HOME, LIVE_TV, MOVIES, CINE_PRO, PROFILE_AI, SETTINGS)
     }
 }
 
@@ -1993,21 +2002,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     suspend fun translateSubtitleTrackToSpanish(
         track: ExternalSubtitleTrack,
+        currentPositionMs: Long = 0L,
+        onFirstWindowReady: (ExternalSubtitleTrack) -> Unit = {},
         onProgress: (Int, Int) -> Unit
     ): Result<ExternalSubtitleTrack> {
         val s = settings.value
         val subsCacheDir = File(getApplication<Application>().cacheDir, "subs_es")
-        return repo.groqAiService.translateSubtitleUrlToSpanishFile(
+        return repo.groqAiService.translateSubtitleProgressivelyToSpanish(
             apiKey = s.groqApiKey,
             subtitleUrl = track.url,
             cacheSubDir = subsCacheDir,
+            currentPositionMs = currentPositionMs,
+            onFirstWindowReady = { firstFile ->
+                onFirstWindowReady(
+                    ExternalSubtitleTrack(
+                        id = "ai_es_${firstFile.nameWithoutExtension}",
+                        url = Uri.fromFile(firstFile).toString(),
+                        language = "es-419",
+                        label = "Español Latino (IA 🌐)"
+                    )
+                )
+            },
             onBatchProgress = onProgress
         ).map { translatedFile ->
             ExternalSubtitleTrack(
                 id = "ai_es_${translatedFile.nameWithoutExtension}",
                 url = Uri.fromFile(translatedFile).toString(),
                 language = "es-419",
-                label = "Español Latino (IA ✨)"
+                label = "Español Latino (IA 🌐)"
             )
         }
     }
@@ -2736,6 +2758,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _activePlayback.value = null
         viewModelScope.launch {
             repo.torrentEngine.stopStream(cleanFiles = true)
+            GroqAiService.clearTranslatedSubtitlesCache(getApplication<Application>().cacheDir)
             _torrentCacheBytes.value = repo.torrentEngine.getCurrentCacheBytes()
         }
     }
@@ -4425,7 +4448,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         startWhisperVoiceRecording(target)
     }
 
-    // --- Selector IA "⚡ Elegir Mejor URL para TV" (VOD Sheets + M3U Channels + Active Player + Auto-Rescate) ---
+    // --- Selector IA "⚡ Elegir Mejor URL para TV" (Anti-RAM / Anti-Cache + #2 Runner-Up Anti-Cortes) ---
 
     fun selectAndPlayBestVodUrlForTv(playImmediately: Boolean = true) {
         val currentStreams = _activeVodStreams.value
@@ -4443,50 +4466,69 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         _isAskingStreamAssistant.value = true
         viewModelScope.launch {
+            val appCtx = getApplication<Application>()
             val s = settings.value
-            val isTv = s.deviceUiMode == DeviceUiMode.TV
+            val isTv = s.deviceUiMode == DeviceUiMode.TV || ZuekoApplication.isTvOrLowRamDevice(appCtx)
+            val liveHealth = BestUrlSelectorEngine.readDeviceHealthTelemetry(appCtx)
             val telemetryResult = BestUrlSelectorEngine.analyzeVodStreamsLiveForTv(
                 streams = playable,
                 isTvDevice = isTv,
-                client = repo.httpClient
+                client = repo.httpClient,
+                health = liveHealth
             )
 
             var chosenStream = playable[telemetryResult?.bestIndex ?: 0]
-            var explanation = telemetryResult?.reasonEs ?: "#1 Mejor URL para TV seleccionada."
+            val runnerUpStream = telemetryResult?.runnerUpIndex
+                ?.takeIf { it in playable.indices }
+                ?.let { playable[it] }
+            var explanation = telemetryResult?.summaryLineEs?.takeIf { it.isNotBlank() }
+                ?: telemetryResult?.reasonEs
+                ?: "1080p Español Latino · Seguro para RAM del TV"
 
             if (s.isStreamAssistantReady && playable.size > 1) {
-                val ramMb = SystemStorageAndMonitorHelper.getDeviceTotalRamMb(getApplication())
+                val safeCandidates = playable.filter { !BestUrlSelectorEngine.isTorrentOversizedForTv(it, liveHealth) }
+                    .ifEmpty { playable }
+                    .take(8)
                 repo.groqAiService.pickBestStreamForDevice(
                     apiKey = s.groqApiKey,
                     model = s.groqModel,
-                    streams = playable.take(8),
-                    deviceRamMb = ramMb,
+                    streams = safeCandidates,
+                    deviceRamMb = liveHealth.availRamMb,
                     isTvDevice = isTv,
-                    bufferProfileLabel = s.bufferProfile.shortLabel
+                    bufferProfileLabel = s.bufferProfile.shortLabel,
+                    freeDiskMb = liveHealth.freeDiskMb
                 ).onSuccess { advice ->
-                    val idx = advice.recommendedIndex.coerceIn(0, minOf(7, playable.lastIndex))
-                    val candidate = playable[idx]
-                    // Keep AI pick unless HTTP probe proved it dead and telemetry winner was healthy
-                    chosenStream = candidate
-                    explanation = "🪐 Groq IA: ${advice.explanation}"
+                    val idx = advice.recommendedIndex.coerceIn(0, safeCandidates.lastIndex)
+                    chosenStream = safeCandidates[idx]
+                    explanation = advice.explanation
                 }
+            }
+
+            fun isSameStream(a: VodAddonStream, b: VodAddonStream): Boolean {
+                return a.addonName == b.addonName &&
+                    a.directUrl == b.directUrl &&
+                    a.externalOrMagnetUri == b.externalOrMagnetUri &&
+                    a.fileIdx == b.fileIdx
             }
 
             val promoted = chosenStream.copy(isAiRecommended = true)
             val reordered = buildList {
                 add(promoted)
+                if (runnerUpStream != null && !isSameStream(runnerUpStream, chosenStream)) {
+                    add(runnerUpStream.copy(isAiRecommended = false))
+                }
                 currentStreams.forEach { item ->
-                    val same = item.addonName == chosenStream.addonName &&
-                        item.directUrl == chosenStream.directUrl &&
-                        item.externalOrMagnetUri == chosenStream.externalOrMagnetUri &&
-                        item.fileIdx == chosenStream.fileIdx
-                    if (!same) add(item.copy(isAiRecommended = false))
+                    val isPrimary = isSameStream(item, chosenStream)
+                    val isRunnerUp = runnerUpStream != null && isSameStream(item, runnerUpStream)
+                    if (!isPrimary && !isRunnerUp) {
+                        add(item.copy(isAiRecommended = false))
+                    }
                 }
             }
             _activeVodStreams.value = reordered
             _aiStreamExplanation.value = explanation
             _isAskingStreamAssistant.value = false
-            emitToast(explanation)
+            emitToast("⚡ #1 Mejor URL TV: $explanation")
 
             if (playImmediately) {
                 playVodStream(promoted)
@@ -4532,7 +4574,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val item = _selectedDetailItem.value ?: return
         val sameTitleMirrors = allActiveMediaItems.value.filter {
             it.mediaType == item.mediaType &&
-                it.cleanTitle.ifBlank { it.title }.equals(item.cleanTitle.ifBlank { item.title }, ignoreCase = true)
+                it.cleanTitle.ifBlank { it.title }.equals(item.cleanTitle.ifBlank { it.title }, ignoreCase = true)
         }.ifEmpty { listOf(item) }
 
         if (sameTitleMirrors.size <= 1) {
@@ -4560,11 +4602,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         viewModelScope.launch {
-            val isTv = settings.value.deviceUiMode == DeviceUiMode.TV
+            val appCtx = getApplication<Application>()
+            val isTv = settings.value.deviceUiMode == DeviceUiMode.TV || ZuekoApplication.isTvOrLowRamDevice(appCtx)
+            val liveHealth = BestUrlSelectorEngine.readDeviceHealthTelemetry(appCtx)
             val alternatives = queue.mapIndexed { idx, s -> idx to s }
                 .filter { (idx, _) -> idx != curReq.activeStreamIndex }
             val altStreams = alternatives.map { it.second }
-            val best = BestUrlSelectorEngine.analyzeVodStreamsLiveForTv(altStreams, isTv, repo.httpClient)
+            val best = BestUrlSelectorEngine.analyzeVodStreamsLiveForTv(altStreams, isTv, repo.httpClient, liveHealth)
             val chosenPair = alternatives[best?.bestIndex ?: 0]
             best?.reasonEs?.let { emitToast(it) }
             selectStreamByIndexInActivePlayer(chosenPair.first)
@@ -4596,6 +4640,257 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // --- Dedicated "✨ ¿Qué ver hoy? (IA)" Daily 5-Pick Section (Local DataStore Cache + Groq AI) ---
+
+    private val _todayForYouMood = MutableStateFlow(TodayForYouMood.AUTO)
+    val todayForYouMood: StateFlow<TodayForYouMood> = _todayForYouMood.asStateFlow()
+
+    private val _todayForYouPicks = MutableStateFlow<List<TodayForYouPick>>(emptyList())
+    val todayForYouPicks: StateFlow<List<TodayForYouPick>> = _todayForYouPicks.asStateFlow()
+
+    private val _isLoadingTodayForYou = MutableStateFlow(false)
+    val isLoadingTodayForYou: StateFlow<Boolean> = _isLoadingTodayForYou.asStateFlow()
+
+    private var todayForYouRotationOffset: Int = 0
+    private var todayForYouJob: Job? = null
+
+    private fun buildTodayCacheKey(mood: TodayForYouMood, rotation: Int): String {
+        val cal = Calendar.getInstance()
+        val dayStr = SimpleDateFormat("yyyy-MM-dd", Locale.US).format(Date(cal.timeInMillis))
+        val hr = cal.get(Calendar.HOUR_OF_DAY)
+        val bucket = when (hr) {
+            in 6..11 -> "MORNING"
+            in 12..18 -> "AFTERNOON"
+            else -> "NIGHT"
+        }
+        return "$dayStr|$bucket|${mood.name}|$rotation"
+    }
+
+    fun ensureTodayForYouLoaded() {
+        if (_todayForYouPicks.value.isNotEmpty() || _isLoadingTodayForYou.value) return
+        val mood = _todayForYouMood.value
+        val expectedKey = buildTodayCacheKey(mood, todayForYouRotationOffset)
+        val s = settings.value
+        if (s.cachedTodayForYouKey == expectedKey && s.cachedTodayForYouJson.isNotBlank()) {
+            val cached = ZuekoTasteEngine.deserializeTodayPicksFromJson(s.cachedTodayForYouJson)
+            if (cached.isNotEmpty()) {
+                _todayForYouPicks.value = cached
+                return
+            }
+        }
+        refreshTodayForYouPicks(forceNewRotation = false)
+    }
+
+    fun selectTodayForYouMood(mood: TodayForYouMood) {
+        if (_todayForYouMood.value == mood && _todayForYouPicks.value.isNotEmpty()) return
+        _todayForYouMood.value = mood
+        todayForYouRotationOffset = 0
+        refreshTodayForYouPicks(forceNewRotation = false)
+    }
+
+    fun refreshTodayForYouPicks(forceNewRotation: Boolean = true) {
+        if (forceNewRotation) {
+            todayForYouRotationOffset += 1
+        }
+        todayForYouJob?.cancel()
+        todayForYouJob = viewModelScope.launch {
+            val mood = _todayForYouMood.value
+            val cacheKey = buildTodayCacheKey(mood, todayForYouRotationOffset)
+            val s = settings.value
+
+            if (!forceNewRotation && s.cachedTodayForYouKey == cacheKey && s.cachedTodayForYouJson.isNotBlank()) {
+                val cached = ZuekoTasteEngine.deserializeTodayPicksFromJson(s.cachedTodayForYouJson)
+                if (cached.isNotEmpty()) {
+                    _todayForYouPicks.value = cached
+                    return@launch
+                }
+            }
+
+            val vodPool = buildAllCatalogCandidatesPool()
+            val m3uPool = allActiveMediaItems.value
+                .filter { !it.isDeadSignal && !(s.cineOnlyMode && it.mediaType == MediaType.LIVE) }
+                .take(24)
+
+            if (vodPool.isEmpty() && m3uPool.isEmpty()) return@launch
+
+            val cal = Calendar.getInstance()
+            val hr = cal.get(Calendar.HOUR_OF_DAY)
+            val dow = cal.get(Calendar.DAY_OF_WEEK)
+            val isWeekend = dow == Calendar.SATURDAY || dow == Calendar.SUNDAY
+            val snapshot = tasteSnapshot.value
+            val lastFinished = tasteEvents.value
+                .firstOrNull { it.completionRatio >= 0.80f || it.quickFeedback == "LOVED" }
+                ?.title
+                ?: continueWatching.value.firstOrNull()?.let { it.seriesName.ifBlank { it.title } }
+                .orEmpty()
+
+            // Instant 0-lag local 5 picks so UI renders immediately without waiting on network
+            val localFive = ZuekoTasteEngine.buildLocalTodayFivePicks(
+                vodCandidates = vodPool,
+                m3uCandidates = m3uPool,
+                snapshot = snapshot,
+                mood = mood,
+                hourOfDay = hr,
+                isWeekend = isWeekend,
+                lastFinishedTitle = lastFinished,
+                rotationOffset = todayForYouRotationOffset
+            )
+            if (localFive.isNotEmpty()) {
+                _todayForYouPicks.value = localFive
+                repo.settingsRepo.saveCachedTodayForYou(
+                    cacheKey = cacheKey,
+                    jsonPayload = ZuekoTasteEngine.serializeTodayPicksToJson(localFive)
+                )
+            }
+
+            // Enrich with Groq AI in background on Dispatchers.IO if configured
+            if (s.isGroqReady) {
+                _isLoadingTodayForYou.value = true
+                val recentNames = buildList {
+                    tasteEvents.value.take(6).forEach { add(it.title) }
+                    continueWatching.value.take(4).forEach { add(it.seriesName.ifBlank { it.title }) }
+                }.distinct()
+                val slotEs = ZuekoTasteEngine.describeCurrentTimeSlotEs(hr, isWeekend)
+                val shift = if (vodPool.isNotEmpty()) (todayForYouRotationOffset * 5) % vodPool.size else 0
+                val rotatedVod = if (vodPool.isNotEmpty()) vodPool.drop(shift) + vodPool.take(shift) else emptyList()
+
+                repo.groqAiService.recommendTodayFivePicks(
+                    apiKey = s.groqApiKey,
+                    model = s.groqModel,
+                    tastePromptContext = snapshot.toCompactGroqPromptContext(),
+                    recentHistoryTitles = recentNames,
+                    timeOfDaySlotEs = slotEs,
+                    mood = mood,
+                    vodCandidates = rotatedVod,
+                    m3uCandidates = m3uPool
+                ).onSuccess { aiPicks ->
+                    if (aiPicks.isNotEmpty()) {
+                        val merged = (aiPicks + localFive).distinctBy { it.key }.take(5)
+                        _todayForYouPicks.value = merged
+                        repo.settingsRepo.saveCachedTodayForYou(
+                            cacheKey = cacheKey,
+                            jsonPayload = ZuekoTasteEngine.serializeTodayPicksToJson(merged)
+                        )
+                    }
+                }
+                _isLoadingTodayForYou.value = false
+            }
+        }
+    }
+
+    fun openTodayForYouPick(pick: TodayForYouPick) {
+        if (pick.vodCard != null) {
+            openVodCatalogItem(pick.vodCard)
+        } else if (pick.m3uStreamKey.isNotBlank()) {
+            val item = allActiveMediaItems.value.firstOrNull { it.streamKey == pick.m3uStreamKey }
+            if (item != null) {
+                if (item.mediaType == MediaType.LIVE) {
+                    selectBestLiveM3uUrlForTv(item)
+                } else {
+                    openItemDetail(item)
+                }
+            }
+        }
+    }
+
+    // --- "🩺 Diagnóstico Inteligente IA" ("Doctor Zueko AI") + 1-Tap Fixes + Free RAM & Cache Now ---
+
+    private val _doctorReport = MutableStateFlow<DoctorZuekoReport?>(null)
+    val doctorReport: StateFlow<DoctorZuekoReport?> = _doctorReport.asStateFlow()
+
+    private val _isRunningDoctorAi = MutableStateFlow(false)
+    val isRunningDoctorAi: StateFlow<Boolean> = _isRunningDoctorAi.asStateFlow()
+
+    fun setTurboTvModeEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.settingsRepo.setTurboTvModeEnabled(enabled)
+            if (enabled) {
+                repo.settingsRepo.setBufferProfile(BufferProfile.TURBO_INSTANT)
+                repo.settingsRepo.setTorrentMaxCacheMb(200)
+                emitToast("⚡ Modo Turbo TV activado (Búfer 24 MB + Ventana 200 MB + 60 FPS)")
+            } else {
+                emitToast("Modo Turbo TV desactivado")
+            }
+        }
+    }
+
+    @OptIn(coil.annotation.ExperimentalCoilApi::class)
+    fun freeRamAndAllCachesNow() {
+        viewModelScope.launch {
+            val app = getApplication<Application>()
+            runCatching { app.imageLoader.memoryCache?.clear() }
+            runCatching { app.imageLoader.diskCache?.clear() }
+            val freedTorrent = repo.torrentEngine.clearCacheNow()
+            val freedSubs = GroqAiService.clearTranslatedSubtitlesCache(app.cacheDir)
+            _torrentCacheBytes.value = repo.torrentEngine.getCurrentCacheBytes()
+            runCatching { System.gc() }
+            val totalMb = (freedTorrent + freedSubs).toDouble() / (1024.0 * 1024.0)
+            emitToast(
+                String.format(
+                    Locale.US,
+                    "🧹 RAM liberada + Cachés limpiados (%.1f MB liberados en disco)",
+                    totalMb
+                )
+            )
+        }
+    }
+
+    fun runDoctorZuekoAiNow() {
+        if (_isRunningDoctorAi.value) return
+        _isRunningDoctorAi.value = true
+        viewModelScope.launch {
+            val report = runCatching {
+                DoctorZuekoEngine.runFullDiagnostics(
+                    context = getApplication(),
+                    httpClient = repo.httpClient,
+                    groqAiService = repo.groqAiService,
+                    settings = settings.value,
+                    addons = vodAddons.value,
+                    m3uSources = sources.value,
+                    activeMediaItems = allActiveMediaItems.value
+                )
+            }.getOrNull()
+            if (report != null) {
+                _doctorReport.value = report
+            } else {
+                emitToast("No se pudo completar el diagnóstico en este momento")
+            }
+            _isRunningDoctorAi.value = false
+        }
+    }
+
+    fun applyDoctorZuekoFix(fix: DoctorActionFix) {
+        viewModelScope.launch {
+            when (fix.kind) {
+                DoctorActionKind.DISABLE_DEAD_ADDONS -> {
+                    fix.targetAddonIds.forEach { id ->
+                        repo.dao.setVodAddonEnabled(id, false)
+                    }
+                    repo.vodEngine.clearCatalogCache()
+                    refreshAllAddonAndCatalogRows()
+                    emitToast("✓ Addons caídos desactivados")
+                }
+                DoctorActionKind.CLEAR_CACHE_AND_RAM -> {
+                    freeRamAndAllCachesNow()
+                }
+                DoctorActionKind.RECOVER_GROQ_MODEL -> {
+                    val s = settings.value
+                    if (s.groqApiKey.isNotBlank()) {
+                        repo.groqAiService.testConnection(s.groqApiKey, GroqAiService.MODEL_GPT_OSS_120B)
+                        val activeModel = repo.groqAiService.lastResolvedChatModel
+                        repo.settingsRepo.setGroqConfig(s.groqApiKey, activeModel)
+                        emitToast("✓ Modelo Groq activo sincronizado: $activeModel")
+                    }
+                }
+                DoctorActionKind.ENABLE_TURBO_TV -> {
+                    setTurboTvModeEnabled(true)
+                }
+            }
+            delay(350L)
+            runDoctorZuekoAiNow()
+        }
+    }
+
     fun emitToast(msg: String) {
         _toastEvents.tryEmit(msg)
     }
@@ -4605,6 +4900,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         voiceRecorder.cancelAndCleanup()
         qrServer?.stop()
         repo.torrentEngine.stopStream(cleanFiles = true)
+        GroqAiService.clearTranslatedSubtitlesCache(getApplication<Application>().cacheDir)
     }
 
     companion object {

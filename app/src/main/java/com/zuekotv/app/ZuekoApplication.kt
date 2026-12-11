@@ -1,6 +1,8 @@
 package com.zuekotv.app
 
+import android.app.ActivityManager
 import android.app.Application
+import android.content.Context
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -20,22 +22,37 @@ class ZuekoApplication : Application(), ImageLoaderFactory {
     }
 
     override fun newImageLoader(): ImageLoader {
+        val turboTv = isTvOrLowRamDevice(this)
         return ImageLoader.Builder(this)
             .okHttpClient { repository.httpClient }
             .allowRgb565(true)
-            .crossfade(true)
+            .crossfade(!turboTv)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.20)
+                    .maxSizePercent(if (turboTv) 0.15 else 0.18)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("zueko_image_cache"))
-                    .maxSizeBytes(120L * 1024L * 1024L)
+                    .maxSizeBytes(40L * 1024L * 1024L)
                     .build()
             }
             .respectCacheHeaders(false)
             .build()
+    }
+
+    companion object {
+        fun isTvOrLowRamDevice(context: Context): Boolean {
+            val hasLeanback = runCatching {
+                context.packageManager.hasSystemFeature("android.software.leanback")
+            }.getOrDefault(false)
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            val lowRam = am?.isLowRamDevice == true
+            val memInfo = ActivityManager.MemoryInfo()
+            am?.getMemoryInfo(memInfo)
+            val under3Gb = memInfo.totalMem in 1L..(3100L * 1024L * 1024L)
+            return hasLeanback || lowRam || under3Gb
+        }
     }
 }

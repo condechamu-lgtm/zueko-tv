@@ -88,10 +88,17 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+import androidx.compose.foundation.focusGroup
+import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import com.zuekotv.app.data.model.HeroShowcaseItem
 import com.zuekotv.app.data.model.SmartFolderKind
 import com.zuekotv.app.data.model.SmartFolderSummary
+import com.zuekotv.app.data.model.TodayForYouMood
+import com.zuekotv.app.data.model.TodayForYouPick
+import com.zuekotv.app.ui.components.GlassFilterChip
 import java.util.Calendar
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -109,6 +116,12 @@ fun HomeScreen(
     onStartVoiceDictation: () -> Unit,
     heroItems: List<HeroShowcaseItem>,
     forYouTodayItems: List<VodCatalogCardItem>,
+    todayForYouMood: TodayForYouMood = TodayForYouMood.AUTO,
+    todayForYouPicks: List<TodayForYouPick> = emptyList(),
+    isLoadingTodayForYou: Boolean = false,
+    onSelectTodayForYouMood: (TodayForYouMood) -> Unit = {},
+    onRefreshTodayForYou: () -> Unit = {},
+    onOpenTodayForYouPick: (TodayForYouPick) -> Unit = {},
     smartFolders: List<SmartFolderSummary>,
     onPlayHero: (HeroShowcaseItem) -> Unit,
     onHeroDetailOrAi: (HeroShowcaseItem) -> Unit,
@@ -137,15 +150,13 @@ fun HomeScreen(
     onOpenAddM3uDialog: () -> Unit = { onNavigate(AppDestination.SOURCES) },
     onLoadDemoCatalog: () -> Unit
 ) {
-    val config = LocalConfiguration.current
     val isTv = LocalIsTvDevice.current
     val dynAccent = LocalDynamicAccentColor.current
-    val isPortrait = !isTv && config.screenWidthDp < 600 && config.screenHeightDp > config.screenWidthDp
-    val isWideHeader = isTv || config.screenWidthDp >= 860
     val headerSubtitle = if (cineOnlyMode) "Cine • Series • VOD" else "IPTV • VOD • Series (M3U)"
     val vodFavoritesM3u = remember(favorites) { favorites.filter { it.mediaType != MediaType.LIVE } }
     val liveFavorites = remember(favorites) { favorites.filter { it.mediaType == MediaType.LIVE } }
     val totalMyListCount = vodWatchlist.size + vodFavoritesM3u.size
+    val initialHomeFocus = remember { FocusRequester() }
 
     var selectedHeroIndex by remember { mutableIntStateOf(0) }
     LaunchedEffect(heroItems.size) {
@@ -158,213 +169,80 @@ fun HomeScreen(
     }
 
     val timeOfDaySubtitle = remember {
-        val hr = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        when {
-            hr in 5..11 -> "Selección matutina personalizada según tu ADN Cinéfilo"
-            hr in 12..18 -> "Selección de tarde según lo que estás viendo"
-            else -> "Función estelar nocturna elegida según tu ADN Cinéfilo"
+        val cal = Calendar.getInstance()
+        val hr = cal.get(Calendar.HOUR_OF_DAY)
+        val dow = cal.get(Calendar.DAY_OF_WEEK)
+        val weekend = dow == Calendar.SATURDAY || dow == Calendar.SUNDAY
+        val slot = when {
+            hr in 6..11 -> "esta mañana"
+            hr in 12..18 -> "esta tarde"
+            hr in 19..23 -> "esta noche"
+            else -> "esta trasnoche"
         }
+        "5 títulos sugeridos para $slot${if (weekend) " de fin de semana" else ""} cruzando tu ADN Cinéfilo y catálogos activos"
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 16.dp, bottom = 98.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+        modifier = Modifier
+            .fillMaxSize()
+            .focusGroup(),
+        contentPadding = PaddingValues(
+            start = if (isTv) 20.dp else 14.dp,
+            end = if (isTv) 20.dp else 14.dp,
+            top = 12.dp,
+            bottom = if (isTv) 34.dp else 94.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(18.dp)
     ) {
-        // 1. Header with Transparent ZUEKO TV Logo + Live Clock/Date/Weather Pill + Voice Mic + Ruleta Orbital IA (Saturn) + "+ Añadir Lista M3U" + "QR Celular"
-        item(key = "home_header") {
-            if (isPortrait) {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+        // 1. Clean Action Strip below Rigid TopStatusBar (Time & Temp permanently live in TopStatusBar above)
+        item(key = "home_header", contentType = "home_action_bar") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusGroup(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = headerSubtitle,
+                    fontSize = 12.5.sp,
+                    color = dynAccent,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(end = 10.dp)
+                )
+
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Image(
-                                painter = painterResource(id = R.drawable.zueko_logo),
-                                contentDescription = "ZUEKO TV",
-                                contentScale = ContentScale.Fit,
-                                alignment = Alignment.CenterStart,
-                                modifier = Modifier
-                                    .height(54.dp)
-                                    .widthIn(max = 205.dp)
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = headerSubtitle,
-                                fontSize = 12.sp,
-                                color = dynAccent,
-                                fontWeight = FontWeight.Medium,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        GlassIconButton(
-                            icon = ZuekoIcons.Microphone,
-                            contentDescription = "Buscar por voz",
-                            tint = dynAccent,
-                            buttonSize = 42.dp,
-                            iconSize = 20.dp,
-                            onClick = onStartVoiceDictation
-                        )
-                    }
-
-                    LiveClockWeatherGlassPill(weatherInfo = weatherInfo)
-
-                    FlowRow(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        GlassButton(
-                            text = "Ruleta Orbital IA",
-                            icon = ZuekoIcons.SaturnOrb,
-                            accent = true,
-                            onClick = onOpenOrbitalRoulette
-                        )
-                        GlassButton(
-                            text = "+ Añadir Lista M3U",
-                            icon = androidx.compose.material.icons.Icons.Default.Add,
-                            onClick = onOpenAddM3uDialog
-                        )
-                        GlassButton(
-                            text = "QR Celular",
-                            icon = ZuekoIcons.QrCode,
-                            onClick = onOpenQrMagic
-                        )
-                    }
-                }
-            } else if (isWideHeader) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(
-                        modifier = Modifier.weight(1f, fill = false),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Column {
-                            Image(
-                                painter = painterResource(id = R.drawable.zueko_logo),
-                                contentDescription = "ZUEKO TV",
-                                contentScale = ContentScale.Fit,
-                                alignment = Alignment.CenterStart,
-                                modifier = Modifier
-                                    .height(if (isTv) 62.dp else 56.dp)
-                                    .widthIn(max = if (isTv) 185.dp else 170.dp)
-                            )
-                            Text(
-                                text = headerSubtitle,
-                                fontSize = 11.sp,
-                                color = dynAccent,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1
-                            )
-                        }
-
-                        LiveClockWeatherGlassPill(weatherInfo = weatherInfo)
-                    }
-
-                    Spacer(Modifier.width(10.dp))
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        GlassIconButton(
-                            icon = ZuekoIcons.Microphone,
-                            contentDescription = "Dictado por voz",
-                            tint = dynAccent,
-                            buttonSize = 40.dp,
-                            iconSize = 19.dp,
-                            onClick = onStartVoiceDictation
-                        )
-                        GlassButton(
-                            text = "Ruleta Orbital IA",
-                            icon = ZuekoIcons.SaturnOrb,
-                            accent = true,
-                            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 10.dp),
-                            onClick = onOpenOrbitalRoulette
-                        )
-                        GlassButton(
-                            text = "+ Añadir Lista M3U",
-                            icon = androidx.compose.material.icons.Icons.Default.Add,
-                            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 10.dp),
-                            onClick = onOpenAddM3uDialog
-                        )
-                        GlassButton(
-                            text = "QR Celular",
-                            icon = ZuekoIcons.QrCode,
-                            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 10.dp),
-                            onClick = onOpenQrMagic
-                        )
-                    }
-                }
-            } else {
-                Column(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Column {
-                            Image(
-                                painter = painterResource(id = R.drawable.zueko_logo),
-                                contentDescription = "ZUEKO TV",
-                                contentScale = ContentScale.Fit,
-                                alignment = Alignment.CenterStart,
-                                modifier = Modifier
-                                    .height(52.dp)
-                                    .widthIn(max = 175.dp)
-                            )
-                            Text(
-                                text = headerSubtitle,
-                                fontSize = 11.sp,
-                                color = dynAccent,
-                                fontWeight = FontWeight.Medium
-                            )
-                        }
-                        LiveClockWeatherGlassPill(weatherInfo = weatherInfo)
-                    }
-
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        GlassIconButton(
-                            icon = ZuekoIcons.Microphone,
-                            contentDescription = "Buscar por voz",
-                            tint = dynAccent,
-                            buttonSize = 40.dp,
-                            iconSize = 19.dp,
-                            onClick = onStartVoiceDictation
-                        )
-                        GlassButton(
-                            text = "Ruleta Orbital IA",
-                            icon = ZuekoIcons.SaturnOrb,
-                            accent = true,
-                            onClick = onOpenOrbitalRoulette
-                        )
-                        GlassButton(
-                            text = "+ Añadir Lista M3U",
-                            icon = androidx.compose.material.icons.Icons.Default.Add,
-                            onClick = onOpenAddM3uDialog
-                        )
-                        GlassButton(
-                            text = "QR Celular",
-                            icon = ZuekoIcons.QrCode,
-                            onClick = onOpenQrMagic
-                        )
-                    }
+                    GlassButton(
+                        text = "+ Añadir Lista M3U",
+                        icon = Icons.Default.Add,
+                        accent = true,
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 9.dp),
+                        onClick = onOpenAddM3uDialog,
+                        modifier = Modifier.focusRequester(initialHomeFocus)
+                    )
+                    GlassButton(
+                        text = "✨ ¿Qué ver hoy? (IA)",
+                        icon = ZuekoIcons.Sparkles,
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 9.dp),
+                        onClick = onRefreshTodayForYou
+                    )
+                    GlassButton(
+                        text = "Ruleta Orbital IA",
+                        icon = ZuekoIcons.SaturnOrb,
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 9.dp),
+                        onClick = onOpenOrbitalRoulette
+                    )
+                    GlassButton(
+                        text = "QR Celular",
+                        icon = ZuekoIcons.QrCode,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 9.dp),
+                        onClick = onOpenQrMagic
+                    )
                 }
             }
         }
@@ -609,7 +487,7 @@ fun HomeScreen(
 
         // 5. "Continuar viendo" (Unified VOD Addons + VOD Series + Next Episode + M3U)
         if (continueWatching.isNotEmpty()) {
-            item(key = "home_continue_hdr") {
+            item(key = "home_continue_hdr", contentType = "section_hdr") {
                 Text(
                     text = "Continuar viendo",
                     fontWeight = FontWeight.ExtraBold,
@@ -617,14 +495,237 @@ fun HomeScreen(
                     color = Color.White
                 )
             }
-            item(key = "home_continue_row") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(continueWatching, key = { it.streamKey }) { wp ->
+            item(key = "home_continue_row", contentType = "continue_row") {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
+                    modifier = Modifier.focusGroup()
+                ) {
+                    items(
+                        items = continueWatching,
+                        key = { it.streamKey },
+                        contentType = { "continue_card" }
+                    ) { wp ->
                         ContinueWatchingCard(
                             wp = wp,
                             onResume = { onResumeProgress(wp) },
                             onDismiss = { onRemoveProgress(wp.streamKey) }
                         )
+                    }
+                }
+            }
+        }
+
+        // 5-TODAY. Sección Dedicada "✨ ¿Qué ver hoy? (IA)" (Directly below "Continuar viendo")
+        if (searchQuery.trim().length < 2) {
+            item(key = "home_what_to_watch_today_section", contentType = "today_ai_section") {
+                GlassPanel(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(22.dp),
+                    borderAlpha = 0.55f,
+                    extraOpacityBoost = 0.16f
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = ZuekoIcons.SaturnOrb,
+                                        contentDescription = null,
+                                        tint = ZuekoSky,
+                                        modifier = Modifier.size(21.dp)
+                                    )
+                                    Text(
+                                        text = "✨ ¿Qué ver hoy? (IA)",
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 18.sp
+                                    )
+                                    if (isLoadingTodayForYou) {
+                                        CircularProgressIndicator(
+                                            color = ZuekoSky,
+                                            modifier = Modifier.size(16.dp),
+                                            strokeWidth = 2.dp
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = timeOfDaySubtitle,
+                                    color = ZuekoTextSecondary,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            Spacer(Modifier.width(10.dp))
+
+                            GlassButton(
+                                text = "🔄 Dame otras opciones para hoy",
+                                icon = Icons.Default.Refresh,
+                                accent = true,
+                                enabled = !isLoadingTodayForYou,
+                                contentPadding = PaddingValues(horizontal = 13.dp, vertical = 8.dp),
+                                onClick = onRefreshTodayForYou
+                            )
+                        }
+
+                        // 1-Tap Daily Mood Chips: Auto | Relajado | Acción | Suspenso | Corta < 95 min | En familia
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.focusGroup()
+                        ) {
+                            items(
+                                items = TodayForYouMood.entries,
+                                key = { "today_mood_${it.name}" },
+                                contentType = { "today_mood_chip" }
+                            ) { mood ->
+                                GlassFilterChip(
+                                    label = mood.label,
+                                    selected = todayForYouMood == mood,
+                                    onClick = { onSelectTodayForYouMood(mood) }
+                                )
+                            }
+                        }
+
+                        // 5 Concrete Daily Picks Cached Locally with Personalized Reason + Direct OK to ⚡ Mejor URL para TV (IA)
+                        if (todayForYouPicks.isNotEmpty()) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                                modifier = Modifier.focusGroup()
+                            ) {
+                                items(
+                                    items = todayForYouPicks,
+                                    key = { "today_pick_${it.key}" },
+                                    contentType = { "today_pick_card" }
+                                ) { pick ->
+                                    GlassFocusableCard(
+                                        onClick = { onOpenTodayForYouPick(pick) },
+                                        shape = RoundedCornerShape(16.dp),
+                                        focusScale = 1.035f,
+                                        modifier = Modifier.width(if (isTv) 268.dp else 238.dp)
+                                    ) { isFocused ->
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(10.dp),
+                                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                MediaArtwork(
+                                                    imageUrl = pick.posterUrl.ifBlank { pick.backdropUrl },
+                                                    title = pick.title,
+                                                    maxWidthPx = 220,
+                                                    maxHeightPx = 330,
+                                                    modifier = Modifier
+                                                        .width(74.dp)
+                                                        .height(108.dp)
+                                                        .clip(RoundedCornerShape(10.dp))
+                                                )
+
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(4.dp)
+                                                ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                    ) {
+                                                        Box(
+                                                            modifier = Modifier
+                                                                .clip(RoundedCornerShape(6.dp))
+                                                                .background(ZuekoViolet.copy(alpha = 0.28f))
+                                                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                                        ) {
+                                                            Text(
+                                                                text = pick.sourceBadge,
+                                                                color = Color.White,
+                                                                fontSize = 9.5.sp,
+                                                                fontWeight = FontWeight.Bold,
+                                                                maxLines = 1
+                                                            )
+                                                        }
+                                                        if (pick.rating.isNotBlank()) {
+                                                            Text(
+                                                                text = "★ ${pick.rating}",
+                                                                color = ZuekoAmber,
+                                                                fontSize = 10.5.sp,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
+                                                    }
+
+                                                    Text(
+                                                        text = pick.title,
+                                                        color = Color.White,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        fontSize = 13.5.sp,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+
+                                                    Text(
+                                                        text = pick.reasonTodayEs,
+                                                        color = if (isFocused) Color.White else ZuekoSky,
+                                                        fontSize = 11.sp,
+                                                        lineHeight = 15.sp,
+                                                        maxLines = 3,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                            }
+
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .clip(RoundedCornerShape(10.dp))
+                                                    .background(
+                                                        if (isFocused) ZuekoEmerald.copy(alpha = 0.28f)
+                                                        else Color(0xAA080D1A)
+                                                    )
+                                                    .border(
+                                                        width = 1.dp,
+                                                        color = ZuekoEmerald.copy(alpha = if (isFocused) 0.85f else 0.42f),
+                                                        shape = RoundedCornerShape(10.dp)
+                                                    )
+                                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = ZuekoIcons.SaturnOrb,
+                                                    contentDescription = null,
+                                                    tint = ZuekoEmerald,
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                                Spacer(Modifier.width(6.dp))
+                                                Text(
+                                                    text = "OK → ⚡ Mejor URL para TV (IA)",
+                                                    color = Color.White,
+                                                    fontWeight = FontWeight.Bold,
+                                                    fontSize = 11.sp,
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
             }

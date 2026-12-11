@@ -41,11 +41,11 @@ class VodCatalogAddonEngine(
     baseHttpClient: OkHttpClient
 ) {
 
-    // Strict 5-second timeout per add-on so slow servers never block parallel queries
+    // Strict 4-second timeout per add-on so slow servers never block parallel queries
     private val client: OkHttpClient = baseHttpClient.newBuilder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(5, TimeUnit.SECONDS)
-        .callTimeout(5, TimeUnit.SECONDS)
+        .connectTimeout(4, TimeUnit.SECONDS)
+        .readTimeout(4, TimeUnit.SECONDS)
+        .callTimeout(4, TimeUnit.SECONDS)
         .followRedirects(true)
         .followSslRedirects(true)
         .build()

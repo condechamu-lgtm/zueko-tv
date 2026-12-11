@@ -371,4 +371,222 @@ object ZuekoTasteEngine {
             vodCard = chosen.card
         )
     }
+
+    fun describeCurrentTimeSlotEs(hourOfDay: Int, isWeekend: Boolean): String {
+        val part = when (hourOfDay.coerceIn(0, 23)) {
+            in 6..11 -> "esta mañana"
+            in 12..18 -> "esta tarde"
+            in 19..23 -> "esta noche"
+            else -> "esta trasnoche"
+        }
+        return if (isWeekend) "$part de fin de semana" else part
+    }
+
+    /**
+     * Crosses ADN Cinéfilo, recent history, time-of-day/weekend, mood chip, and active catalogs
+     * to deterministically generate 5 concrete recommendations for today (instant 0-lag & Groq fallback).
+     */
+    fun buildLocalTodayFivePicks(
+        vodCandidates: List<VodCatalogCardItem>,
+        m3uCandidates: List<com.zuekotv.app.data.local.MediaItemEntity>,
+        snapshot: UserTasteSnapshot,
+        mood: com.zuekotv.app.data.model.TodayForYouMood,
+        hourOfDay: Int,
+        isWeekend: Boolean,
+        lastFinishedTitle: String = "",
+        rotationOffset: Int = 0
+    ): List<com.zuekotv.app.data.model.TodayForYouPick> {
+        val slotEs = describeCurrentTimeSlotEs(hourOfDay, isWeekend)
+        val topGenreMap = snapshot.topGenres.associate { it.genre to it.percentage }
+        val topGenreName = snapshot.topGenres.firstOrNull()?.genre ?: "Cine Destacado"
+
+        val filteredVod = vodCandidates
+            .distinctBy { it.effectiveId }
+            .filter { card ->
+                val k = card.effectiveId.lowercase()
+                val tk = "title:${card.title.trim().lowercase()}"
+                k !in snapshot.excludedKeys && tk !in snapshot.excludedKeys
+            }
+            .ifEmpty { vodCandidates.distinctBy { it.effectiveId } }
+
+        val moodVod = filteredVod.filter { card ->
+            val g = card.genre.lowercase()
+            when (mood) {
+                com.zuekotv.app.data.model.TodayForYouMood.AUTO -> true
+                com.zuekotv.app.data.model.TodayForYouMood.RELAXED ->
+                    g.contains("comedia") || g.contains("comedy") || g.contains("avent") ||
+                        g.contains("advent") || g.contains("anim") || g.contains("drama")
+                com.zuekotv.app.data.model.TodayForYouMood.ACTION ->
+                    g.contains("acci") || g.contains("action") || g.contains("avent") ||
+                        g.contains("advent") || g.contains("sci") || g.contains("ficc")
+                com.zuekotv.app.data.model.TodayForYouMood.SUSPENSE ->
+                    g.contains("thriller") || g.contains("suspen") || g.contains("mister") ||
+                        g.contains("myster") || g.contains("crim") || g.contains("terror") || g.contains("horror")
+                com.zuekotv.app.data.model.TodayForYouMood.SHORT_UNDER_95 ->
+                    card.mediaType == MediaType.MOVIE && !g.contains("history")
+                com.zuekotv.app.data.model.TodayForYouMood.FAMILY ->
+                    g.contains("anim") || g.contains("famil") || g.contains("avent") ||
+                        g.contains("advent") || g.contains("comedia") || g.contains("comedy")
+            }
+        }.ifEmpty { filteredVod }
+
+        val rankedVod = moodVod.sortedByDescending { card ->
+            val genres = splitNormalizedGenres(card.genre)
+            val dna = genres.maxOfOrNull { topGenreMap[it] ?: 0 } ?: 15
+            val rating = ((card.rating.toFloatOrNull() ?: 7.5f) * 10f).roundToInt()
+            val timeBonus = when {
+                hourOfDay in 19..23 && genres.any { it in setOf("Thriller", "Ciencia Ficción", "Acción") } -> 25
+                hourOfDay in 6..17 && genres.any { it in setOf("Aventura", "Comedia", "Animación") } -> 25
+                isWeekend && card.mediaType == MediaType.SERIES -> 20
+                else -> 0
+            }
+            dna + rating + timeBonus
+        }
+
+        val result = ArrayList<com.zuekotv.app.data.model.TodayForYouPick>(5)
+        if (rankedVod.isNotEmpty()) {
+            val poolSize = rankedVod.size
+            val shift = ((rotationOffset * 5) % poolSize).coerceAtLeast(0)
+            val rotated = rankedVod.drop(shift) + rankedVod.take(shift)
+            val maxVodCount = if (m3uCandidates.isNotEmpty()) 4 else 5
+
+            rotated.take(maxVodCount).forEachIndexed { idx, card ->
+                val matchedGenre = splitNormalizedGenres(card.genre).firstOrNull() ?: topGenreName
+                val reason = when {
+                    mood == com.zuekotv.app.data.model.TodayForYouMood.SHORT_UNDER_95 ->
+                        "Ideal para $slotEs: historia ágil y directa (<95 min) de ${matchedGenre.lowercase()} sin relleno."
+                    lastFinishedTitle.isNotBlank() && idx == 0 ->
+                        "Ideal para $slotEs: ${matchedGenre.lowercase()} muy afín a \"$lastFinishedTitle\" y a tu ADN Cinéfilo."
+                    card.mediaType == MediaType.SERIES && isWeekend ->
+                        "Perfecta para maratonear $slotEs: capítulos atrapantes de ${matchedGenre.lowercase()} (★${card.rating.ifBlank { "Top" }})."
+                    else ->
+                        "Encaja con $slotEs (${mood.label}): ${matchedGenre.lowercase()} destacado con afinidad a tu ADN Cinéfilo."
+                }
+                result.add(
+                    com.zuekotv.app.data.model.TodayForYouPick(
+                        key = "vod:${card.effectiveId}",
+                        title = card.title,
+                        year = card.year,
+                        rating = card.rating,
+                        mediaType = card.mediaType,
+                        posterUrl = card.posterUrl,
+                        backdropUrl = card.backdropUrl.ifBlank { card.posterUrl },
+                        reasonTodayEs = reason,
+                        sourceBadge = card.sourceAddonName.ifBlank { "Catálogo" },
+                        vodCard = card
+                    )
+                )
+            }
+        }
+
+        if (result.size < 5 && m3uCandidates.isNotEmpty()) {
+            val shift = (rotationOffset * 2) % m3uCandidates.size
+            val rotatedM3u = m3uCandidates.drop(shift) + m3uCandidates.take(shift)
+            for (m in rotatedM3u) {
+                if (result.size >= 5) break
+                val display = m.seriesName.ifBlank { m.cleanTitle.ifBlank { m.title } }
+                val kindText = if (m.mediaType == MediaType.LIVE) "señal en directo lista para zapping" else "disponible al instante en tu lista M3U"
+                result.add(
+                    com.zuekotv.app.data.model.TodayForYouPick(
+                        key = m.streamKey,
+                        title = display,
+                        year = m.year,
+                        rating = m.rating,
+                        mediaType = m.mediaType,
+                        posterUrl = m.logoUrl,
+                        backdropUrl = m.backdropUrl.ifBlank { m.logoUrl },
+                        reasonTodayEs = "Para $slotEs: $kindText (${m.category.ifBlank { "M3U" }}).",
+                        sourceBadge = if (m.mediaType == MediaType.LIVE) "M3U En Vivo" else "Mis M3U",
+                        m3uStreamKey = m.streamKey
+                    )
+                )
+            }
+        }
+
+        return result.take(5)
+    }
+
+    fun serializeTodayPicksToJson(picks: List<com.zuekotv.app.data.model.TodayForYouPick>): String {
+        val arr = org.json.JSONArray()
+        for (p in picks) {
+            val o = org.json.JSONObject()
+                .put("key", p.key)
+                .put("title", p.title)
+                .put("year", p.year)
+                .put("rating", p.rating)
+                .put("mediaType", p.mediaType.name)
+                .put("posterUrl", p.posterUrl)
+                .put("backdropUrl", p.backdropUrl)
+                .put("reasonTodayEs", p.reasonTodayEs)
+                .put("sourceBadge", p.sourceBadge)
+                .put("m3uStreamKey", p.m3uStreamKey)
+            p.vodCard?.let { v ->
+                o.put(
+                    "vod",
+                    org.json.JSONObject()
+                        .put("id", v.id)
+                        .put("imdbId", v.imdbId)
+                        .put("rawCatalogType", v.rawCatalogType)
+                        .put("mediaType", v.mediaType.name)
+                        .put("title", v.title)
+                        .put("posterUrl", v.posterUrl)
+                        .put("backdropUrl", v.backdropUrl)
+                        .put("year", v.year)
+                        .put("rating", v.rating)
+                        .put("genre", v.genre)
+                        .put("synopsis", v.synopsis)
+                        .put("sourceAddonId", v.sourceAddonId)
+                        .put("sourceAddonName", v.sourceAddonName)
+                )
+            }
+            arr.put(o)
+        }
+        return arr.toString()
+    }
+
+    fun deserializeTodayPicksFromJson(rawJson: String): List<com.zuekotv.app.data.model.TodayForYouPick> {
+        if (rawJson.isBlank()) return emptyList()
+        return runCatching {
+            val arr = org.json.JSONArray(rawJson)
+            val out = ArrayList<com.zuekotv.app.data.model.TodayForYouPick>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val mt = runCatching { MediaType.valueOf(o.optString("mediaType")) }.getOrDefault(MediaType.MOVIE)
+                val vodObj = o.optJSONObject("vod")
+                val vodCard = vodObj?.let { v ->
+                    VodCatalogCardItem(
+                        id = v.optString("id"),
+                        imdbId = v.optString("imdbId"),
+                        rawCatalogType = v.optString("rawCatalogType"),
+                        mediaType = runCatching { MediaType.valueOf(v.optString("mediaType")) }.getOrDefault(mt),
+                        title = v.optString("title"),
+                        posterUrl = v.optString("posterUrl"),
+                        backdropUrl = v.optString("backdropUrl"),
+                        year = v.optString("year"),
+                        rating = v.optString("rating"),
+                        genre = v.optString("genre"),
+                        synopsis = v.optString("synopsis"),
+                        sourceAddonId = v.optLong("sourceAddonId", 0L),
+                        sourceAddonName = v.optString("sourceAddonName")
+                    )
+                }
+                out.add(
+                    com.zuekotv.app.data.model.TodayForYouPick(
+                        key = o.optString("key"),
+                        title = o.optString("title"),
+                        year = o.optString("year"),
+                        rating = o.optString("rating"),
+                        mediaType = mt,
+                        posterUrl = o.optString("posterUrl"),
+                        backdropUrl = o.optString("backdropUrl"),
+                        reasonTodayEs = o.optString("reasonTodayEs"),
+                        sourceBadge = o.optString("sourceBadge", "Catálogo"),
+                        vodCard = vodCard,
+                        m3uStreamKey = o.optString("m3uStreamKey")
+                    )
+                )
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
 }

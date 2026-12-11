@@ -8,7 +8,10 @@ import com.zuekotv.app.data.model.AiWhatIsItAboutInfo
 import com.zuekotv.app.data.model.GroqMoodChip
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.SmartFolderKind
+import com.zuekotv.app.data.model.TodayForYouMood
+import com.zuekotv.app.data.model.TodayForYouPick
 import com.zuekotv.app.data.model.VodAddonStream
+import com.zuekotv.app.data.model.VodCatalogCardItem
 import com.zuekotv.app.data.model.ZuekoAiUniversalReply
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -201,6 +204,77 @@ class GroqAiService(baseHttpClient: OkHttpClient) {
             val commaForm = token.replace('.', ',')
             val colonCount = commaForm.count { it == ':' }
             return if (colonCount == 1) "00:$commaForm" else commaForm
+        }
+
+        fun parseCueStartMs(timingLine: String): Long {
+            val startToken = timingLine.substringBefore("-->").trim().replace('.', ',')
+            val mainAndMillis = startToken.split(',')
+            val millis = mainAndMillis.getOrNull(1)?.padEnd(3, '0')?.take(3)?.toLongOrNull() ?: 0L
+            val hms = mainAndMillis.firstOrNull().orEmpty().split(':')
+            val hours: Long
+            val mins: Long
+            val secs: Long
+            when (hms.size) {
+                3 -> {
+                    hours = hms[0].trim().toLongOrNull() ?: 0L
+                    mins = hms[1].trim().toLongOrNull() ?: 0L
+                    secs = hms[2].trim().toLongOrNull() ?: 0L
+                }
+                2 -> {
+                    hours = 0L
+                    mins = hms[0].trim().toLongOrNull() ?: 0L
+                    secs = hms[1].trim().toLongOrNull() ?: 0L
+                }
+                else -> {
+                    hours = 0L
+                    mins = 0L
+                    secs = hms.firstOrNull()?.trim()?.toLongOrNull() ?: 0L
+                }
+            }
+            return ((hours * 3600L + mins * 60L + secs) * 1000L) + millis
+        }
+
+        /**
+         * Splits [cues] into ~25-cue batches and orders them so the batch around [currentPositionMs]
+         * is translated FIRST (for near-instant Spanish subtitles on screen), followed by subsequent
+         * forward batches and finally any earlier batches.
+         */
+        fun orderBatchesAroundPlaybackPosition(
+            cues: List<SubtitleCueBlock>,
+            currentPositionMs: Long,
+            batchSize: Int = 25
+        ): List<List<SubtitleCueBlock>> {
+            if (cues.isEmpty()) return emptyList()
+            val safeBatchSize = batchSize.coerceIn(10, 50)
+            val allBatches = cues.chunked(safeBatchSize)
+            if (allBatches.size <= 1 || currentPositionMs <= 0L) return allBatches
+
+            val activeBatchIdx = allBatches.indexOfFirst { batch ->
+                val lastStartMs = parseCueStartMs(batch.last().timingLine)
+                lastStartMs + 15_000L >= currentPositionMs
+            }.let { idx -> if (idx < 0) allBatches.lastIndex else idx }
+
+            val ordered = ArrayList<List<SubtitleCueBlock>>(allBatches.size)
+            for (i in activeBatchIdx until allBatches.size) {
+                ordered.add(allBatches[i])
+            }
+            for (i in 0 until activeBatchIdx) {
+                ordered.add(allBatches[i])
+            }
+            return ordered
+        }
+
+        fun clearTranslatedSubtitlesCache(cacheDir: File): Long {
+            val subsDir = File(cacheDir, "subs_es")
+            if (!subsDir.exists()) return 0L
+            var freed = 0L
+            runCatching {
+                subsDir.listFiles()?.forEach { f ->
+                    freed += f.length()
+                    f.deleteRecursively()
+                }
+            }
+            return freed
         }
 
         fun reassembleSrt(cues: List<SubtitleCueBlock>, translatedByIndex: Map<Int, String>): String {
@@ -590,12 +664,28 @@ Sinopsis base: $synopsis
         }.recoverCatching { throw mapFriendlyError(it) }
     }
 
-    // --- 7. External Subtitle Translator (.srt / .vtt -> Spanish .srt via `openai/gpt-oss-20b`) ---
+    // --- 7. Progressive Live External Subtitle Translator (~25 cues/batch, active playback minute FIRST) ---
 
     suspend fun translateSubtitleUrlToSpanishFile(
         apiKey: String,
         subtitleUrl: String,
         cacheSubDir: File,
+        onBatchProgress: (doneCues: Int, totalCues: Int) -> Unit = { _, _ -> }
+    ): Result<File> = translateSubtitleProgressivelyToSpanish(
+        apiKey = apiKey,
+        subtitleUrl = subtitleUrl,
+        cacheSubDir = cacheSubDir,
+        currentPositionMs = 0L,
+        onFirstWindowReady = {},
+        onBatchProgress = onBatchProgress
+    )
+
+    suspend fun translateSubtitleProgressivelyToSpanish(
+        apiKey: String,
+        subtitleUrl: String,
+        cacheSubDir: File,
+        currentPositionMs: Long = 0L,
+        onFirstWindowReady: (File) -> Unit = {},
         onBatchProgress: (doneCues: Int, totalCues: Int) -> Unit = { _, _ -> }
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
@@ -609,13 +699,17 @@ Sinopsis base: $synopsis
                 .take(8)
                 .joinToString("") { "%02x".format(it) }
             val outFile = File(cacheSubDir, "sub_es_$urlHash.srt")
-            if (outFile.exists() && outFile.length() > 64L) {
+            val doneMarker = File(cacheSubDir, "sub_es_$urlHash.done")
+
+            // Local temp cache hit: seeking, rewinding, or pausing never re-consumes Groq calls
+            if (doneMarker.exists() && outFile.exists() && outFile.length() > 64L) {
+                onFirstWindowReady(outFile)
                 return@runCatching outFile
             }
 
             val dlReq = Request.Builder()
                 .url(subtitleUrl)
-                .header("User-Agent", "ZuekoTV/1.0.6")
+                .header("User-Agent", "ZuekoTV/1.2.1")
                 .get()
                 .build()
 
@@ -631,11 +725,23 @@ Sinopsis base: $synopsis
                 throw IllegalStateException("El archivo de subtítulos no tiene formato .srt / .vtt válido.")
             }
 
-            val translatedMap = HashMap<Int, String>(cues.size)
-            val batches = cues.chunked(45)
+            val translatedMap = ConcurrentHashMap<Int, String>(cues.size)
+            val orderedBatches = orderBatchesAroundPlaybackPosition(
+                cues = cues,
+                currentPositionMs = currentPositionMs,
+                batchSize = 25
+            )
             var processed = 0
+            var firstWindowEmitted = false
 
-            for (batch in batches) {
+            val systemPrompt = """
+Traduce estos bloques de subtítulos al español latino natural y conciso, respetando saltos de línea breves y etiquetas básicas como <i>.
+Devuelve EXCLUSIVAMENTE un objeto JSON válido con la forma:
+{"items":[{"i":1,"t":"Texto traducido"}]}
+No cambies ni omitas ningún índice numérico "i".
+            """.trimIndent()
+
+            for (batch in orderedBatches) {
                 val inputArr = JSONArray()
                 for (cue in batch) {
                     inputArr.put(
@@ -645,13 +751,6 @@ Sinopsis base: $synopsis
                     )
                 }
 
-                val systemPrompt = """
-Traduce estos bloques de subtítulos al español latino natural y conciso, respetando saltos de línea breves y etiquetas básicas como <i>.
-Devuelve EXCLUSIVAMENTE un objeto JSON válido con la forma:
-{"items":[{"i":1,"t":"Texto traducido"}]}
-No omitas ningún índice "i".
-                """.trimIndent()
-
                 val rawReply = executeResilientChat(
                     apiKey = cleanKey,
                     preferredModel = MODEL_GPT_OSS_20B,
@@ -659,7 +758,7 @@ No omitas ningún índice "i".
                     userPrompt = inputArr.toString(),
                     jsonMode = true,
                     temperature = 0.2,
-                    maxTokens = 4096
+                    maxTokens = 3200
                 )
 
                 val itemsArr = runCatching { extractJsonObject(rawReply).optJSONArray("items") }.getOrNull()
@@ -673,17 +772,25 @@ No omitas ningún índice "i".
                         }
                     }
                 }
+
                 processed += batch.size
+                // Write progressive SRT snapshot preserving 100% of indices and exact timestamps
+                val snapshotSrt = reassembleSrt(cues, translatedMap)
+                outFile.writeText(snapshotSrt, Charsets.UTF_8)
+
+                if (!firstWindowEmitted) {
+                    firstWindowEmitted = true
+                    onFirstWindowReady(outFile)
+                }
                 onBatchProgress(processed.coerceAtMost(cues.size), cues.size)
             }
 
-            val srtText = reassembleSrt(cues, translatedMap)
-            outFile.writeText(srtText, Charsets.UTF_8)
+            runCatching { doneMarker.writeText("ok", Charsets.UTF_8) }
             outFile
         }.recoverCatching { throw mapFriendlyError(it) }
     }
 
-    // --- 8. Smart Stream Assistant ("Elegir mejor para mi TV (IA)" -> `openai/gpt-oss-120b`) ---
+    // --- 8. Anti-RAM / Anti-Cache Smart Stream Assistant ("⚡ Mejor URL para TV (IA)") ---
 
     suspend fun pickBestStreamForDevice(
         apiKey: String,
@@ -691,7 +798,8 @@ No omitas ningún índice "i".
         streams: List<VodAddonStream>,
         deviceRamMb: Long,
         isTvDevice: Boolean,
-        bufferProfileLabel: String
+        bufferProfileLabel: String,
+        freeDiskMb: Long = 2048L
     ): Result<AiStreamAdvice> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanKey = apiKey.trim()
@@ -707,33 +815,201 @@ No omitas ningún índice "i".
                 val delivery = when {
                     s.requiresExternalApp -> "EXTERNO"
                     s.isYouTube -> "YOUTUBE"
+                    s.isDebrid -> "DEBRID_DIRECTO"
                     s.isTorrent -> "TORRENT(seeds=${s.seeders ?: "?"})"
-                    else -> "HTTP_DIRECTO"
+                    else -> "HTTP_HLS_DIRECTO"
                 }
-                "[$idx] ${s.qualityBadge} | ${s.languageBadge} | $delivery | tam=${s.sizeLabel.ifBlank { "N/A" }} | ${s.title.take(65)}"
+                "[$idx] ${s.addonName} | ${s.qualityBadge} | ${s.languageBadge} | $delivery | tam=${s.sizeLabel.ifBlank { "N/A" }} | ${s.title.take(65)}"
             }.joinToString("\n")
 
-            val deviceDesc = "${if (isTvDevice) "Google TV / Android TV" else "Celular/Tablet"} con ${deviceRamMb}MB RAM, perfil búfer $bufferProfileLabel"
+            val deviceDesc = "${if (isTvDevice) "Android TV / Google TV" else "Celular/Tablet"} con RAM libre=${deviceRamMb}MB, Disco libre=${freeDiskMb}MB, búfer=$bufferProfileLabel"
             val systemPrompt = """
-Eres el ingeniero de reproducción de ZUEKO TV. Elige el índice de la fuente que reproducirá MÁS FLUIDO y en mejor idioma (priorizando Español Latino / Español, HTTP directo o Torrent con buenos seeds y peso moderado acorde a la RAM del TV; evita archivos >12GB o HEVC 4K pesados en TVs con <=2500MB RAM).
+Eres el motor Anti-RAM y Anti-Caché de ZUEKO TV. Aplica estas reglas estrictas de salud del TV:
+1. Prioriza flujos HTTP/HLS directos o Debrid rápidos (ej. NoTorrent, LAT-ADD, Muvibox) porque usan 0 MB de caché P2P en disco y arrancan al instante.
+2. Si eliges un Torrent, DESCARTA archivos desproporcionados o Remux (18–60 GB) que saturan la RAM/caché del TV Box; elige el equilibrio óptimo 1080p/4K ligero de 1.2–3.8 GB, altos seeders, códec H.264/HEVC acelerado por hardware e idioma Español Latino / Dual.
 Devuelve EXCLUSIVAMENTE un objeto JSON válido:
-{"index":0,"explanation":"Explicación clara de 1 línea en español de por qué es la mejor opción para este dispositivo"}
+{"index":0,"explanation":"Resumen de 1 línea corta (ej: 1080p Español Latino · Directo rápido / 180 seeders · Seguro para RAM del TV)"}
             """.trimIndent()
 
             val raw = executeResilientChat(
                 apiKey = cleanKey,
                 preferredModel = model.ifBlank { MODEL_GPT_OSS_120B },
                 systemPrompt = systemPrompt,
-                userPrompt = "Dispositivo: $deviceDesc\nFuentes:\n$streamSummary",
+                userPrompt = "Salud TV: $deviceDesc\nFuentes:\n$streamSummary",
                 jsonMode = true,
-                temperature = 0.2,
-                maxTokens = 700
+                temperature = 0.15,
+                maxTokens = 650
             )
             val obj = extractJsonObject(raw)
             val chosen = obj.optInt("index", 0).coerceIn(0, playable.lastIndex)
             val reason = obj.optString("explanation").trim()
-                .ifBlank { "Mejor equilibrio entre idioma, fluidez y memoria para tu pantalla." }
+                .ifBlank { "1080p Español Latino · Óptimo y seguro para RAM del TV." }
             AiStreamAdvice(recommendedIndex = chosen, explanation = reason)
+        }.recoverCatching { throw mapFriendlyError(it) }
+    }
+
+    // --- 8B. Dedicated "✨ ¿Qué ver hoy? (IA)" Daily 5-Pick Engine ---
+
+    suspend fun recommendTodayFivePicks(
+        apiKey: String,
+        model: String,
+        tastePromptContext: String,
+        recentHistoryTitles: List<String>,
+        timeOfDaySlotEs: String,
+        mood: TodayForYouMood,
+        vodCandidates: List<VodCatalogCardItem>,
+        m3uCandidates: List<MediaItemEntity>
+    ): Result<List<TodayForYouPick>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanKey = apiKey.trim()
+            if (cleanKey.isBlank()) {
+                throw IllegalStateException("Sin API Key de Groq configurada.")
+            }
+
+            data class CandidateRef(
+                val id: String,
+                val line: String,
+                val vod: VodCatalogCardItem? = null,
+                val m3u: MediaItemEntity? = null
+            )
+
+            val pool = ArrayList<CandidateRef>()
+            vodCandidates.distinctBy { it.effectiveId }.take(34).forEachIndexed { idx, card ->
+                val refId = "V$idx"
+                pool.add(
+                    CandidateRef(
+                        id = refId,
+                        line = "$refId | ${card.mediaType.name} | ${card.title} (${card.year.ifBlank { "Reciente" }}) | ★${card.rating.ifBlank { "7.6" }} | ${card.genre.take(36)}",
+                        vod = card
+                    )
+                )
+            }
+            m3uCandidates.take(12).forEachIndexed { idx, item ->
+                val refId = "M$idx"
+                val display = item.seriesName.ifBlank { item.cleanTitle.ifBlank { item.title } }
+                pool.add(
+                    CandidateRef(
+                        id = refId,
+                        line = "$refId | ${item.mediaType.name}_M3U | $display | ${item.category.take(30)}",
+                        m3u = item
+                    )
+                )
+            }
+
+            if (pool.isEmpty()) {
+                throw IllegalStateException("Aún no hay catálogos cargados.")
+            }
+
+            val byRef = pool.associateBy { it.id }
+            val recentText = recentHistoryTitles.take(10).joinToString(", ").ifBlank { "Exploración inicial" }
+
+            val systemPrompt = """
+Eres el curador personal "¿Qué ver hoy?" de ZUEKO TV.
+Elige EXACTAMENTE 5 títulos del listado de candidatos que mejor encajen HOY cruzando:
+- El ADN Cinéfilo del usuario y lo último que vio.
+- El momento actual ($timeOfDaySlotEs).
+- El ánimo elegido: ${mood.label} (${mood.promptHint}).
+Para cada uno escribe en "reasonTodayEs" UNA frase corta, cálida y específica en español explicando por qué encaja hoy (ej. "Ideal para esta noche: suspenso ágil de 98 min muy parecido a lo último que terminaste").
+Devuelve EXCLUSIVAMENTE JSON válido:
+{"picks":[{"ref":"V0","reasonTodayEs":"..."}]}
+            """.trimIndent()
+
+            val userPrompt = """
+$tastePromptContext
+Últimos títulos vistos: $recentText
+Momento actual: $timeOfDaySlotEs | Ánimo: ${mood.label}
+Candidatos reales disponibles:
+${pool.joinToString("\n") { it.line }}
+            """.trimIndent()
+
+            val raw = executeResilientChat(
+                apiKey = cleanKey,
+                preferredModel = model.ifBlank { MODEL_GPT_OSS_120B },
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                jsonMode = true,
+                temperature = 0.5,
+                maxTokens = 1200
+            )
+            val arr = extractJsonObject(raw).optJSONArray("picks") ?: JSONArray()
+            val picks = ArrayList<TodayForYouPick>(5)
+            val usedRefs = HashSet<String>()
+
+            for (i in 0 until arr.length()) {
+                val obj = arr.optJSONObject(i) ?: continue
+                val ref = obj.optString("ref").trim()
+                if (!usedRefs.add(ref)) continue
+                val cand = byRef[ref] ?: continue
+                val reason = obj.optString("reasonTodayEs").trim()
+                    .ifBlank { "Ideal para $timeOfDaySlotEs según tu ADN Cinéfilo." }
+
+                if (cand.vod != null) {
+                    val v = cand.vod
+                    picks.add(
+                        TodayForYouPick(
+                            key = "vod:${v.effectiveId}",
+                            title = v.title,
+                            year = v.year,
+                            rating = v.rating,
+                            mediaType = v.mediaType,
+                            posterUrl = v.posterUrl,
+                            backdropUrl = v.backdropUrl.ifBlank { v.posterUrl },
+                            reasonTodayEs = reason,
+                            sourceBadge = v.sourceAddonName.ifBlank { "Stremio" },
+                            vodCard = v
+                        )
+                    )
+                } else if (cand.m3u != null) {
+                    val m = cand.m3u
+                    val display = m.seriesName.ifBlank { m.cleanTitle.ifBlank { m.title } }
+                    picks.add(
+                        TodayForYouPick(
+                            key = m.streamKey,
+                            title = display,
+                            year = m.year,
+                            rating = m.rating,
+                            mediaType = m.mediaType,
+                            posterUrl = m.logoUrl,
+                            backdropUrl = m.backdropUrl.ifBlank { m.logoUrl },
+                            reasonTodayEs = reason,
+                            sourceBadge = "M3U Directo",
+                            m3uStreamKey = m.streamKey
+                        )
+                    )
+                }
+                if (picks.size >= 5) break
+            }
+
+            if (picks.isEmpty()) {
+                throw IllegalStateException("Sin coincidencias válidas en respuesta IA.")
+            }
+            picks
+        }.recoverCatching { throw mapFriendlyError(it) }
+    }
+
+    // --- 8C. Doctor Zueko AI Plain-Spanish Health Diagnosis ---
+
+    suspend fun diagnoseAppHealthWithGroq(
+        apiKey: String,
+        model: String,
+        technicalReport: String
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanKey = apiKey.trim()
+            if (cleanKey.isBlank()) throw IllegalStateException("Sin API Key de Groq.")
+            val systemPrompt = """
+Eres "Doctor Zueko AI", el ingeniero de diagnóstico de ZUEKO TV en Android TV y móvil.
+Lee el reporte técnico real y responde en español muy simple y directo (máximo 2-3 oraciones cortas, sin markdown pesado) resumiendo el estado de red, addons, listas M3U y RAM/caché del TV, e indicando qué mejora aplicar si hay alguna alerta.
+            """.trimIndent()
+            executeResilientChat(
+                apiKey = cleanKey,
+                preferredModel = MODEL_GPT_OSS_20B,
+                systemPrompt = systemPrompt,
+                userPrompt = technicalReport,
+                jsonMode = false,
+                temperature = 0.25,
+                maxTokens = 450
+            ).trim()
         }.recoverCatching { throw mapFriendlyError(it) }
     }
 

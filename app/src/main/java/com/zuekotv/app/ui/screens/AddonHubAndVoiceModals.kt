@@ -162,116 +162,108 @@ fun AddonHubScreenModal(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 22.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(
+                    horizontal = if (isTv) 14.dp else 16.dp,
+                    vertical = if (isTv) 4.dp else 10.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 10.dp)
         ) {
-            // Top Bar: Back + Add-on Brand + Configure Button
+            // Compact Top Bar: Back + Add-on Brand + Inline Catalog Chips + Configure Button
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (isTv) 36.dp else 44.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
                 Row(
                     modifier = Modifier.weight(1f),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     GlassButton(
                         text = "Volver",
                         icon = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = if (isTv) 5.dp else 8.dp),
                         onClick = onDismiss,
                         modifier = Modifier.focusRequester(backFocusRequester)
                     )
                     MediaArtwork(
                         imageUrl = addon.logoUrl,
                         title = addon.name,
-                        maxWidthPx = 120,
-                        maxHeightPx = 120,
+                        maxWidthPx = 96,
+                        maxHeightPx = 96,
                         modifier = Modifier
-                            .size(44.dp)
-                            .clip(RoundedCornerShape(12.dp))
+                            .size(if (isTv) 28.dp else 36.dp)
+                            .clip(RoundedCornerShape(8.dp))
                     )
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = addon.name,
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 20.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        if (addon.description.isNotBlank()) {
-                            Text(
-                                text = addon.description,
-                                color = ZuekoTextSecondary,
-                                fontSize = 12.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    Text(
+                        text = addon.name,
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = if (isTv) 15.sp else 18.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
-                Spacer(Modifier.width(10.dp))
+                Spacer(Modifier.width(8.dp))
 
                 GlassButton(
                     text = "Configurar",
                     icon = ZuekoIcons.TuneConfig,
                     accent = addon.supportsConfigure || addon.configurationRequired,
+                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = if (isTv) 5.dp else 8.dp),
                     onClick = { onConfigureAddon(addon) }
                 )
             }
 
-            // Catalog Switcher Chips
-            if (catalogSpecs.size > 1) {
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(vertical = 2.dp)
-                ) {
-                    items(catalogSpecs, key = { "${it.rawType}_${it.id}" }) { spec ->
-                        val label = "${spec.name} (${spec.rawType})"
-                        GlassFilterChip(
-                            label = label,
-                            selected = selectedSpec?.id == spec.id && selectedSpec.rawType == spec.rawType,
-                            onClick = { onSelectSpec(spec) }
-                        )
-                    }
-                }
-            }
-
-            // Extra Genre / Category / Sort Option Chips
+            // Unified Single-Line Catalog + Extra Filter Option Chips Strip (height <= 34.dp on TV)
             val filterOptions = selectedSpec?.filterOptions.orEmpty()
-            if (filterOptions.isNotEmpty()) {
+            if (catalogSpecs.size > 1 || filterOptions.isNotEmpty()) {
                 val requiresValue = selectedSpec?.defaultExtraVal?.isNotBlank() == true
                 LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    contentPadding = PaddingValues(vertical = 2.dp)
+                    modifier = Modifier.height(if (isTv) 32.dp else 38.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    if (!requiresValue) {
-                        item {
+                    if (catalogSpecs.size > 1) {
+                        items(catalogSpecs, key = { "${it.rawType}_${it.id}" }) { spec ->
+                            val label = "${spec.name} (${spec.rawType})"
                             GlassFilterChip(
-                                label = "Todo",
-                                selected = selectedFilterOption.isBlank(),
-                                onClick = { onSelectFilterOption("") }
+                                label = label,
+                                selected = selectedSpec?.id == spec.id && selectedSpec.rawType == spec.rawType,
+                                onClick = { onSelectSpec(spec) }
                             )
                         }
                     }
-                    items(filterOptions, key = { it }) { opt ->
-                        val effectiveSelected = if (selectedFilterOption.isBlank() && requiresValue) {
-                            selectedSpec?.defaultExtraVal == opt
-                        } else {
-                            selectedFilterOption == opt
+                    if (filterOptions.isNotEmpty()) {
+                        if (!requiresValue) {
+                            item(key = "hub_opt_all") {
+                                GlassFilterChip(
+                                    label = "Todo",
+                                    selected = selectedFilterOption.isBlank(),
+                                    onClick = { onSelectFilterOption("") }
+                                )
+                            }
                         }
-                        GlassFilterChip(
-                            label = opt,
-                            selected = effectiveSelected,
-                            onClick = { onSelectFilterOption(opt) }
-                        )
+                        items(filterOptions, key = { "hub_opt_$it" }) { opt ->
+                            val effectiveSelected = if (selectedFilterOption.isBlank() && requiresValue) {
+                                selectedSpec?.defaultExtraVal == opt
+                            } else {
+                                selectedFilterOption == opt
+                            }
+                            GlassFilterChip(
+                                label = opt,
+                                selected = effectiveSelected,
+                                onClick = { onSelectFilterOption(opt) }
+                            )
+                        }
                     }
                 }
             }
 
-            // Content Grid + Infinite Skip Loader
+            // Content Grid (7 columns on TV, 3 columns on Mobile, <= 126.dp row height -> 3+ full rows visible)
             when {
                 isLoading && items.isEmpty() -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
@@ -279,8 +271,8 @@ fun AddonHubScreenModal(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            CircularProgressIndicator(color = dynAccent, modifier = Modifier.size(26.dp))
-                            Text("Cargando catálogo de ${addon.name}...", color = Color.White, fontSize = 14.sp)
+                            CircularProgressIndicator(color = dynAccent, modifier = Modifier.size(24.dp))
+                            Text("Cargando catálogo de ${addon.name}...", color = Color.White, fontSize = 13.sp)
                         }
                     }
                 }
@@ -288,7 +280,7 @@ fun AddonHubScreenModal(
                 items.isEmpty() -> {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
                         Column(
-                            modifier = Modifier.padding(22.dp),
+                            modifier = Modifier.padding(18.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
@@ -298,7 +290,7 @@ fun AddonHubScreenModal(
                                     "Este catálogo no devolvió elementos para el filtro seleccionado."
                                 },
                                 color = ZuekoTextSecondary,
-                                fontSize = 14.sp
+                                fontSize = 13.sp
                             )
                             GlassButton(
                                 text = "Configurar ${addon.name}",
@@ -313,16 +305,17 @@ fun AddonHubScreenModal(
                 else -> {
                     LazyVerticalGrid(
                         state = gridState,
-                        columns = GridCells.Adaptive(minSize = if (isTv) 158.dp else 140.dp),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(14.dp),
-                        contentPadding = PaddingValues(bottom = 28.dp),
+                        columns = GridCells.Fixed(
+                            if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
+                        contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = 24.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         items(items, key = { "${it.rawCatalogType}_${it.primaryMetaId}" }) { item ->
                             AddonHubPosterCard(
                                 item = item,
-                                isTv = isTv,
                                 onClick = { onOpenItem(item) }
                             )
                         }
@@ -332,7 +325,7 @@ fun AddonHubScreenModal(
                                 Box(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(vertical = 12.dp),
+                                        .padding(vertical = 8.dp),
                                     contentAlignment = Alignment.Center
                                 ) {
                                     if (isLoadingMore) {
@@ -343,9 +336,9 @@ fun AddonHubScreenModal(
                                             CircularProgressIndicator(
                                                 color = dynAccent,
                                                 strokeWidth = 2.5.dp,
-                                                modifier = Modifier.size(22.dp)
+                                                modifier = Modifier.size(20.dp)
                                             )
-                                            Text("Cargando más títulos...", color = ZuekoTextSecondary, fontSize = 13.sp)
+                                            Text("Cargando más títulos...", color = ZuekoTextSecondary, fontSize = 12.sp)
                                         }
                                     } else {
                                         GlassButton(
@@ -367,63 +360,19 @@ fun AddonHubScreenModal(
 @Composable
 private fun AddonHubPosterCard(
     item: VodCatalogCardItem,
-    isTv: Boolean,
     onClick: () -> Unit
 ) {
     val badge = item.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
         ?: item.year.takeIf { it.isNotBlank() }
 
-    GlassFocusableCard(onClick = onClick) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (isTv) 218.dp else 198.dp)
-            ) {
-                MediaArtwork(
-                    imageUrl = item.posterUrl,
-                    title = item.title,
-                    maxWidthPx = 300,
-                    maxHeightPx = 450,
-                    modifier = Modifier.fillMaxSize()
-                )
-                if (!badge.isNullOrBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .clip(RoundedCornerShape(7.dp))
-                            .background(Color.Black.copy(alpha = 0.78f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = badge,
-                            color = ZuekoAmber,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-            Column(modifier = Modifier.padding(10.dp)) {
-                Text(
-                    text = item.title,
-                    color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = item.genre.ifBlank { item.rawCatalogType.ifBlank { item.mediaType.label } },
-                    color = ZuekoTextSecondary,
-                    fontSize = 11.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-        }
-    }
+    TvAdaptiveCatalogPosterCard(
+        title = item.title,
+        posterUrl = item.posterUrl.ifBlank { item.backdropUrl },
+        badgeText = badge,
+        topStartBadgeText = item.year.takeIf { it.isNotBlank() && item.rating.isNotBlank() }?.take(4),
+        mobileSubtitle = item.genre.ifBlank { item.rawCatalogType.ifBlank { item.mediaType.label } },
+        onClick = onClick
+    )
 }
 
 /**

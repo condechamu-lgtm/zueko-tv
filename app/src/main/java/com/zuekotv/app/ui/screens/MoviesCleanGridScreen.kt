@@ -179,22 +179,25 @@ fun MoviesCleanGridScreen(
     Column(
         modifier = modifier
             .fillMaxSize()
-            .padding(horizontal = if (isTv) 22.dp else 14.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(
+                horizontal = if (isTv) 14.dp else 12.dp,
+                vertical = if (isTv) 4.dp else 8.dp
+            ),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 10.dp)
     ) {
-        // 1. Compact Single-Line Filter Bar (Zero giant banners)
+        // 1. Slim Single-Line Filter Bar (height = 34.dp on TV, zero giant banners or dead space)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(44.dp),
+                .height(if (isTv) TvVisualDensitySpec.TV_FILTER_BAR_HEIGHT_DP.dp else 40.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             LazyRow(
                 modifier = Modifier
                     .weight(1f)
                     .focusGroup(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 items(
@@ -211,9 +214,9 @@ fun MoviesCleanGridScreen(
             }
 
             Text(
-                text = "${filteredItems.size} títulos",
+                text = "${filteredItems.size}",
                 color = ZuekoSky,
-                fontSize = 12.sp,
+                fontSize = 11.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1
             )
@@ -222,21 +225,21 @@ fun MoviesCleanGridScreen(
                 icon = Icons.Default.Refresh,
                 contentDescription = "Actualizar cartelera",
                 tint = ZuekoSky,
-                buttonSize = 36.dp,
-                iconSize = 18.dp,
+                buttonSize = if (isTv) 30.dp else 34.dp,
+                iconSize = if (isTv) 15.dp else 17.dp,
                 onClick = onRefreshCatalog
             )
         }
 
-        // 2. Clean & Spacious 2:3 Poster Grid (85%+ screen area, zero text/buttons overlapping posters)
+        // 2. Multi-Row Dense Grid: 7 columns on Android TV (3+ full rows visible at once), 3 columns on Mobile
         if (isLoadingCatalog && filteredItems.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    CircularProgressIndicator(color = ZuekoSky, modifier = Modifier.size(26.dp), strokeWidth = 2.6.dp)
-                    Text("Cargando catálogo de películas...", color = Color.White, fontSize = 14.sp)
+                    CircularProgressIndicator(color = ZuekoSky, modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                    Text("Cargando catálogo de películas...", color = Color.White, fontSize = 13.sp)
                 }
             }
         } else if (filteredItems.isEmpty()) {
@@ -246,29 +249,55 @@ fun MoviesCleanGridScreen(
                         text = "No hay películas en esta categoría todavía. Pulsa Actualizar arriba o instala add-ons en Ajustes.",
                         color = ZuekoTextSecondary,
                         fontSize = 13.sp,
-                        modifier = Modifier.padding(20.dp)
+                        modifier = Modifier.padding(18.dp)
                     )
                 }
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = if (isTv) 156.dp else 124.dp),
+                columns = GridCells.Fixed(
+                    if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
+                ),
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .focusGroup(),
-                contentPadding = PaddingValues(top = 4.dp, bottom = if (isTv) 28.dp else 88.dp),
-                horizontalArrangement = Arrangement.spacedBy(if (isTv) 18.dp else 12.dp),
-                verticalArrangement = Arrangement.spacedBy(if (isTv) 20.dp else 16.dp)
+                contentPadding = PaddingValues(
+                    start = 4.dp,
+                    end = 4.dp,
+                    top = 3.dp,
+                    bottom = if (isTv) 20.dp else 88.dp
+                ),
+                horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp)
             ) {
                 itemsIndexed(
                     items = filteredItems,
                     key = { _, item -> "mov_grid_${activeFilter.name}_${item.effectiveId}" },
                     contentType = { _, _ -> "clean_movie_poster_card" }
                 ) { index, card ->
-                    CleanMoviePosterGridCard(
-                        card = card,
-                        isTv = isTv,
+                    val scoreBadge = when {
+                        card.rating.isNotBlank() && (card.rating.startsWith("Faltan") || card.rating.startsWith("★")) -> card.rating
+                        card.rating.isNotBlank() -> "★ ${card.rating}"
+                        else -> card.year.takeIf { it.isNotBlank() }
+                    }
+                    val topStartTag = if (activeFilter == MoviesGridFilterChip.REMAKES && card.year.contains("→")) {
+                        card.year.replace(" ", "")
+                    } else if (card.year.isNotBlank() && card.rating.isNotBlank() && !card.year.contains("→")) {
+                        card.year.take(4)
+                    } else {
+                        null
+                    }
+
+                    TvAdaptiveCatalogPosterCard(
+                        title = card.title,
+                        posterUrl = card.posterUrl.ifBlank { card.backdropUrl },
+                        badgeText = scoreBadge,
+                        topStartBadgeText = topStartTag,
+                        mobileSubtitle = listOfNotNull(
+                            card.year.takeIf { it.isNotBlank() },
+                            card.genre.takeIf { it.isNotBlank() }
+                        ).joinToString(" • ").ifBlank { "Cine" },
                         modifier = if (index == 0) Modifier.focusRequester(firstCardFocus) else Modifier,
                         onClick = {
                             val upcoming = upcomingById[card.id]
@@ -285,80 +314,3 @@ fun MoviesCleanGridScreen(
     }
 }
 
-@Composable
-private fun CleanMoviePosterGridCard(
-    card: VodCatalogCardItem,
-    isTv: Boolean,
-    onClick: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    GlassFocusableCard(
-        onClick = onClick,
-        shape = RoundedCornerShape(16.dp),
-        focusScale = 1.04f,
-        modifier = modifier.fillMaxWidth()
-    ) { isFocused ->
-        Column(modifier = Modifier.fillMaxWidth()) {
-            // Full unobstructed 2:3 Poster (`ContentScale.Crop`, zero text or overlays on top of image)
-            MediaArtwork(
-                imageUrl = card.posterUrl.ifBlank { card.backdropUrl },
-                title = card.title,
-                contentScale = ContentScale.Crop,
-                maxWidthPx = 280,
-                maxHeightPx = 420,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(2f / 3f)
-                    .clip(RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp))
-            )
-
-            // Clean legible metadata strictly BELOW the poster
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .background(Color(0xDD080B15))
-                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp)
-            ) {
-                Text(
-                    text = card.title,
-                    color = Color.White,
-                    fontWeight = if (isFocused) FontWeight.ExtraBold else FontWeight.SemiBold,
-                    fontSize = if (isTv) 13.5.sp else 12.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = card.year.ifBlank { "Cine" },
-                        color = ZuekoTextSecondary,
-                        fontSize = 11.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (card.rating.isNotBlank()) {
-                        Spacer(Modifier.width(6.dp))
-                        val scoreText = if (card.rating.startsWith("Faltan") || card.rating.startsWith("★")) {
-                            card.rating
-                        } else {
-                            "★ ${card.rating}"
-                        }
-                        Text(
-                            text = scoreText,
-                            color = ZuekoAmber,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.sp,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-        }
-    }
-}

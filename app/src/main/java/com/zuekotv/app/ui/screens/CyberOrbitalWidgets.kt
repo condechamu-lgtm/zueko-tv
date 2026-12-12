@@ -64,6 +64,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -95,8 +96,8 @@ import com.zuekotv.app.ui.theme.ZuekoViolet
 
 /**
  * Dynamic Cinematic Hero Banner for HomeScreen:
- * Features instant playback CTA, spoiler-free AI summary trigger, quality/language/live badges,
- * and a multi-stop dark scrim (`#0A0D18`) ensuring 100% crisp readability over any custom wallpaper.
+ * Compact panoramic height on Android TV (`122.dp`) so multiple catalog rows remain visible below it,
+ * with instant playback CTA, spoiler-free AI summary trigger, quality/language/live badges, and dark scrim.
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -112,18 +113,24 @@ fun CyberHeroBanner(
     val isTv = LocalIsTvDevice.current
     val safeIdx = selectedIndex.coerceIn(0, items.lastIndex)
     val hero = items[safeIdx]
-    val bannerHeight = if (isTv) 288.dp else 258.dp
-    val shape = RoundedCornerShape(26.dp)
+    val bannerHeight = if (isTv) 122.dp else 244.dp
+    val shape = RoundedCornerShape(if (isTv) 16.dp else 24.dp)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .height(bannerHeight)
-            .shadow(18.dp, shape, clip = false, ambientColor = ZuekoViolet, spotColor = ZuekoSky)
+            .then(
+                if (!isTv) {
+                    Modifier.shadow(16.dp, shape, clip = false, ambientColor = ZuekoViolet, spotColor = ZuekoSky)
+                } else {
+                    Modifier
+                }
+            )
             .clip(shape)
             .background(ZuekoCyberGlass)
             .border(
-                width = 1.3.dp,
+                width = 1.dp,
                 brush = Brush.linearGradient(
                     listOf(
                         ZuekoViolet.copy(alpha = 0.72f),
@@ -152,7 +159,6 @@ fun CyberHeroBanner(
                     )
                 }
 
-                // Multi-stop dark Cyber-Orbital scrim for crystal-clear contrast over any background
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
@@ -160,8 +166,8 @@ fun CyberHeroBanner(
                             Brush.horizontalGradient(
                                 colors = listOf(
                                     ZuekoCyberGlass.copy(alpha = 0.96f),
-                                    ZuekoCyberGlass.copy(alpha = 0.82f),
-                                    ZuekoCyberGlass.copy(alpha = 0.38f)
+                                    ZuekoCyberGlass.copy(alpha = 0.84f),
+                                    ZuekoCyberGlass.copy(alpha = 0.42f)
                                 )
                             )
                         )
@@ -182,115 +188,217 @@ fun CyberHeroBanner(
             }
         }
 
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = if (isTv) 26.dp else 18.dp, vertical = if (isTv) 22.dp else 16.dp),
-            verticalArrangement = Arrangement.SpaceBetween
-        ) {
-            // Top Badges Row (4K / LATINO / EN VIVO + Hero Switcher Dots)
+        if (isTv) {
+            // Compact Panoramic Android TV Layout (122.dp total height)
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    if (hero.mediaType == MediaType.LIVE) {
-                        CyberNeonBadge(text = "● EN VIVO", color = ZuekoEmerald)
-                    } else {
-                        CyberNeonBadge(
-                            text = if (hero.mediaType == MediaType.SERIES) "SERIE" else "CINE",
-                            color = ZuekoViolet
-                        )
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        if (hero.mediaType == MediaType.LIVE) {
+                            CyberNeonBadge(text = "● EN VIVO", color = ZuekoEmerald)
+                        } else {
+                            CyberNeonBadge(
+                                text = if (hero.mediaType == MediaType.SERIES) "SERIE" else "CINE",
+                                color = ZuekoViolet
+                            )
+                        }
+                        if (hero.qualityBadge.isNotBlank()) {
+                            CyberNeonBadge(text = hero.qualityBadge.uppercase(), color = ZuekoSky)
+                        }
+                        if (hero.languageBadge.isNotBlank()) {
+                            CyberNeonBadge(text = hero.languageBadge.uppercase(), color = ZuekoCyan)
+                        }
+                        if (hero.extraBadge.isNotBlank()) {
+                            CyberNeonBadge(text = hero.extraBadge, color = ZuekoAmber)
+                        }
                     }
-                    if (hero.qualityBadge.isNotBlank()) {
-                        CyberNeonBadge(text = hero.qualityBadge.uppercase(), color = ZuekoSky)
-                    }
-                    if (hero.languageBadge.isNotBlank()) {
-                        CyberNeonBadge(text = hero.languageBadge.uppercase(), color = ZuekoCyan)
-                    }
-                    if (hero.extraBadge.isNotBlank()) {
-                        CyberNeonBadge(text = hero.extraBadge, color = ZuekoAmber)
-                    }
+
+                    Text(
+                        text = hero.title,
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 19.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+
+                    Text(
+                        text = hero.synopsis.ifBlank {
+                            when (hero.mediaType) {
+                                MediaType.LIVE -> "Transmisión directa lista para reproducción instantánea en alta definición."
+                                else -> "Disponible para reproducción instantánea con selección inteligente de idioma y calidad."
+                            }
+                        },
+                        color = ZuekoTextSecondary,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
-                if (items.size > 1) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        items.take(6).forEachIndexed { idx, _ ->
-                            val active = idx == safeIdx
-                            Box(
-                                modifier = Modifier
-                                    .height(7.dp)
-                                    .width(if (active) 22.dp else 7.dp)
-                                    .clip(RoundedCornerShape(50))
-                                    .background(
-                                        if (active) Brush.horizontalGradient(listOf(ZuekoViolet, ZuekoSky))
-                                        else Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.28f)))
-                                    )
-                                    .clickable { onSelectIndex(idx) }
+                Column(
+                    horizontalAlignment = Alignment.End,
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (items.size > 1) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        ) {
+                            items.take(6).forEachIndexed { idx, _ ->
+                                val active = idx == safeIdx
+                                Box(
+                                    modifier = Modifier
+                                        .height(6.dp)
+                                        .width(if (active) 18.dp else 6.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            if (active) Brush.horizontalGradient(listOf(ZuekoViolet, ZuekoSky))
+                                            else Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.28f)))
+                                        )
+                                        .clickable { onSelectIndex(idx) }
+                                )
+                            }
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        GlassButton(
+                            text = if (hero.mediaType == MediaType.LIVE) "Ver en Vivo" else "Reproducir ahora",
+                            icon = Icons.Default.PlayArrow,
+                            accent = true,
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            onClick = { onPlayHero(hero) }
+                        )
+                        GlassButton(
+                            text = if (hero.vodCard != null) "Resumen IA / Fuentes" else "Detalles e IA",
+                            icon = ZuekoIcons.Sparkles,
+                            contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                            onClick = { onOpenAiSummaryOrDetail(hero) }
+                        )
+                        if (items.size > 1) {
+                            GlassIconButton(
+                                icon = ZuekoIcons.FastForward,
+                                contentDescription = "Siguiente destaque",
+                                tint = ZuekoSky,
+                                buttonSize = 30.dp,
+                                iconSize = 15.dp,
+                                onClick = { onSelectIndex((safeIdx + 1) % items.size) }
                             )
                         }
                     }
                 }
             }
-
-            // Bottom Title + Clean Synopsis + Primary Play & AI Summary CTAs
+        } else {
             Column(
-                modifier = Modifier.fillMaxWidth(if (isTv) 0.76f else 0.96f),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 18.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.SpaceBetween
             ) {
-                Text(
-                    text = hero.title,
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = if (isTv) 28.sp else 22.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                Text(
-                    text = hero.synopsis.ifBlank {
-                        when (hero.mediaType) {
-                            MediaType.LIVE -> "Transmisión directa lista para reproducción instantánea en alta definición."
-                            else -> "Disponible para reproducción instantánea con selección inteligente de idioma y calidad."
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        if (hero.mediaType == MediaType.LIVE) {
+                            CyberNeonBadge(text = "● EN VIVO", color = ZuekoEmerald)
+                        } else {
+                            CyberNeonBadge(
+                                text = if (hero.mediaType == MediaType.SERIES) "SERIE" else "CINE",
+                                color = ZuekoViolet
+                            )
                         }
-                    },
-                    color = ZuekoTextSecondary,
-                    fontSize = if (isTv) 14.sp else 12.sp,
-                    lineHeight = 19.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
+                        if (hero.qualityBadge.isNotBlank()) {
+                            CyberNeonBadge(text = hero.qualityBadge.uppercase(), color = ZuekoSky)
+                        }
+                        if (hero.languageBadge.isNotBlank()) {
+                            CyberNeonBadge(text = hero.languageBadge.uppercase(), color = ZuekoCyan)
+                        }
+                        if (hero.extraBadge.isNotBlank()) {
+                            CyberNeonBadge(text = hero.extraBadge, color = ZuekoAmber)
+                        }
+                    }
 
-                Spacer(Modifier.height(2.dp))
+                    if (items.size > 1) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            items.take(6).forEachIndexed { idx, _ ->
+                                val active = idx == safeIdx
+                                Box(
+                                    modifier = Modifier
+                                        .height(7.dp)
+                                        .width(if (active) 22.dp else 7.dp)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(
+                                            if (active) Brush.horizontalGradient(listOf(ZuekoViolet, ZuekoSky))
+                                            else Brush.horizontalGradient(listOf(Color.White.copy(alpha = 0.28f), Color.White.copy(alpha = 0.28f)))
+                                        )
+                                        .clickable { onSelectIndex(idx) }
+                                )
+                            }
+                        }
+                    }
+                }
 
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                Column(
+                    modifier = Modifier.fillMaxWidth(0.96f),
                     verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    GlassButton(
-                        text = if (hero.mediaType == MediaType.LIVE) "Ver en Vivo ahora" else "Reproducir ahora",
-                        icon = Icons.Default.PlayArrow,
-                        accent = true,
-                        onClick = { onPlayHero(hero) }
+                    Text(
+                        text = hero.title,
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 21.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    GlassButton(
-                        text = if (hero.vodCard != null) "Resumen IA / Fuentes" else "Detalles e IA",
-                        icon = ZuekoIcons.Sparkles,
-                        onClick = { onOpenAiSummaryOrDetail(hero) }
+
+                    Text(
+                        text = hero.synopsis.ifBlank {
+                            when (hero.mediaType) {
+                                MediaType.LIVE -> "Transmisión directa lista para reproducción instantánea en alta definición."
+                                else -> "Disponible para reproducción instantánea con selección inteligente de idioma y calidad."
+                            }
+                        },
+                        color = ZuekoTextSecondary,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    if (items.size > 1) {
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
                         GlassButton(
-                            text = "Siguiente destaque",
-                            icon = ZuekoIcons.FastForward,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                            onClick = { onSelectIndex((safeIdx + 1) % items.size) }
+                            text = if (hero.mediaType == MediaType.LIVE) "Ver en Vivo ahora" else "Reproducir ahora",
+                            icon = Icons.Default.PlayArrow,
+                            accent = true,
+                            onClick = { onPlayHero(hero) }
+                        )
+                        GlassButton(
+                            text = if (hero.vodCard != null) "Resumen IA / Fuentes" else "Detalles e IA",
+                            icon = ZuekoIcons.Sparkles,
+                            onClick = { onOpenAiSummaryOrDetail(hero) }
                         )
                     }
                 }
@@ -802,41 +910,20 @@ fun ZuekoAiAssistantDialog(
                             )
                         }
                         item(key = "ai_vod_row") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            val isTvDialog = LocalIsTvDevice.current
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 items(matchedVodItems, key = { "z_ai_${it.primaryMetaId}" }) { card ->
-                                    GlassFocusableCard(
-                                        onClick = { onOpenVodItem(card) },
-                                        modifier = Modifier.width(142.dp)
-                                    ) {
-                                        Column {
-                                            MediaArtwork(
-                                                imageUrl = card.posterUrl,
-                                                title = card.title,
-                                                maxWidthPx = 280,
-                                                maxHeightPx = 420,
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .height(185.dp)
-                                            )
-                                            Column(modifier = Modifier.padding(8.dp)) {
-                                                Text(
-                                                    text = card.title,
-                                                    color = Color.White,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 12.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = card.aiReason.ifBlank { card.year.ifBlank { card.mediaType.label } },
-                                                    color = ZuekoTextSecondary,
-                                                    fontSize = 10.sp,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                        }
-                                    }
+                                    val badge = card.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
+                                        ?: card.year.takeIf { it.isNotBlank() }
+                                    TvAdaptiveCatalogPosterCard(
+                                        title = card.title,
+                                        posterUrl = card.posterUrl.ifBlank { card.backdropUrl },
+                                        badgeText = badge,
+                                        mobileSubtitle = card.aiReason.ifBlank { card.year.ifBlank { card.mediaType.label } },
+                                        tvFixedWidth = if (isTvDialog) 98.dp else null,
+                                        mobileFixedWidth = 134.dp,
+                                        onClick = { onOpenVodItem(card) }
+                                    )
                                 }
                             }
                         }
@@ -846,3 +933,252 @@ fun ZuekoAiAssistantDialog(
         }
     }
 }
+
+/**
+ * Deterministic Android TV 1080p (`960 × 540 dp`) Visual Density Specification (v1.2.2):
+ * Guarantees that at least 3 complete rows are simultaneously visible without scrolling across
+ * Películas PRO, Series, Rankings, Remakes, Estrenos, Por Estrenar, Inicio, Add-on Hubs, and Folders.
+ */
+object TvVisualDensitySpec {
+    const val TV_VIEWPORT_HEIGHT_DP = 540
+    const val TOP_STATUS_BAR_HEIGHT_DP = 52
+    const val TV_FILTER_BAR_HEIGHT_DP = 34
+    const val TV_FILTER_BAR_VERTICAL_PAD_DP = 4
+    const val TV_GRID_COLUMNS = 7
+    const val MOBILE_GRID_COLUMNS = 3
+    const val TV_GRID_SPACING_DP = 8
+    const val TV_POSTER_HEIGHT_DP = 105 // 102.dp .. 110.dp window
+    const val TV_TITLE_ROW_HEIGHT_DP = 21 // 11.sp single-line title
+    const val TV_CARD_TOTAL_HEIGHT_DP = TV_POSTER_HEIGHT_DP + TV_TITLE_ROW_HEIGHT_DP // 126.dp <= 138.dp
+    const val TV_CAROUSEL_CARD_WIDTH_DP = 98
+    const val TV_CATEGORY_TITLE_SP = 13
+    const val TV_CATEGORY_HEADER_HEIGHT_DP = 19 // 13.sp + minimal 4.dp padding
+    const val TV_CATEGORY_ROW_SPACING_DP = 6
+    const val TV_FOCUS_SCALE = 1.06f
+
+    fun availableHeightBelowTopBarDp(): Int = TV_VIEWPORT_HEIGHT_DP - TOP_STATUS_BAR_HEIGHT_DP // 488 dp
+
+    fun heightOfThreeCompleteGridRowsDp(): Int =
+        (3 * TV_CARD_TOTAL_HEIGHT_DP) + (2 * TV_GRID_SPACING_DP) // 3 * 126 + 16 = 394 dp
+
+    fun visibleCompleteGridRowsOnTv(extraHeaderHeightDp: Int = 0): Int {
+        val usable = availableHeightBelowTopBarDp() -
+            TV_FILTER_BAR_HEIGHT_DP -
+            (TV_FILTER_BAR_VERTICAL_PAD_DP * 2) -
+            extraHeaderHeightDp
+        if (usable <= 0) return 0
+        return (usable + TV_GRID_SPACING_DP) / (TV_CARD_TOTAL_HEIGHT_DP + TV_GRID_SPACING_DP)
+    }
+
+    fun heightOfThreeCompleteCategoryCarouselRowsDp(): Int {
+        val singleCategoryRow = TV_CATEGORY_HEADER_HEIGHT_DP + TV_CARD_TOTAL_HEIGHT_DP // 19 + 126 = 145 dp
+        return (3 * singleCategoryRow) + (2 * TV_CATEGORY_ROW_SPACING_DP) // 435 + 12 = 447 dp
+    }
+
+    fun visibleCompleteCategoryCarouselRowsOnTv(extraHeaderHeightDp: Int = 0): Int {
+        val usable = availableHeightBelowTopBarDp() - extraHeaderHeightDp
+        if (usable <= 0) return 0
+        val singleCategoryRow = TV_CATEGORY_HEADER_HEIGHT_DP + TV_CARD_TOTAL_HEIGHT_DP
+        return (usable + TV_CATEGORY_ROW_SPACING_DP) / (singleCategoryRow + TV_CATEGORY_ROW_SPACING_DP)
+    }
+}
+
+/**
+ * Surgical Android TV / Mobile Adaptive Poster Card (v1.2.2):
+ * - On Android TV (`isTvDevice`):
+ *   - Poster height = `105.dp` (`102..110.dp`), `ContentScale.Crop`, `8.dp` rounded corners.
+ *   - Discreet corner badge (`badgeText`) for rating/year + optional top-start medal (`#1..#N` or `topStartBadgeText`).
+ *   - Exactly 1 line of title (`11.sp`, `maxLines = 1`, `TextOverflow.Ellipsis`), total card height = `126.dp` (`<= 138.dp`).
+ *   - Smooth `1.06f` focus scale with neon `#A855F7`/`#38BDF8` ring & `zIndex(1f)` (never clips neighbors).
+ * - On Mobile:
+ *   - Comfortable 3-column standard height (`172.dp` poster + title + optional 1-line subtitle).
+ */
+@Composable
+fun TvAdaptiveCatalogPosterCard(
+    title: String,
+    posterUrl: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    badgeText: String? = null,
+    topStartBadgeText: String? = null,
+    medalNumber: Int? = null,
+    showNewEpisodeRibbon: Boolean = false,
+    mobileSubtitle: String = "",
+    tvFixedWidth: Dp? = null,
+    mobileFixedWidth: Dp? = null,
+    tvPosterHeight: Dp = TvVisualDensitySpec.TV_POSTER_HEIGHT_DP.dp,
+    mobilePosterHeight: Dp = 172.dp
+) {
+    val isTv = LocalIsTvDevice.current
+    val cardShape = RoundedCornerShape(if (isTv) 8.dp else 14.dp)
+    val posterTopShape = RoundedCornerShape(
+        topStart = if (isTv) 8.dp else 14.dp,
+        topEnd = if (isTv) 8.dp else 14.dp
+    )
+    val widthMod = when {
+        isTv && tvFixedWidth != null -> Modifier.width(tvFixedWidth)
+        !isTv && mobileFixedWidth != null -> Modifier.width(mobileFixedWidth)
+        else -> Modifier.fillMaxWidth()
+    }
+
+    GlassFocusableCard(
+        onClick = onClick,
+        shape = cardShape,
+        focusScale = TvVisualDensitySpec.TV_FOCUS_SCALE,
+        modifier = modifier.then(widthMod)
+    ) { isFocused ->
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (isTv) tvPosterHeight else mobilePosterHeight)
+                    .clip(posterTopShape)
+            ) {
+                MediaArtwork(
+                    imageUrl = posterUrl,
+                    title = title,
+                    contentScale = ContentScale.Crop,
+                    maxWidthPx = if (isTv) 220 else 280,
+                    maxHeightPx = if (isTv) 320 else 420,
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                if (medalNumber != null) {
+                    val medalBrush = when (medalNumber) {
+                        1 -> Brush.linearGradient(listOf(Color(0xFFF59E0B), Color(0xFFFDE047)))
+                        2 -> Brush.linearGradient(listOf(Color(0xFF94A3B8), Color(0xFFE2E8F0)))
+                        3 -> Brush.linearGradient(listOf(Color(0xFFB45309), Color(0xFFFBBF24)))
+                        else -> Brush.linearGradient(listOf(ZuekoViolet, ZuekoSky))
+                    }
+                    val medalTextColor = if (medalNumber in 1..3) Color.Black else Color.White
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(if (isTv) 3.dp else 5.dp)
+                            .clip(RoundedCornerShape(if (isTv) 5.dp else 8.dp))
+                            .background(medalBrush)
+                            .padding(
+                                horizontal = if (isTv) 5.dp else 7.dp,
+                                vertical = if (isTv) 1.dp else 2.dp
+                            )
+                    ) {
+                        Text(
+                            text = "#$medalNumber",
+                            color = medalTextColor,
+                            fontSize = if (isTv) 10.sp else 12.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
+                } else if (!topStartBadgeText.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(if (isTv) 3.dp else 5.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color(0xDD080B16))
+                            .border(0.8.dp, ZuekoSky.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = topStartBadgeText,
+                            color = ZuekoSky,
+                            fontSize = if (isTv) 8.5.sp else 9.5.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                if (!badgeText.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(if (isTv) 3.dp else 5.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(Color(0xD9060913))
+                            .padding(
+                                horizontal = if (isTv) 4.dp else 6.dp,
+                                vertical = 1.dp
+                            )
+                    ) {
+                        Text(
+                            text = badgeText,
+                            color = ZuekoAmber,
+                            fontSize = if (isTv) 8.5.sp else 10.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+
+                if (showNewEpisodeRibbon) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(ZuekoEmerald.copy(alpha = 0.92f))
+                            .padding(vertical = if (isTv) 1.dp else 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = "★ NUEVO EP",
+                            color = Color.Black,
+                            fontSize = if (isTv) 8.5.sp else 9.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            if (isTv) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(TvVisualDensitySpec.TV_TITLE_ROW_HEIGHT_DP.dp)
+                        .background(Color(0xE6080B15))
+                        .padding(horizontal = 5.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        fontWeight = if (isFocused) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        lineHeight = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xE0080B15))
+                        .padding(horizontal = 8.dp, vertical = 7.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = title,
+                        color = Color.White,
+                        fontWeight = if (isFocused) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (mobileSubtitle.isNotBlank()) {
+                        Text(
+                            text = mobileSubtitle,
+                            color = ZuekoTextSecondary,
+                            fontSize = 10.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+

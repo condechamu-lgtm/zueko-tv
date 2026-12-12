@@ -149,17 +149,17 @@ fun ExploreScreen(
     val canSplit = isTv || config.screenWidthDp >= 640
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Cyber-Orbital Sub-Navigation Strip
+        // Cyber-Orbital Sub-Navigation Strip (slim single-line on Android TV)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 10.dp),
+                .padding(horizontal = if (isTv) 14.dp else 20.dp, vertical = if (isTv) 4.dp else 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 8.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isTv) 4.dp else 8.dp)
             ) {
                 ExploreSubTab.entries.forEach { tab ->
                     val badge = when (tab) {
@@ -199,32 +199,39 @@ fun ExploreScreen(
                         )
                     } else {
                         LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = if (isTv) 225.dp else 170.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 92.dp),
+                            columns = if (isTv) GridCells.Fixed(4) else GridCells.Adaptive(minSize = 170.dp),
+                            horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 14.dp),
+                            contentPadding = PaddingValues(
+                                start = if (isTv) 14.dp else 20.dp,
+                                end = if (isTv) 14.dp else 20.dp,
+                                top = 4.dp,
+                                bottom = if (isTv) 20.dp else 92.dp
+                            ),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "folders_3d_intro") {
-                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text(
-                                        text = "Carpetas Holográficas Inteligentes",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 22.sp
-                                    )
-                                    Text(
-                                        text = "Tus listas M3U y catálogos organizados automáticamente con estado de señal en tiempo real y conmutador de vista.",
-                                        color = ZuekoTextSecondary,
-                                        fontSize = 12.sp
-                                    )
+                            if (!isTv) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "folders_3d_intro") {
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = "Carpetas Holográficas Inteligentes",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.ExtraBold,
+                                            fontSize = 22.sp
+                                        )
+                                        Text(
+                                            text = "Tus listas M3U y catálogos organizados automáticamente con estado de señal en tiempo real y conmutador de vista.",
+                                            color = ZuekoTextSecondary,
+                                            fontSize = 12.sp
+                                        )
+                                    }
                                 }
                             }
                             items(smartFolders, key = { "exp_folder_${it.kind.name}" }) { summary ->
                                 HolographicFolderCard(
                                     summary = summary,
                                     selected = false,
-                                    compact = false,
+                                    compact = isTv,
                                     onClick = { onOpenFolder(summary.kind) }
                                 )
                             }
@@ -366,37 +373,35 @@ internal fun SmartFolderContentsBrowser(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 20.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .padding(horizontal = if (isTv) 14.dp else 14.dp, vertical = if (isTv) 4.dp else 8.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 10.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (isTv) 34.dp else 42.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 GlassButton(
                     text = "Carpetas",
                     icon = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = if (isTv) 4.dp else 7.dp),
                     onClick = onBack
                 )
-                Column {
-                    Text(
-                        text = folder.label,
-                        color = Color.White,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 20.sp
-                    )
-                    Text(
-                        text = "${matchingM3u.size} canales/M3U • ${matchingVod.size} títulos de catálogo",
-                        color = ZuekoSky,
-                        fontSize = 12.sp
-                    )
-                }
+                Text(
+                    text = "${folder.label} (${matchingM3u.size + matchingVod.size})",
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = if (isTv) 14.sp else 17.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
             InstantChannelViewSwitcher(
@@ -411,26 +416,28 @@ internal fun SmartFolderContentsBrowser(
                 Text(
                     text = "Esta carpeta inteligente aún no tiene elementos. Carga una lista M3U o activa complementos en Ajustes.",
                     color = ZuekoTextSecondary,
-                    modifier = Modifier.padding(20.dp)
+                    fontSize = 13.sp,
+                    modifier = Modifier.padding(18.dp)
                 )
             }
         } else if (viewMode == ChannelViewMode.COMPACT_PRO) {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                contentPadding = PaddingValues(bottom = 92.dp)
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                contentPadding = PaddingValues(bottom = if (isTv) 24.dp else 92.dp)
             ) {
                 itemsIndexed(matchingM3u, key = { _, item -> "fld_row_${item.streamKey}" }) { idx, item ->
                     GlassFocusableCard(
                         onClick = {
                             if (item.mediaType == MediaType.LIVE) onPlayM3u(item) else onOpenM3uDetail(item)
                         },
+                        focusScale = 1.02f,
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
@@ -444,18 +451,18 @@ internal fun SmartFolderContentsBrowser(
                                 imageUrl = item.logoUrl,
                                 title = item.cleanTitle.ifBlank { item.title },
                                 contentScale = ContentScale.Fit,
-                                maxWidthPx = 110,
-                                maxHeightPx = 110,
+                                maxWidthPx = 100,
+                                maxHeightPx = 100,
                                 modifier = Modifier
-                                    .size(42.dp)
-                                    .clip(RoundedCornerShape(10.dp))
+                                    .size(38.dp)
+                                    .clip(RoundedCornerShape(9.dp))
                             )
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
                                     text = item.cleanTitle.ifBlank { item.title },
                                     color = Color.White,
                                     fontWeight = FontWeight.Bold,
-                                    fontSize = 14.sp,
+                                    fontSize = 13.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis
                                 )
@@ -471,8 +478,8 @@ internal fun SmartFolderContentsBrowser(
                                 icon = if (item.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                                 contentDescription = "Favorito",
                                 tint = if (item.isFavorite) ZuekoRose else ZuekoTextSecondary,
-                                buttonSize = 32.dp,
-                                iconSize = 16.dp,
+                                buttonSize = 30.dp,
+                                iconSize = 15.dp,
                                 onClick = { onToggleFavoriteM3u(item) }
                             )
                         }
@@ -481,97 +488,41 @@ internal fun SmartFolderContentsBrowser(
             }
         } else {
             LazyVerticalGrid(
-                columns = GridCells.Adaptive(minSize = if (isTv) 164.dp else 144.dp),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-                contentPadding = PaddingValues(bottom = 92.dp),
+                columns = GridCells.Fixed(
+                    if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
+                ),
+                horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
+                verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
+                contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 92.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
                 itemsIndexed(matchingM3u, key = { _, item -> "fld_grid_${item.streamKey}" }) { idx, item ->
                     val clean = item.cleanTitle.ifBlank { item.title }
-                    GlassFocusableCard(
+                    TvAdaptiveCatalogPosterCard(
+                        title = clean,
+                        posterUrl = item.logoUrl,
+                        badgeText = if (item.mediaType == MediaType.LIVE) "● VIVO" else item.year.ifBlank { "VOD" },
+                        topStartBadgeText = "#${"%03d".format(idx + 1)}",
+                        mobileSubtitle = item.category,
                         onClick = {
                             if (item.mediaType == MediaType.LIVE) onPlayM3u(item) else onOpenM3uDetail(item)
                         }
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(12.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Text("#${"%03d".format(idx + 1)}", color = ZuekoSky, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                Text(
-                                    text = if (item.mediaType == MediaType.LIVE) "● VIVO" else item.mediaType.label.uppercase(),
-                                    color = if (item.mediaType == MediaType.LIVE) ZuekoEmerald else ZuekoViolet,
-                                    fontSize = 9.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
-                            MediaArtwork(
-                                imageUrl = item.logoUrl,
-                                title = clean,
-                                contentScale = if (item.mediaType == MediaType.LIVE) ContentScale.Fit else ContentScale.Crop,
-                                maxWidthPx = 220,
-                                maxHeightPx = 260,
-                                modifier = Modifier
-                                    .size(if (item.mediaType == MediaType.LIVE) 74.dp else 110.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                            )
-                            Text(
-                                text = clean,
-                                color = Color.White,
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = item.category,
-                                color = ZuekoTextSecondary,
-                                fontSize = 10.sp,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                    }
+                    )
                 }
 
                 items(matchingVod, key = { "fld_vod_${it.primaryMetaId}" }) { card ->
-                    GlassFocusableCard(onClick = { onOpenVodItem(card) }) {
-                        Column {
-                            MediaArtwork(
-                                imageUrl = card.posterUrl,
-                                title = card.title,
-                                maxWidthPx = 280,
-                                maxHeightPx = 420,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(190.dp)
-                            )
-                            Column(modifier = Modifier.padding(9.dp)) {
-                                Text(
-                                    text = card.title,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = card.sourceAddonName.ifBlank { "Catálogo VOD" },
-                                    color = ZuekoViolet,
-                                    fontSize = 10.sp,
-                                    maxLines = 1
-                                )
-                            }
-                        }
-                    }
+                    val badge = card.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
+                        ?: card.year.takeIf { it.isNotBlank() }
+                    TvAdaptiveCatalogPosterCard(
+                        title = card.title,
+                        posterUrl = card.posterUrl.ifBlank { card.backdropUrl },
+                        badgeText = badge,
+                        mobileSubtitle = card.sourceAddonName.ifBlank { "Catálogo VOD" },
+                        onClick = { onOpenVodItem(card) }
+                    )
                 }
             }
         }
     }
 }
+

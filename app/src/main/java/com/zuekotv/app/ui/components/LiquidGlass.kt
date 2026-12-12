@@ -51,6 +51,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.zIndex
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
@@ -494,6 +495,7 @@ fun GlassFocusableCard(
 
     Box(
         modifier = modifier
+            .zIndex(if (isFocused) 1f else 0f)
             .scale(scale)
             .then(shadowMod)
             .clip(shape)
@@ -516,7 +518,7 @@ fun GlassFocusableCard(
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .border(width = 4.2.dp, color = ZuekoCyberGlass.copy(alpha = 0.55f), shape = shape)
+                    .border(width = 3.6.dp, color = ZuekoCyberGlass.copy(alpha = 0.55f), shape = shape)
                     .border(width = borderWidth, brush = borderBrush, shape = shape)
             )
         } else {
@@ -587,6 +589,7 @@ fun GlassButton(
         color = Color.Transparent,
         border = borderStroke,
         modifier = modifier
+            .zIndex(if (isFocused && enabled) 1f else 0f)
             .scale(scale)
             .then(shadowMod)
             .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
@@ -603,15 +606,15 @@ fun GlassButton(
                     imageVector = icon,
                     contentDescription = null,
                     tint = if (enabled) ZuekoTextPrimary else ZuekoTextSecondary.copy(alpha = 0.5f),
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(if (isTv) 16.dp else 18.dp)
                 )
-                Spacer(Modifier.width(8.dp))
+                Spacer(Modifier.width(6.dp))
             }
             Text(
                 text = text,
                 color = if (enabled) ZuekoTextPrimary else ZuekoTextSecondary.copy(alpha = 0.5f),
                 fontWeight = if (isFocused) FontWeight.Bold else FontWeight.SemiBold,
-                fontSize = 14.sp,
+                fontSize = if (isTv) 12.5.sp else 14.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
@@ -643,6 +646,7 @@ fun GlassIconButton(
     Box(
         contentAlignment = Alignment.Center,
         modifier = modifier
+            .zIndex(if (isFocused) 1f else 0f)
             .size(buttonSize)
             .scale(scale)
             .clip(CircleShape)
@@ -686,6 +690,7 @@ fun GlassFilterChip(
     modifier: Modifier = Modifier,
     leadingTextBadge: String? = null
 ) {
+    val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
     GlassFocusableCard(
         onClick = onClick,
         selected = selected,
@@ -694,21 +699,24 @@ fun GlassFilterChip(
         modifier = modifier
     ) { isFocused ->
         Row(
-            modifier = Modifier.padding(horizontal = 15.dp, vertical = 8.dp),
+            modifier = Modifier.padding(
+                horizontal = if (isTv) 11.dp else 14.dp,
+                vertical = if (isTv) 4.dp else 7.dp
+            ),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (leadingTextBadge != null) {
                 Text(
                     text = leadingTextBadge,
-                    fontSize = 12.sp,
+                    fontSize = if (isTv) 11.sp else 12.sp,
                     color = ZuekoSky,
                     fontWeight = FontWeight.Bold
                 )
-                Spacer(Modifier.width(6.dp))
+                Spacer(Modifier.width(5.dp))
             }
             Text(
                 text = label,
-                fontSize = 13.sp,
+                fontSize = if (isTv) 11.5.sp else 13.sp,
                 fontWeight = if (selected || isFocused) FontWeight.Bold else FontWeight.Medium,
                 color = if (selected || isFocused) Color.White else ZuekoTextSecondary,
                 maxLines = 1

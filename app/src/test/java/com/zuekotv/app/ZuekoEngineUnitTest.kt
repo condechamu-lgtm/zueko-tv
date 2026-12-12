@@ -1345,8 +1345,8 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(11, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.1", BuildConfig.VERSION_NAME)
+        assertEquals(12, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.2", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
             ?: java.io.File("app/signing/zueko-fixed.jks")
@@ -1357,6 +1357,41 @@ class ZuekoEngineUnitTest {
         assertTrue(ks.containsAlias("zueko_fixed_key"))
         val cert = ks.getCertificate("zueko_fixed_key") as java.security.cert.X509Certificate
         assertTrue(cert.subjectX500Principal.name.contains("CN=ZUEKO TV"))
+    }
+
+    @Test
+    fun tvVisualDensitySpec_guaranteesAtLeastThreeCompleteRowsOn540dpAndroidTv() {
+        val spec = com.zuekotv.app.ui.screens.TvVisualDensitySpec
+
+        // 1. 1080p Android TV viewport (540 dp total - 52 dp TopStatusBar = 488 dp content area)
+        assertEquals(540, spec.TV_VIEWPORT_HEIGHT_DP)
+        assertEquals(52, spec.TOP_STATUS_BAR_HEIGHT_DP)
+        assertEquals(488, spec.availableHeightBelowTopBarDp())
+
+        // 2. Grid density: 7 columns on TV, 3 comfortable columns on mobile, 8 dp compact spacing
+        assertEquals(7, spec.TV_GRID_COLUMNS)
+        assertEquals(3, spec.MOBILE_GRID_COLUMNS)
+        assertEquals(8, spec.TV_GRID_SPACING_DP)
+
+        // 3. Card dimensions: poster in 102..110 dp window (105 dp), total card height <= 138 dp (126 dp)
+        assertTrue(spec.TV_POSTER_HEIGHT_DP in 102..110)
+        assertTrue(spec.TV_CARD_TOTAL_HEIGHT_DP <= 138)
+        assertEquals(34, spec.TV_FILTER_BAR_HEIGHT_DP)
+        assertEquals(13, spec.TV_CATEGORY_TITLE_SP)
+        assertEquals(1.06f, spec.TV_FOCUS_SCALE, 0.001f)
+
+        // 4. 3 complete grid rows = 3 * 126 + 2 * 8 = 394 dp <= 440 dp
+        assertEquals(394, spec.heightOfThreeCompleteGridRowsDp())
+        assertTrue(spec.heightOfThreeCompleteGridRowsDp() <= 410)
+
+        // Standalone screens (Películas PRO clean grid, AddonHub, TV en Vivo Grid, Smart Folders): >= 3 complete rows
+        assertTrue(spec.visibleCompleteGridRowsOnTv(extraHeaderHeightDp = 0) >= 3)
+
+        // Nested Cine PRO sub-tabs (Series, Rankings, Ranking Detallado, Remakes, Estrenos, Por Estrenar) below 38 dp sub-tab bar: >= 3 complete rows
+        assertTrue(spec.visibleCompleteGridRowsOnTv(extraHeaderHeightDp = 38) >= 3)
+
+        // Category carousel views (Inicio, Semana Zueko, Por Add-on): >= 3 complete category rows visible simultaneously
+        assertTrue(spec.visibleCompleteCategoryCarouselRowsOnTv(extraHeaderHeightDp = 30) >= 3)
     }
 }
 

@@ -1082,8 +1082,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _currentDestination.value = if (settings.value.cineOnlyMode) AppDestination.HOME else AppDestination.LIVE_TV
             }
             AppDestination.MOVIES -> {
-                _cineProSubTab.value = CineProSubTab.MOVIES_CATALOG
-                _currentDestination.value = AppDestination.CINE_PRO
+                _currentDestination.value = AppDestination.MOVIES
             }
             AppDestination.SERIES -> {
                 _cineProSubTab.value = CineProSubTab.SERIES_CATALOG

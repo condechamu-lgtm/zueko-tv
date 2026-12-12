@@ -284,10 +284,12 @@ fun LiveTvScreen(
             when (effectiveMode) {
                 ChannelViewMode.GRID -> {
                     LazyVerticalGrid(
-                        columns = GridCells.Adaptive(minSize = if (isTv) 168.dp else 148.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(bottom = 90.dp),
+                        columns = GridCells.Fixed(
+                            if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
+                        ),
+                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
+                        contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 90.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
                         itemsIndexed(visibleChannels, key = { _, ch -> ch.streamKey }) { index, channel ->
@@ -297,6 +299,7 @@ fun LiveTvScreen(
                                 channelNumber = index + 1,
                                 channel = channel,
                                 epg = epgInfo,
+                                isTv = isTv,
                                 onPlay = { onPlayChannel(channel) },
                                 onToggleFavorite = { onToggleFavorite(channel) }
                             )
@@ -496,27 +499,30 @@ fun InstantChannelViewSwitcher(
 }
 
 /**
- * View 1: Vista Cuadrícula (Visual Capsules with Large Centered Logos & Clean Name).
+ * View 1: Vista Cuadrícula (Compact 108.dp capsule on Android TV so 3+ full rows fit simultaneously,
+ * comfortable 3-column card on Mobile).
  */
 @Composable
 private fun LiveChannelGridCapsuleCard(
     channelNumber: Int,
     channel: MediaItemEntity,
     epg: ChannelEpgNowNext?,
+    isTv: Boolean,
     onPlay: () -> Unit,
     onToggleFavorite: () -> Unit
 ) {
     val displayTitle = channel.cleanTitle.ifBlank { channel.title }
     GlassFocusableCard(
         onClick = onPlay,
-        shape = RoundedCornerShape(20.dp)
+        shape = RoundedCornerShape(if (isTv) 10.dp else 18.dp),
+        focusScale = TvVisualDensitySpec.TV_FOCUS_SCALE
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(12.dp),
+                .padding(if (isTv) 7.dp else 11.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(if (isTv) 4.dp else 7.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -526,27 +532,29 @@ private fun LiveChannelGridCapsuleCard(
                 Text(
                     text = "#${"%03d".format(channelNumber)}",
                     color = ZuekoSky,
-                    fontSize = 10.sp,
+                    fontSize = if (isTv) 9.sp else 10.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(6.dp)
                             .clip(CircleShape)
                             .background(ZuekoEmerald)
                     )
-                    GlassIconButton(
-                        icon = if (channel.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                        contentDescription = "Favorito",
-                        tint = if (channel.isFavorite) ZuekoRose else ZuekoTextMuted,
-                        buttonSize = 26.dp,
-                        iconSize = 14.dp,
-                        onClick = onToggleFavorite
-                    )
+                    if (!isTv) {
+                        GlassIconButton(
+                            icon = if (channel.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                            contentDescription = "Favorito",
+                            tint = if (channel.isFavorite) ZuekoRose else ZuekoTextMuted,
+                            buttonSize = 24.dp,
+                            iconSize = 13.dp,
+                            onClick = onToggleFavorite
+                        )
+                    }
                 }
             }
 
@@ -554,33 +562,35 @@ private fun LiveChannelGridCapsuleCard(
                 imageUrl = channel.logoUrl,
                 title = displayTitle,
                 contentScale = ContentScale.Fit,
-                maxWidthPx = 180,
-                maxHeightPx = 180,
+                maxWidthPx = 160,
+                maxHeightPx = 160,
                 modifier = Modifier
-                    .size(74.dp)
-                    .clip(RoundedCornerShape(16.dp))
+                    .size(if (isTv) 52.dp else 68.dp)
+                    .clip(RoundedCornerShape(if (isTv) 10.dp else 14.dp))
             )
 
             Text(
                 text = displayTitle,
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
-                fontSize = 13.sp,
+                fontSize = if (isTv) 11.sp else 12.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Text(
-                text = epg?.current?.title?.takeIf { it.isNotBlank() } ?: channel.category,
-                color = if (epg?.current != null) ZuekoEmerald else ZuekoTextSecondary,
-                fontSize = 11.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth()
-            )
+            if (!isTv) {
+                Text(
+                    text = epg?.current?.title?.takeIf { it.isNotBlank() } ?: channel.category,
+                    color = if (epg?.current != null) ZuekoEmerald else ZuekoTextSecondary,
+                    fontSize = 10.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
         }
     }
 }

@@ -169,52 +169,42 @@ fun CineProScreen(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Header + Orbital Roulette Quick Trigger
+        // Slim Unified Single-Line Sub-Tab + Orbital Roulette Strip (height = 36.dp on TV, zero bulky banners)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 6.dp),
+                .padding(
+                    horizontal = if (isTv) 14.dp else 14.dp,
+                    vertical = if (isTv) 2.dp else 6.dp
+                )
+                .height(if (isTv) 34.dp else 40.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "Cine & Rankings PRO",
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 22.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = "Semana Zueko • Top Año & Mes • Ranking Interactivo • Mejores Remakes • Estrenos",
-                    color = ZuekoTextSecondary,
-                    fontSize = 12.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            GlassButton(
-                text = "Ruleta Orbital IA",
-                icon = ZuekoIcons.SaturnOrb,
-                accent = true,
-                contentPadding = PaddingValues(horizontal = 13.dp, vertical = 8.dp),
-                onClick = onOpenOrbitalRoulette
-            )
-        }
-
-        // Sub-Tab Horizontal Strip
-        LazyRow(
-            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(CineProSubTab.entries, key = { "cine_tab_${it.name}" }) { tab ->
-                GlassFilterChip(
-                    label = tab.label,
-                    selected = activeSubTab == tab,
-                    onClick = { onSelectSubTab(tab) }
-                )
+            LazyRow(
+                modifier = Modifier.weight(1f),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                items(CineProSubTab.entries, key = { "cine_tab_${it.name}" }) { tab ->
+                    GlassFilterChip(
+                        label = tab.label,
+                        selected = activeSubTab == tab,
+                        onClick = { onSelectSubTab(tab) }
+                    )
+                }
             }
+
+            GlassButton(
+                text = if (isTv) "Ruleta IA" else "Ruleta Orbital IA",
+                icon = ZuekoIcons.SaturnOrb,
+                accent = true,
+                contentPadding = PaddingValues(
+                    horizontal = if (isTv) 10.dp else 12.dp,
+                    vertical = if (isTv) 5.dp else 7.dp
+                ),
+                onClick = onOpenOrbitalRoulette
+            )
         }
 
         Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
@@ -223,6 +213,7 @@ fun CineProScreen(
                     SemanaZuekoSection(
                         semanaRows = semanaZuekoRows,
                         weeklyPlanItems = weeklyPlanItems,
+                        isTv = isTv,
                         onRefreshWeekly = onRefreshWeeklyCurated,
                         onOpenOrbitalRoulette = onOpenOrbitalRoulette,
                         onOpenVodItem = onOpenVodCatalogItem,
@@ -235,6 +226,8 @@ fun CineProScreen(
                         currentYear = currentYear,
                         topYearMovies = topYearMovies,
                         topMonthMovies = topMonthMovies,
+                        fallbackPool = allCatalogPool,
+                        isTv = isTv,
                         onOpenVodItem = onOpenVodCatalogItem,
                         onAddToWeeklyPlan = onAddCardToWeeklyPlan
                     )
@@ -251,6 +244,7 @@ fun CineProScreen(
                 CineProSubTab.BEST_REMAKES -> {
                     BestRemakesSection(
                         remakes = bestRemakes,
+                        extraCatalogPool = allCatalogPool,
                         isTv = isTv,
                         onOpenVodItem = onOpenVodCatalogItem,
                         onAddToWeeklyPlan = onAddCardToWeeklyPlan
@@ -259,8 +253,9 @@ fun CineProScreen(
 
                 CineProSubTab.RELEASES_UPCOMING -> {
                     ReleasesAndUpcomingSection(
-                        recentReleases = topYearMovies.ifEmpty { allCatalogPool.take(16) },
+                        recentReleases = topYearMovies.ifEmpty { allCatalogPool.take(28) },
                         upcomingReleases = upcomingReleases,
+                        isTv = isTv,
                         onOpenVodItem = onOpenVodCatalogItem,
                         onWatchTrailer = { ytId, title ->
                             val uri = if (ytId.isNotBlank()) {
@@ -352,25 +347,17 @@ fun CineProScreen(
                         )
                     } else {
                         LazyVerticalGrid(
-                            columns = GridCells.Adaptive(minSize = if (isTv) 225.dp else 170.dp),
-                            horizontalArrangement = Arrangement.spacedBy(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(14.dp),
-                            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 6.dp, bottom = 92.dp),
+                            columns = GridCells.Fixed(if (isTv) 4 else 2),
+                            horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = if (isTv) 24.dp else 92.dp),
                             modifier = Modifier.fillMaxSize()
                         ) {
-                            item(span = { GridItemSpan(maxLineSpan) }, key = "folders_3d_hdr") {
-                                Text(
-                                    text = "Carpetas Holográficas 3D (M3U + Catálogos)",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 19.sp
-                                )
-                            }
                             items(smartFolders, key = { "cine_folder_${it.kind.name}" }) { summary ->
                                 HolographicFolderCard(
                                     summary = summary,
                                     selected = false,
-                                    compact = false,
+                                    compact = isTv,
                                     onClick = { onOpenFolder(summary.kind) }
                                 )
                             }
@@ -386,6 +373,7 @@ fun CineProScreen(
 private fun SemanaZuekoSection(
     semanaRows: List<VodCatalogRow>,
     weeklyPlanItems: List<WeeklyPlanItemEntity>,
+    isTv: Boolean,
     onRefreshWeekly: () -> Unit,
     onOpenOrbitalRoulette: () -> Unit,
     onOpenVodItem: (VodCatalogCardItem) -> Unit,
@@ -395,54 +383,56 @@ private fun SemanaZuekoSection(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(18.dp)
+        contentPadding = PaddingValues(
+            start = 14.dp,
+            end = 14.dp,
+            top = 2.dp,
+            bottom = if (isTv) 20.dp else 92.dp
+        ),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 14.dp)
     ) {
-        item(key = "semana_banner") {
-            GlassPanel(modifier = Modifier.fillMaxWidth(), extraOpacityBoost = 0.08f) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(18.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "📅 Semana Zueko ($weekTag)",
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 18.sp
-                        )
-                        Text(
-                            text = "Cartelera semanal renovada automáticamente combinando tendencias mundiales con tu ADN Cinéfilo.",
-                            color = ZuekoTextSecondary,
-                            fontSize = 12.sp
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        GlassButton(
-                            text = "Actualizar Semana",
-                            icon = Icons.Default.Refresh,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                            onClick = onRefreshWeekly
-                        )
-                    }
-                }
+        item(key = "semana_slim_hdr") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(if (isTv) 30.dp else 38.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "📅 Semana Zueko ($weekTag) • Tendencias + ADN Cinéfilo",
+                    color = ZuekoSky,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = if (isTv) 12.5.sp else 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                GlassFilterChip(
+                    label = "↻ Actualizar Semana",
+                    selected = false,
+                    onClick = onRefreshWeekly
+                )
             }
         }
 
         if (weeklyPlanItems.isNotEmpty()) {
             item(key = "weekly_plan_quick_row") {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
                     Text(
                         text = "⭐ Mi Plan de la Semana (${weeklyPlanItems.size})",
                         color = ZuekoSky,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 16.sp
+                        fontSize = if (isTv) 13.sp else 15.sp,
+                        modifier = Modifier.padding(vertical = 1.dp)
                     )
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                    ) {
                         items(weeklyPlanItems, key = { "wp_cine_${it.itemKey}" }) { plan ->
                             val tierLabel = runCatching { WeeklyPriorityTier.valueOf(plan.priorityTier).label }
-                                .getOrDefault("Esta Semana")
+                                .getOrDefault("Semana")
                             val card = VodCatalogCardItem(
                                 id = plan.imdbId.ifBlank { plan.itemKey },
                                 imdbId = plan.imdbId,
@@ -456,51 +446,17 @@ private fun SemanaZuekoSection(
                                 genre = plan.genres,
                                 sourceAddonId = plan.sourceAddonId
                             )
-                            GlassFocusableCard(
-                                onClick = { onOpenVodItem(card) },
-                                modifier = Modifier.width(148.dp)
-                            ) {
-                                Column {
-                                    Box(modifier = Modifier.fillMaxWidth().height(205.dp)) {
-                                        MediaArtwork(
-                                            imageUrl = plan.posterUrl,
-                                            title = plan.title,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                        Box(
-                                            modifier = Modifier
-                                                .align(Alignment.TopStart)
-                                                .padding(6.dp)
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(ZuekoViolet.copy(alpha = 0.88f))
-                                                .padding(horizontal = 6.dp, vertical = 2.dp)
-                                        ) {
-                                            Text(tierLabel, color = Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
-                                        }
-                                        if (plan.hasNewEpisodeBadge) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .align(Alignment.BottomCenter)
-                                                    .padding(6.dp)
-                                                    .clip(RoundedCornerShape(6.dp))
-                                                    .background(ZuekoEmerald)
-                                                    .padding(horizontal = 6.dp, vertical = 2.dp)
-                                            ) {
-                                                Text("NUEVO EPISODIO", color = Color.Black, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
-                                            }
-                                        }
-                                    }
-                                    Text(
-                                        text = plan.title,
-                                        color = Color.White,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis,
-                                        modifier = Modifier.padding(8.dp)
-                                    )
-                                }
-                            }
+                            TvAdaptiveCatalogPosterCard(
+                                title = plan.title,
+                                posterUrl = plan.posterUrl.ifBlank { plan.backdropUrl },
+                                badgeText = plan.rating.takeIf { it.isNotBlank() }?.let { "★ $it" } ?: plan.year.takeIf { it.isNotBlank() },
+                                topStartBadgeText = tierLabel,
+                                showNewEpisodeRibbon = plan.hasNewEpisodeBadge,
+                                mobileSubtitle = tierLabel,
+                                tvFixedWidth = TvVisualDensitySpec.TV_CAROUSEL_CARD_WIDTH_DP.dp,
+                                mobileFixedWidth = 132.dp,
+                                onClick = { onOpenVodItem(card) }
+                            )
                         }
                     }
                 }
@@ -508,18 +464,25 @@ private fun SemanaZuekoSection(
         }
 
         items(semanaRows, key = { "semana_row_${it.rowId}" }) { row ->
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
                 Text(
                     text = row.title,
                     color = Color.White,
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = 17.sp
+                    fontSize = if (isTv) 13.sp else 15.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.padding(vertical = 1.dp)
                 )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LazyRow(
+                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                ) {
                     items(row.items, key = { "${row.rowId}_${it.effectiveId}" }) { item ->
                         CinePosterActionCard(
                             item = item,
                             medalNumber = null,
+                            isCarouselItem = true,
                             onClick = { onOpenVodItem(item) },
                             onAddWeekly = { onAddToWeeklyPlan(item) }
                         )
@@ -535,63 +498,69 @@ private fun TopYearAndMonthSection(
     currentYear: Int,
     topYearMovies: List<VodCatalogCardItem>,
     topMonthMovies: List<VodCatalogCardItem>,
+    fallbackPool: List<VodCatalogCardItem>,
+    isTv: Boolean,
     onOpenVodItem: (VodCatalogCardItem) -> Unit,
     onAddToWeeklyPlan: (VodCatalogCardItem) -> Unit
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(22.dp)
+    // 0 = Top del Año, 1 = Top del Mes, 2 = Ambos combinados
+    var rankingTab by remember { mutableStateOf(0) }
+    val activeRankedItems = remember(rankingTab, topYearMovies, topMonthMovies, fallbackPool) {
+        val base = when (rankingTab) {
+            0 -> (topYearMovies + fallbackPool).distinctBy { it.effectiveId }
+            1 -> (topMonthMovies + fallbackPool).distinctBy { it.effectiveId }
+            else -> (topYearMovies + topMonthMovies + fallbackPool).distinctBy { it.effectiveId }
+        }
+        base.take(42)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp, vertical = if (isTv) 2.dp else 6.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 10.dp)
     ) {
-        item(key = "top_year_row") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "🏆 Top Mejores Películas del Año ($currentYear)",
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 19.sp
-                )
-                Text(
-                    text = "Las películas mejor valoradas del año listas para reproducir con tus Add-ons Stremio.",
-                    color = ZuekoTextSecondary,
-                    fontSize = 12.sp
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    itemsIndexed(topYearMovies, key = { _, it -> "top_yr_${it.effectiveId}" }) { index, item ->
-                        CinePosterActionCard(
-                            item = item,
-                            medalNumber = index + 1,
-                            onClick = { onOpenVodItem(item) },
-                            onAddWeekly = { onAddToWeeklyPlan(item) }
-                        )
-                    }
-                }
-            }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (isTv) 32.dp else 38.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            GlassFilterChip(
+                label = "🏆 Top del Año ($currentYear)",
+                selected = rankingTab == 0,
+                onClick = { rankingTab = 0 }
+            )
+            GlassFilterChip(
+                label = "🔥 Top del Mes",
+                selected = rankingTab == 1,
+                onClick = { rankingTab = 1 }
+            )
+            GlassFilterChip(
+                label = "✨ Ranking Completo",
+                selected = rankingTab == 2,
+                onClick = { rankingTab = 2 }
+            )
         }
 
-        item(key = "top_month_row") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "🔥 Top Mejores Películas del Mes",
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 19.sp
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(
+                if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
+            ),
+            horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
+            contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 92.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            itemsIndexed(activeRankedItems, key = { _, it -> "top_grid_${rankingTab}_${it.effectiveId}" }) { index, item ->
+                CinePosterActionCard(
+                    item = item,
+                    medalNumber = index + 1,
+                    isCarouselItem = false,
+                    onClick = { onOpenVodItem(item) },
+                    onAddWeekly = { onAddToWeeklyPlan(item) }
                 )
-                Text(
-                    text = "Lo más visto y aclamado de este mes en cartelera y streaming.",
-                    color = ZuekoTextSecondary,
-                    fontSize = 12.sp
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    itemsIndexed(topMonthMovies, key = { _, it -> "top_mo_${it.effectiveId}" }) { index, item ->
-                        CinePosterActionCard(
-                            item = item,
-                            medalNumber = index + 1,
-                            onClick = { onOpenVodItem(item) },
-                            onAddWeekly = { onAddToWeeklyPlan(item) }
-                        )
-                    }
-                }
             }
         }
     }
@@ -624,60 +593,68 @@ private fun InteractiveDetailedRankingSection(
         )
     }
 
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = if (isTv) 165.dp else 135.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 96.dp),
-        modifier = Modifier.fillMaxSize()
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp, vertical = if (isTv) 2.dp else 6.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 10.dp)
     ) {
-        item(span = { GridItemSpan(maxLineSpan) }, key = "interactive_filters") {
-            GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text(
-                        text = "🎯 Ranking Detallado Interactivo (${ranked.size} títulos)",
-                        color = Color.White,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 16.sp
-                    )
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        ratingOptions.forEach { (lbl, minVal) ->
-                            GlassFilterChip(
-                                label = "★ $lbl",
-                                selected = minRating == minVal,
-                                onClick = { minRating = minVal }
-                            )
-                        }
-                        typeOptions.forEach { tp ->
-                            GlassFilterChip(
-                                label = tp,
-                                selected = selectedType == tp,
-                                onClick = { selectedType = tp }
-                            )
-                        }
-                    }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(genreOptions, key = { "rk_g_$it" }) { g ->
-                            GlassFilterChip(label = g, selected = selectedGenre == g, onClick = { selectedGenre = g })
-                        }
-                    }
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(yearOptions, key = { "rk_y_$it" }) { y ->
-                            GlassFilterChip(label = y, selected = selectedYear == y, onClick = { selectedYear = y })
-                        }
-                    }
-                }
+        // Slim Single-Line Interactive Filter Bar (height = 34.dp on TV)
+        LazyRow(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (isTv) TvVisualDensitySpec.TV_FILTER_BAR_HEIGHT_DP.dp else 38.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            items(ratingOptions, key = { "rk_r_${it.first}" }) { (lbl, minVal) ->
+                GlassFilterChip(
+                    label = "★ $lbl",
+                    selected = minRating == minVal,
+                    onClick = { minRating = minVal }
+                )
+            }
+            items(typeOptions, key = { "rk_t_$it" }) { tp ->
+                GlassFilterChip(
+                    label = tp,
+                    selected = selectedType == tp,
+                    onClick = { selectedType = tp }
+                )
+            }
+            items(genreOptions, key = { "rk_g_$it" }) { g ->
+                GlassFilterChip(
+                    label = g,
+                    selected = selectedGenre == g,
+                    onClick = { selectedGenre = g }
+                )
+            }
+            items(yearOptions, key = { "rk_y_$it" }) { y ->
+                GlassFilterChip(
+                    label = y,
+                    selected = selectedYear == y,
+                    onClick = { selectedYear = y }
+                )
             }
         }
 
-        itemsIndexed(ranked, key = { _, item -> "ranked_${item.effectiveId}" }) { idx, item ->
-            CinePosterActionCard(
-                item = item,
-                medalNumber = idx + 1,
-                onClick = { onOpenVodItem(item) },
-                onAddWeekly = null,
-                modifier = Modifier.fillMaxWidth()
-            )
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(
+                if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
+            ),
+            horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
+            contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 96.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            itemsIndexed(ranked, key = { _, item -> "ranked_${item.effectiveId}" }) { idx, item ->
+                CinePosterActionCard(
+                    item = item,
+                    medalNumber = idx + 1,
+                    isCarouselItem = false,
+                    onClick = { onOpenVodItem(item) },
+                    onAddWeekly = null
+                )
+            }
         }
     }
 }
@@ -685,116 +662,75 @@ private fun InteractiveDetailedRankingSection(
 @Composable
 private fun BestRemakesSection(
     remakes: List<RemakeSpotlightItem>,
+    extraCatalogPool: List<VodCatalogCardItem>,
     isTv: Boolean,
     onOpenVodItem: (VodCatalogCardItem) -> Unit,
     onAddToWeeklyPlan: (VodCatalogCardItem) -> Unit
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
-    ) {
-        item(key = "remakes_hdr") {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "🎬 Casilla Especial: Los Mejores Remakes de la Historia",
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 19.sp
-                )
-                Text(
-                    text = "Comparativa Año Original vs. Remake con análisis IA de qué evolucionó, enlazados directo a reproducción por Add-ons.",
-                    color = ZuekoTextSecondary,
-                    fontSize = 12.sp
-                )
+    // Combine curated Remakes spotlight with classic/high-rated catalog titles if needed so 3+ full rows populate richly
+    val combinedCards = remember(remakes, extraCatalogPool) {
+        val out = ArrayList<Pair<VodCatalogCardItem, String>>()
+        val seen = HashSet<String>()
+        for (r in remakes) {
+            seen.add(r.vodCard.effectiveId)
+            out.add(
+                r.vodCard.copy(
+                    rating = r.rating,
+                    synopsis = "🪐 ${r.aiComparisonEs}"
+                ) to "${r.originalYear}→${r.remakeYear}"
+            )
+        }
+        if (out.size < 21) {
+            for (extra in extraCatalogPool) {
+                if (seen.add(extra.effectiveId)) {
+                    out.add(extra to extra.year.take(4))
+                    if (out.size >= 28) break
+                }
             }
         }
+        out
+    }
 
-        items(remakes, key = { "remake_${it.id}" }) { remake ->
-            GlassFocusableCard(
-                onClick = { onOpenVodItem(remake.vodCard) },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(14.dp),
-                    horizontalArrangement = Arrangement.spacedBy(14.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    MediaArtwork(
-                        imageUrl = remake.posterUrl,
-                        title = remake.title,
-                        modifier = Modifier
-                            .width(if (isTv) 110.dp else 92.dp)
-                            .height(if (isTv) 162.dp else 138.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                    )
-                    Column(
-                        modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(6.dp)
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(6.dp))
-                                    .background(ZuekoViolet.copy(alpha = 0.30f))
-                                    .border(1.dp, ZuekoSky.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
-                                    .padding(horizontal = 8.dp, vertical = 3.dp)
-                            ) {
-                                Text(
-                                    text = "Original ${remake.originalYear}  ➔  Remake ${remake.remakeYear}",
-                                    color = ZuekoSky,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.ExtraBold
-                                )
-                            }
-                            Text(
-                                text = "★ ${remake.rating}",
-                                color = ZuekoAmber,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.ExtraBold
-                            )
-                        }
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp, vertical = if (isTv) 2.dp else 6.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 10.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (isTv) 28.dp else 34.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = "🎬 Los Mejores Remakes & Clásicos Reimaginados (Original ➔ Remake con nota IA)",
+                color = ZuekoSky,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = if (isTv) 12.5.sp else 14.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
 
-                        Text(
-                            text = remake.title,
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 18.sp
-                        )
-
-                        Text(
-                            text = "Dirección: ${remake.director} • ${remake.genre}",
-                            color = ZuekoTextMuted,
-                            fontSize = 12.sp
-                        )
-
-                        Text(
-                            text = "🪐 ${remake.aiComparisonEs}",
-                            color = ZuekoTextSecondary,
-                            fontSize = 12.sp,
-                            lineHeight = 17.sp
-                        )
-
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            GlassButton(
-                                text = "⚡ Ver con Add-ons",
-                                icon = Icons.Default.PlayArrow,
-                                accent = true,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-                                onClick = { onOpenVodItem(remake.vodCard) }
-                            )
-                            GlassButton(
-                                text = "+ Lista Semanal",
-                                icon = Icons.Default.Add,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-                                onClick = { onAddToWeeklyPlan(remake.vodCard) }
-                            )
-                        }
-                    }
-                }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(
+                if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
+            ),
+            horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
+            contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 96.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            items(combinedCards, key = { "remake_grid_${it.first.effectiveId}" }) { (card, yearCompareBadge) ->
+                TvAdaptiveCatalogPosterCard(
+                    title = card.title,
+                    posterUrl = card.posterUrl.ifBlank { card.backdropUrl },
+                    badgeText = card.rating.takeIf { it.isNotBlank() }?.let { "★ $it" },
+                    topStartBadgeText = yearCompareBadge.takeIf { it.isNotBlank() },
+                    mobileSubtitle = yearCompareBadge.ifBlank { card.genre },
+                    onClick = { onOpenVodItem(card) }
+                )
             }
         }
     }
@@ -804,128 +740,102 @@ private fun BestRemakesSection(
 private fun ReleasesAndUpcomingSection(
     recentReleases: List<VodCatalogCardItem>,
     upcomingReleases: List<UpcomingReleaseItem>,
+    isTv: Boolean,
     onOpenVodItem: (VodCatalogCardItem) -> Unit,
     onWatchTrailer: (youtubeId: String, title: String) -> Unit
 ) {
-    LazyColumn(
-        modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 8.dp, bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(20.dp)
+    // 0 = Todos (Estrenos + Por Estrenar), 1 = Estrenos Recientes, 2 = Por Estrenar
+    var filterMode by remember { mutableStateOf(0) }
+    val upcomingById = remember(upcomingReleases) { upcomingReleases.associateBy { it.id } }
+
+    val gridEntries = remember(filterMode, recentReleases, upcomingReleases) {
+        val upcomingCards = upcomingReleases.map { up ->
+            val badge = if (up.daysRemaining <= 0) "¡Hoy!" else "Faltan ${up.daysRemaining}d"
+            (up.vodCard ?: VodCatalogCardItem(
+                id = up.id,
+                imdbId = up.id.takeIf { it.startsWith("tt") }.orEmpty(),
+                rawCatalogType = "upcoming",
+                mediaType = MediaType.MOVIE,
+                title = up.title,
+                posterUrl = up.posterUrl,
+                backdropUrl = up.backdropUrl,
+                year = up.releaseDateDisplay,
+                rating = badge,
+                genre = up.genre,
+                synopsis = up.synopsisEs
+            )).copy(rating = badge)
+        }
+        when (filterMode) {
+            1 -> recentReleases
+            2 -> upcomingCards
+            else -> (upcomingCards + recentReleases).distinctBy { it.effectiveId }
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 14.dp, vertical = if (isTv) 2.dp else 6.dp),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 10.dp)
     ) {
-        item(key = "upcoming_header") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "⏳ Películas por Estrenar (Próximos Estrenos)",
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 19.sp
-                )
-                Text(
-                    text = "Cuenta regresiva hacia los próximos grandes estrenos de cine con acceso directo a su tráiler oficial.",
-                    color = ZuekoTextSecondary,
-                    fontSize = 12.sp
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    items(upcomingReleases, key = { "up_${it.id}" }) { up ->
-                        GlassPanel(
-                            modifier = Modifier.width(290.dp),
-                            shape = RoundedCornerShape(18.dp),
-                            extraOpacityBoost = 0.10f
-                        ) {
-                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(145.dp)
-                                        .clip(RoundedCornerShape(12.dp))
-                                ) {
-                                    MediaArtwork(
-                                        imageUrl = up.backdropUrl.ifBlank { up.posterUrl },
-                                        title = up.title,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.TopEnd)
-                                            .padding(8.dp)
-                                            .clip(RoundedCornerShape(8.dp))
-                                            .background(ZuekoCyberGlass.copy(alpha = 0.90f))
-                                            .border(1.dp, ZuekoAmber, RoundedCornerShape(8.dp))
-                                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                                    ) {
-                                        Text(
-                                            text = if (up.daysRemaining <= 0) "¡Estreno Hoy!" else "Faltan ${up.daysRemaining} días",
-                                            color = ZuekoAmber,
-                                            fontSize = 11.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
-                                    }
-                                }
-                                Text(
-                                    text = up.title,
-                                    color = Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 16.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = "Estreno: ${up.releaseDateDisplay} • ${up.genre}",
-                                    color = ZuekoSky,
-                                    fontSize = 11.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = up.synopsisEs,
-                                    color = ZuekoTextSecondary,
-                                    fontSize = 12.sp,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    GlassButton(
-                                        text = "Ver Tráiler",
-                                        icon = Icons.Default.PlayArrow,
-                                        accent = true,
-                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-                                        onClick = { onWatchTrailer(up.youtubeTrailerId, up.title) }
-                                    )
-                                    if (up.vodCard != null) {
-                                        GlassButton(
-                                            text = "Ficha",
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
-                                            onClick = { onOpenVodItem(up.vodCard) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (isTv) 32.dp else 38.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            GlassFilterChip(
+                label = "✨ Todos (${upcomingReleases.size + recentReleases.size})",
+                selected = filterMode == 0,
+                onClick = { filterMode = 0 }
+            )
+            GlassFilterChip(
+                label = "⚡ Estrenos Recientes",
+                selected = filterMode == 1,
+                onClick = { filterMode = 1 }
+            )
+            GlassFilterChip(
+                label = "⏳ Por Estrenar (Tráilers)",
+                selected = filterMode == 2,
+                onClick = { filterMode = 2 }
+            )
         }
 
-        item(key = "recent_releases_row") {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = "⚡ Estrenos Recientes (Listos para Reproducir)",
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 19.sp
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(recentReleases, key = { "rec_rel_${it.effectiveId}" }) { item ->
-                        CinePosterActionCard(
-                            item = item,
-                            medalNumber = null,
-                            onClick = { onOpenVodItem(item) },
-                            onAddWeekly = null
-                        )
-                    }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(
+                if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
+            ),
+            horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
+            verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
+            contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 96.dp),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            items(gridEntries, key = { "rel_up_grid_${filterMode}_${it.effectiveId}" }) { card ->
+                val upMatch = upcomingById[card.id]
+                val badge = when {
+                    card.rating.startsWith("Faltan") || card.rating == "¡Hoy!" -> card.rating
+                    card.rating.isNotBlank() -> "★ ${card.rating}"
+                    else -> card.year.takeIf { it.isNotBlank() }
                 }
+                TvAdaptiveCatalogPosterCard(
+                    title = card.title,
+                    posterUrl = card.posterUrl.ifBlank { card.backdropUrl },
+                    badgeText = badge,
+                    topStartBadgeText = if (upMatch != null) "TRÁILER" else card.year.take(4).takeIf { it.isNotBlank() },
+                    mobileSubtitle = upMatch?.releaseDateDisplay ?: card.year.ifBlank { card.genre },
+                    onClick = {
+                        if (upMatch != null) {
+                            if (upMatch.vodCard != null) {
+                                onOpenVodItem(upMatch.vodCard)
+                            } else {
+                                onWatchTrailer(upMatch.youtubeTrailerId, upMatch.title)
+                            }
+                        } else {
+                            onOpenVodItem(card)
+                        }
+                    }
+                )
             }
         }
     }
@@ -935,96 +845,25 @@ private fun ReleasesAndUpcomingSection(
 private fun CinePosterActionCard(
     item: VodCatalogCardItem,
     medalNumber: Int?,
+    isCarouselItem: Boolean = false,
     onClick: () -> Unit,
-    onAddWeekly: (() -> Unit)?,
-    modifier: Modifier = Modifier.width(154.dp)
+    onAddWeekly: (() -> Unit)?
 ) {
-    GlassFocusableCard(
-        onClick = onClick,
-        modifier = modifier
-    ) {
-        Column {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(216.dp)
-            ) {
-                MediaArtwork(
-                    imageUrl = item.posterUrl,
-                    title = item.title,
-                    modifier = Modifier.fillMaxSize()
-                )
-                if (medalNumber != null) {
-                    val medalBrush = when (medalNumber) {
-                        1 -> Brush.linearGradient(listOf(Color(0xFFF59E0B), Color(0xFFFDE047)))
-                        2 -> Brush.linearGradient(listOf(Color(0xFF94A3B8), Color(0xFFE2E8F0)))
-                        3 -> Brush.linearGradient(listOf(Color(0xFFB45309), Color(0xFFFBBF24)))
-                        else -> Brush.linearGradient(listOf(ZuekoViolet, ZuekoSky))
-                    }
-                    val textColor = if (medalNumber in 1..3) Color.Black else Color.White
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopStart)
-                            .padding(6.dp)
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(medalBrush)
-                            .padding(horizontal = 9.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = "#$medalNumber",
-                            color = textColor,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
-                if (item.rating.isNotBlank()) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.TopEnd)
-                            .padding(6.dp)
-                            .clip(RoundedCornerShape(6.dp))
-                            .background(ZuekoCyberGlass.copy(alpha = 0.88f))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    ) {
-                        Text(
-                            text = "★ ${item.rating}",
-                            color = ZuekoAmber,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.ExtraBold
-                        )
-                    }
-                }
-            }
-            Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-                Text(
-                    text = item.title,
-                    color = Color.White,
-                    fontSize = 12.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = item.year.ifBlank { item.mediaType.label },
-                        color = ZuekoTextSecondary,
-                        fontSize = 11.sp
-                    )
-                    if (onAddWeekly != null) {
-                        Text(
-                            text = "+ Semanal",
-                            color = ZuekoSky,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    }
-                }
-            }
-        }
-    }
+    val badge = item.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
+        ?: item.year.takeIf { it.isNotBlank() }
+    TvAdaptiveCatalogPosterCard(
+        title = item.title,
+        posterUrl = item.posterUrl.ifBlank { item.backdropUrl },
+        badgeText = badge,
+        medalNumber = medalNumber,
+        topStartBadgeText = if (medalNumber == null) item.year.takeIf { it.isNotBlank() && item.rating.isNotBlank() }?.take(4) else null,
+        mobileSubtitle = listOfNotNull(
+            item.year.takeIf { it.isNotBlank() },
+            if (onAddWeekly != null) "+ Lista Semanal" else null
+        ).joinToString(" • ").ifBlank { item.mediaType.label },
+        tvFixedWidth = if (isCarouselItem) TvVisualDensitySpec.TV_CAROUSEL_CARD_WIDTH_DP.dp else null,
+        mobileFixedWidth = if (isCarouselItem) 132.dp else null,
+        onClick = onClick
+    )
 }
+

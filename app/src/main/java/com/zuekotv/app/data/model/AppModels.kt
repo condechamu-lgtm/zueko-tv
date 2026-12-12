@@ -357,6 +357,28 @@ data class VodCatalogRow(
     val addonName: String = ""
 )
 
+/**
+ * v1.2.4: One Inicio row slot per browseable catalog declared in the `manifest.json` of EVERY active add-on.
+ * Built instantly from the Room-cached manifests (0 network); items are fetched lazily per viewport.
+ */
+@Immutable
+data class HomeCatalogSlot(
+    val key: String,
+    val addonId: Long,
+    val addonName: String,
+    val title: String,
+    val spec: AddonCatalogSpec
+)
+
+/** Lazy per-row load state for an Inicio catalog slot (placeholder while loading, 20-min freshness). */
+@Immutable
+data class HomeCatalogRowState(
+    val items: List<VodCatalogCardItem> = emptyList(),
+    val isLoading: Boolean = false,
+    val fetchedAtMs: Long = 0L,
+    val failed: Boolean = false
+)
+
 @Immutable
 data class VodEpisodeInfo(
     val episodeId: String,

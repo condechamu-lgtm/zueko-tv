@@ -32,6 +32,8 @@ import com.zuekotv.app.data.model.ExploreSubTab
 import com.zuekotv.app.data.model.ExternalSubtitleTrack
 import com.zuekotv.app.data.model.GroqMoodChip
 import com.zuekotv.app.data.model.HeroShowcaseItem
+import com.zuekotv.app.data.model.HomeCatalogRowState
+import com.zuekotv.app.data.model.HomeCatalogSlot
 import com.zuekotv.app.data.model.LowStorageTorrentPrompt
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.OrbitalRouletteMode
@@ -192,6 +194,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _homeAddonRows = MutableStateFlow<List<VodCatalogRow>>(emptyList())
     val homeAddonRows: StateFlow<List<VodCatalogRow>> = _homeAddonRows.asStateFlow()
 
+    // --- v1.2.4 Inicio: ALL catalogs of ALL active add-ons, lazily loaded per viewport ---
+    private val _homeCatalogSlots = MutableStateFlow<List<HomeCatalogSlot>>(emptyList())
+    val homeCatalogSlots: StateFlow<List<HomeCatalogSlot>> = _homeCatalogSlots.asStateFlow()
+
+    private val _homeCatalogRowStates = MutableStateFlow<Map<String, HomeCatalogRowState>>(emptyMap())
+    val homeCatalogRowStates: StateFlow<Map<String, HomeCatalogRowState>> = _homeCatalogRowStates.asStateFlow()
+
+    private var homeSlotAddonsById: Map<Long, VodAddonEntity> = emptyMap()
+    private val homeRowJobs = HashMap<String, Job>()
+    private val homeComposedRowKeys = LinkedHashSet<String>()
+
     private val _addonDiagnostics = MutableStateFlow<Map<Long, AddonDiagnosticResult>>(emptyMap())
     val addonDiagnostics: StateFlow<Map<Long, AddonDiagnosticResult>> = _addonDiagnostics.asStateFlow()
 
@@ -249,6 +262,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val canLoadMoreHub: StateFlow<Boolean> = _canLoadMoreHub.asStateFlow()
 
     private var hubFetchJob: Job? = null
+    private var hubFetchGeneration = 0
+    private var hubRawSkip = 0
 
     // --- Add-on `/configure` Dialog State ---
     private val _configuringAddon = MutableStateFlow<VodAddonEntity?>(null)
@@ -1017,13 +1032,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     val curSettings = runCatching { repo.settingsRepo.settingsFlow.first() }.getOrDefault(settings.value)
                     val activeAddons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
 
-                    // 1. Instant local cache hydrate (<5 ms, 0 network requests)
-                    val cachedHomeAddons = repo.vodEngine.readCachedHomeAddonRowsInstant(activeAddons)
-                    if (cachedHomeAddons.isNotEmpty()) {
-                        _homeAddonRows.value = cachedHomeAddons
-                    } else if (activeAddons.none { it.supportsCatalog }) {
-                        _homeAddonRows.value = emptyList()
-                    }
+                    // 1. Instant slot list for EVERY catalog of EVERY active add-on + local cache hydrate (0 network requests)
+                    val homeSlots = rebuildHomeCatalogSlots(activeAddons)
 
                     val cachedMovies = repo.vodEngine.readCachedCatalogRowsInstant(
                         mediaType = MediaType.MOVIE,
@@ -1045,18 +1055,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _seriesCatalogRows.value = cachedSeries
                     }
 
-                    // 2. Network fetch ONLY for Inicio-visible rows (max 1 primary catalog per Home addon; single trending row fallback if cache empty)
-                    if (activeAddons.any { it.supportsCatalog } && cachedHomeAddons.isEmpty()) {
-                        _homeAddonRows.value = runCatching {
-                            repo.vodEngine.loadHomeAddonRows(
-                                enabledAddons = activeAddons,
-                                forceRefresh = false,
-                                maxCatalogsPerAddon = 1
-                            )
-                        }.getOrDefault(cachedHomeAddons)
-                    }
-
-                    if (_movieCatalogRows.value.isEmpty() && _homeAddonRows.value.isEmpty()) {
+                    // 2. NO bulk catalog download here: each Inicio row requests its own page lazily when it
+                    //    approaches the viewport (requestHomeCatalogRow). Single trending fallback only without add-ons.
+                    if (_movieCatalogRows.value.isEmpty() && homeSlots.isEmpty() && _homeAddonRows.value.isEmpty()) {
                         val startupRow = runCatching {
                             repo.vodEngine.loadHomeStartupBaseRow(curSettings.tmdbApiKey, curSettings.hideBaseCatalog)
                         }.getOrDefault(emptyList())
@@ -1457,19 +1458,35 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Dedicated Add-on Hub Screen Actions ---
 
     fun openAddonHub(addon: VodAddonEntity) {
+        openAddonHubAtCatalog(addon, rawType = "", catalogId = "")
+    }
+
+    /**
+     * "Ver todo" from an Inicio row: opens the add-on hub directly on that exact catalog (falls back to the first one).
+     */
+    fun openAddonHubAtCatalog(addon: VodAddonEntity, rawType: String, catalogId: String) {
         val specs = VodCatalogAddonEngine.parseCatalogSpecs(addon.catalogSpecsJson)
             .filter { it.isBrowseable }
         _activeHubAddon.value = addon
         _hubCatalogSpecs.value = specs
-        val initialSpec = specs.firstOrNull()
+        val initialSpec = specs.firstOrNull { it.rawType == rawType && it.id == catalogId } ?: specs.firstOrNull()
         _selectedHubSpec.value = initialSpec
         val initialOpt = initialSpec?.defaultExtraVal.orEmpty()
         _selectedHubFilterOption.value = initialOpt
         _hubItems.value = emptyList()
         _canLoadMoreHub.value = false
+        hubRawSkip = 0
         if (initialSpec != null) {
             fetchHubPageInternal(addon, initialSpec, initialOpt, skip = 0, append = false)
         }
+    }
+
+    fun openHomeCatalogSeeAll(slotKey: String) {
+        val slot = _homeCatalogSlots.value.firstOrNull { it.key == slotKey } ?: return
+        val addon = homeSlotAddonsById[slot.addonId]
+            ?: enabledCatalogAddons.value.firstOrNull { it.id == slot.addonId }
+            ?: return
+        openAddonHubAtCatalog(addon, slot.spec.rawType, slot.spec.id)
     }
 
     fun selectHubSpec(spec: AddonCatalogSpec) {
@@ -1478,6 +1495,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val initialOpt = spec.defaultExtraVal
         _selectedHubFilterOption.value = initialOpt
         _hubItems.value = emptyList()
+        _canLoadMoreHub.value = false
+        hubRawSkip = 0
         fetchHubPageInternal(addon, spec, initialOpt, skip = 0, append = false)
     }
 
@@ -1486,6 +1505,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val spec = _selectedHubSpec.value ?: return
         _selectedHubFilterOption.value = option
         _hubItems.value = emptyList()
+        _canLoadMoreHub.value = false
+        hubRawSkip = 0
         fetchHubPageInternal(addon, spec, option, skip = 0, append = false)
     }
 
@@ -1493,8 +1514,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val addon = _activeHubAddon.value ?: return
         val spec = _selectedHubSpec.value ?: return
         if (_isLoadingHub.value || _isLoadingMoreHub.value || !_canLoadMoreHub.value) return
-        val currentSkip = _hubItems.value.size
-        fetchHubPageInternal(addon, spec, _selectedHubFilterOption.value, skip = currentSkip, append = true)
+        // Stremio `skip` = number of RAW items already served by the add-on (not the de-duplicated UI count)
+        val nextSkip = hubRawSkip.coerceAtLeast(_hubItems.value.size)
+        fetchHubPageInternal(addon, spec, _selectedHubFilterOption.value, skip = nextSkip, append = true)
     }
 
     private fun fetchHubPageInternal(
@@ -1505,22 +1527,30 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         append: Boolean
     ) {
         hubFetchJob?.cancel()
-        if (append) _isLoadingMoreHub.value = true else _isLoadingHub.value = true
+        // Always reset both flags first so a cancelled append can never leave pagination stuck forever
+        _isLoadingMoreHub.value = append
+        _isLoadingHub.value = !append
+        val generation = ++hubFetchGeneration
 
         hubFetchJob = viewModelScope.launch {
-            val page = runCatching {
+            val result = runCatching {
                 repo.vodEngine.fetchAddonCatalogPage(addon, spec, filterOption, skip)
-            }.getOrDefault(emptyList())
+            }
+            if (generation != hubFetchGeneration) return@launch // superseded by a newer catalog/filter/page
+            val page = result.getOrDefault(emptyList())
 
             if (append) {
                 val existingIds = _hubItems.value.map { it.primaryMetaId }.toHashSet()
                 val fresh = page.filter { existingIds.add(it.primaryMetaId) }
                 _hubItems.value = _hubItems.value + fresh
-                _canLoadMoreHub.value = spec.supportsSkip && fresh.isNotEmpty() && page.size >= 8
+                hubRawSkip = skip + page.size
+                _canLoadMoreHub.value = VodCatalogAddonEngine.shouldContinueStremioPaging(page.size, fresh.size)
                 _isLoadingMoreHub.value = false
             } else {
-                _hubItems.value = page
-                _canLoadMoreHub.value = spec.supportsSkip && page.size >= 10
+                val unique = page.distinctBy { it.primaryMetaId }
+                _hubItems.value = unique
+                hubRawSkip = page.size
+                _canLoadMoreHub.value = VodCatalogAddonEngine.shouldContinueStremioPaging(page.size, unique.size)
                 _isLoadingHub.value = false
             }
         }
@@ -1528,10 +1558,126 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closeAddonHub() {
         hubFetchJob?.cancel()
+        hubFetchGeneration++
         _activeHubAddon.value = null
         _hubCatalogSpecs.value = emptyList()
         _selectedHubSpec.value = null
         _hubItems.value = emptyList()
+        _isLoadingHub.value = false
+        _isLoadingMoreHub.value = false
+        _canLoadMoreHub.value = false
+        hubRawSkip = 0
+    }
+
+    // --- v1.2.4 Lazy Inicio Catalog Rows (viewport-driven, semaphore-limited in the engine) ---
+
+    /**
+     * Rebuilds the full Inicio slot list from Room-cached manifests (0 network) and hydrates any cached items.
+     * Returns the new slot list.
+     */
+    private suspend fun rebuildHomeCatalogSlots(activeAddons: List<VodAddonEntity>): List<HomeCatalogSlot> {
+        val catalogAddons = activeAddons.filter { it.isEnabled && it.supportsCatalog }
+        val slots = VodCatalogAddonEngine.buildHomeCatalogSlots(catalogAddons)
+        val addonsById = catalogAddons.associateBy { it.id }
+        homeSlotAddonsById = addonsById
+
+        val validKeys = slots.map { it.key }.toHashSet()
+        homeRowJobs.keys.filter { it !in validKeys }.forEach { homeRowJobs.remove(it)?.cancel() }
+
+        val hydrated = runCatching { repo.vodEngine.readHomeCatalogRowsInstant(slots, addonsById) }
+            .getOrDefault(emptyMap())
+        val previous = _homeCatalogRowStates.value
+        val merged = HashMap<String, HomeCatalogRowState>(slots.size)
+        for (slot in slots) {
+            val prev = previous[slot.key]
+            val cached = hydrated[slot.key]
+            when {
+                prev != null && prev.items.isNotEmpty() && (cached == null || prev.fetchedAtMs >= cached.first) ->
+                    merged[slot.key] = prev.copy(isLoading = homeRowJobs[slot.key]?.isActive == true)
+                cached != null -> merged[slot.key] = HomeCatalogRowState(
+                    items = StremioM3uSeparationGuard.enforcePureStremioCards(cached.second.items),
+                    isLoading = false,
+                    fetchedAtMs = cached.first
+                )
+            }
+        }
+        _homeCatalogSlots.value = slots
+        _homeCatalogRowStates.value = merged
+        publishLoadedHomeAddonRows()
+        return slots
+    }
+
+    /** Called by each Inicio row's `LaunchedEffect` when it enters (or approaches) the viewport. */
+    fun requestHomeCatalogRow(slotKey: String) {
+        homeComposedRowKeys.add(slotKey)
+        val slots = _homeCatalogSlots.value
+        val idx = slots.indexOfFirst { it.key == slotKey }
+        if (idx < 0) return
+        loadHomeSlotIfNeeded(slots[idx])
+        // Bounded look-ahead: preload at most HOME_ROW_PREFETCH_AHEAD rows below the requested one
+        for (ahead in 1..VodCatalogAddonEngine.HOME_ROW_PREFETCH_AHEAD) {
+            slots.getOrNull(idx + ahead)?.let { loadHomeSlotIfNeeded(it) }
+        }
+    }
+
+    /** Called when an Inicio row leaves composition (scrolled far away). */
+    fun releaseHomeCatalogRow(slotKey: String) {
+        homeComposedRowKeys.remove(slotKey)
+    }
+
+    private fun loadHomeSlotIfNeeded(slot: HomeCatalogSlot, force: Boolean = false) {
+        if (homeRowJobs[slot.key]?.isActive == true) return
+        val current = _homeCatalogRowStates.value[slot.key]
+        val now = System.currentTimeMillis()
+        if (!force && current != null && current.fetchedAtMs > 0L &&
+            now - current.fetchedAtMs in 0L..VodCatalogAddonEngine.HOME_ROW_CACHE_TTL_MS
+        ) return
+        if (!force && current != null && current.failed && current.items.isEmpty() &&
+            now - current.fetchedAtMs in 0L..VodCatalogAddonEngine.HOME_ROW_FAILED_RETRY_MS
+        ) return
+        val addon = homeSlotAddonsById[slot.addonId] ?: return
+
+        updateHomeRowState(slot.key) { (it ?: HomeCatalogRowState()).copy(isLoading = true) }
+        homeRowJobs[slot.key] = viewModelScope.launch {
+            val result = runCatching { repo.vodEngine.fetchHomeCatalogRow(addon, slot, forceRefresh = force) }.getOrNull()
+            val row = result?.row
+            if (_homeCatalogSlots.value.none { it.key == slot.key }) return@launch // slot removed meanwhile
+            updateHomeRowState(slot.key) { prev ->
+                val items = row?.items?.let { StremioM3uSeparationGuard.enforcePureStremioCards(it) }.orEmpty()
+                if (items.isNotEmpty()) {
+                    HomeCatalogRowState(items = items, isLoading = false, fetchedAtMs = result?.fetchedAtMs ?: System.currentTimeMillis())
+                } else {
+                    HomeCatalogRowState(
+                        items = prev?.items.orEmpty(),
+                        isLoading = false,
+                        fetchedAtMs = if (prev?.items.isNullOrEmpty()) System.currentTimeMillis() else (prev?.fetchedAtMs ?: 0L),
+                        failed = prev?.items.isNullOrEmpty()
+                    )
+                }
+            }
+            publishLoadedHomeAddonRows()
+        }
+    }
+
+    private inline fun updateHomeRowState(key: String, transform: (HomeCatalogRowState?) -> HomeCatalogRowState) {
+        val cur = _homeCatalogRowStates.value
+        _homeCatalogRowStates.value = HashMap(cur).apply { put(key, transform(cur[key])) }
+    }
+
+    /** Keeps `homeAddonRows` (Hero, Para ti hoy, Semana Zueko, Rankings) fed with the rows loaded so far, in slot order. */
+    private fun publishLoadedHomeAddonRows() {
+        val states = _homeCatalogRowStates.value
+        _homeAddonRows.value = _homeCatalogSlots.value.mapNotNull { slot ->
+            val items = states[slot.key]?.items.orEmpty()
+            if (items.isEmpty()) null else VodCatalogRow(
+                rowId = slot.key,
+                title = slot.title,
+                items = items,
+                isAddonRow = true,
+                addonId = slot.addonId,
+                addonName = slot.addonName
+            )
+        }
     }
 
     // --- Add-on `/configure` & Ordering ---
@@ -1590,17 +1736,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         moviesFullCatalogLoaded = false
         seriesFullCatalogLoaded = false
         val activeAddons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
-        _homeAddonRows.value = if (activeAddons.any { it.supportsCatalog }) {
-            runCatching {
-                repo.vodEngine.loadHomeAddonRows(
-                    enabledAddons = activeAddons,
-                    forceRefresh = true,
-                    maxCatalogsPerAddon = 1
-                )
-            }.getOrDefault(emptyList())
-        } else {
-            emptyList()
+        // v1.2.4: rebuild ALL Inicio slots instantly, mark them stale and refresh ONLY the rows currently on screen
+        repo.vodEngine.clearHomeCatalogRowMemoryCache()
+        homeRowJobs.values.forEach { it.cancel() }
+        homeRowJobs.clear()
+        val slots = rebuildHomeCatalogSlots(activeAddons)
+        _homeCatalogRowStates.value = _homeCatalogRowStates.value.mapValues { (_, st) ->
+            st.copy(fetchedAtMs = 0L, isLoading = false, failed = false)
         }
+        slots.filter { it.key in homeComposedRowKeys }.forEach { loadHomeSlotIfNeeded(it, force = true) }
         ensureActiveTabDataLoaded(_currentDestination.value, _cineProSubTab.value)
     }
 

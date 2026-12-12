@@ -37,6 +37,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
@@ -130,6 +131,11 @@ fun HomeScreen(
     catalogAddons: List<VodAddonEntity>,
     homeAddonRows: List<VodCatalogRow>,
     onOpenAddonHub: (VodAddonEntity) -> Unit,
+    homeCatalogSlots: List<com.zuekotv.app.data.model.HomeCatalogSlot> = emptyList(),
+    homeCatalogRowStates: Map<String, com.zuekotv.app.data.model.HomeCatalogRowState> = emptyMap(),
+    onRequestHomeCatalogRow: (String) -> Unit = {},
+    onReleaseHomeCatalogRow: (String) -> Unit = {},
+    onOpenHomeCatalogSeeAll: (String) -> Unit = {},
     continueWatching: List<WatchProgressEntity>,
     vodWatchlist: List<VodWatchlistEntity>,
     weeklyPlanItems: List<com.zuekotv.app.data.local.WeeklyPlanItemEntity> = emptyList(),
@@ -162,9 +168,6 @@ fun HomeScreen(
     }
     val pureTodayPicks = remember(todayForYouPicks) {
         com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioTodayPicks(todayForYouPicks)
-    }
-    val pureHomeAddonRows = remember(homeAddonRows) {
-        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioRows(homeAddonRows)
     }
     val pureVodSearch = remember(vodCatalogSearchResults) {
         com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(vodCatalogSearchResults)
@@ -1137,12 +1140,23 @@ fun HomeScreen(
             }
         }
 
-        // 8. Automatic Pure Stremio Addon Catalog Rows (17.dp header + 103.dp posters + 18.dp 1-line title -> 3+ complete rows visible at once!)
-        if (pureHomeAddonRows.isNotEmpty()) {
-            items(pureHomeAddonRows, key = { "home_row_${it.rowId}" }) { row ->
-                val matchingAddon = remember(row.addonId, catalogAddons) {
-                    catalogAddons.firstOrNull { it.id == row.addonId }
+        // 8. v1.2.4: ALL catalogs of ALL active add-ons (one row per manifest catalog, NO cap), lazily fetched per viewport.
+        //    Each row requests its page only when it is composed (visible / 1 row of look-ahead); light placeholders meanwhile.
+        if (homeCatalogSlots.isNotEmpty()) {
+            items(
+                items = homeCatalogSlots,
+                key = { "home_row_${it.key}" },
+                contentType = { "home_addon_catalog_row" }
+            ) { slot ->
+                val rowState = homeCatalogRowStates[slot.key]
+                LaunchedEffect(slot.key) {
+                    onRequestHomeCatalogRow(slot.key)
                 }
+                DisposableEffect(slot.key) {
+                    onDispose { onReleaseHomeCatalogRow(slot.key) }
+                }
+                val rowItems = rowState?.items.orEmpty()
+                val showEmptyNotice = rowItems.isEmpty() && rowState?.failed == true && !rowState.isLoading
                 Column(
                     verticalArrangement = Arrangement.spacedBy(
                         if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
@@ -1179,7 +1193,7 @@ fun HomeScreen(
                                 )
                             }
                             Text(
-                                text = row.title,
+                                text = slot.title,
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = if (isTv) TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp else 16.sp,
@@ -1188,32 +1202,51 @@ fun HomeScreen(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
-                        if (matchingAddon != null) {
-                            if (isTv) {
-                                TvSlimInlineHeaderPill(
-                                    label = "Ver todo",
-                                    onClick = { onOpenAddonHub(matchingAddon) }
-                                )
-                            } else {
-                                GlassFilterChip(
-                                    label = "Ver todo",
-                                    selected = false,
-                                    onClick = { onOpenAddonHub(matchingAddon) }
-                                )
-                            }
+                        if (isTv) {
+                            TvSlimInlineHeaderPill(
+                                label = "Ver todo",
+                                onClick = { onOpenHomeCatalogSeeAll(slot.key) }
+                            )
+                        } else {
+                            GlassFilterChip(
+                                label = "Ver todo",
+                                selected = false,
+                                onClick = { onOpenHomeCatalogSeeAll(slot.key) }
+                            )
                         }
                     }
 
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
-                    ) {
-                        items(row.items, key = { "${row.rowId}_${it.primaryMetaId}" }) { item ->
-                            CompactVodCatalogCard(
-                                card = item,
-                                isTv = isTv,
-                                onClick = { onOpenVodCatalogItem(item) }
-                            )
+                    if (showEmptyNotice) {
+                        Text(
+                            text = "Este catálogo no devolvió títulos por ahora. Usa \"Ver todo\" para explorarlo.",
+                            color = ZuekoTextMuted,
+                            fontSize = if (isTv) 11.sp else 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        )
+                    } else {
+                        // Index-based keys + a SINGLE card call site: the focused placeholder is reused in place by the
+                        // real card when the page arrives, so D-Pad focus never gets lost while a row is loading.
+                        val displayCount = if (rowItems.isNotEmpty()) rowItems.size else HOME_ROW_PLACEHOLDER_COUNT
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
+                        ) {
+                            items(
+                                count = displayCount,
+                                key = { idx -> "${slot.key}_$idx" },
+                                contentType = { "home_catalog_card" }
+                            ) { idx ->
+                                val card = rowItems.getOrNull(idx) ?: HomeRowPlaceholderCard
+                                CompactVodCatalogCard(
+                                    card = card,
+                                    isTv = isTv,
+                                    onClick = {
+                                        if (card !== HomeRowPlaceholderCard) onOpenVodCatalogItem(card)
+                                    }
+                                )
+                            }
                         }
                     }
                 }
@@ -1577,6 +1610,16 @@ private fun VodWatchlistHomeCard(
         onClick = onClick
     )
 }
+
+private const val HOME_ROW_PLACEHOLDER_COUNT = 8
+
+/** Lightweight non-network placeholder (blank poster -> no Coil request) shown while an Inicio row loads. */
+private val HomeRowPlaceholderCard = VodCatalogCardItem(
+    id = "",
+    mediaType = com.zuekotv.app.data.model.MediaType.MOVIE,
+    title = "Cargando…",
+    posterUrl = ""
+)
 
 @Composable
 private fun CompactVodCatalogCard(

@@ -936,6 +936,8 @@ private fun HomeDestinationPane(
 
     val enabledCatalogAddons by viewModel.enabledCatalogAddons.collectAsStateWithLifecycle()
     val homeAddonRows by viewModel.homeAddonRows.collectAsStateWithLifecycle()
+    val homeCatalogSlots by viewModel.homeCatalogSlots.collectAsStateWithLifecycle()
+    val homeCatalogRowStates by viewModel.homeCatalogRowStates.collectAsStateWithLifecycle()
     val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
     val vodWatchlist by viewModel.vodWatchlist.collectAsStateWithLifecycle()
     val weeklyPlanItems by viewModel.weeklyPlanItems.collectAsStateWithLifecycle()
@@ -976,6 +978,11 @@ private fun HomeDestinationPane(
         catalogAddons = enabledCatalogAddons,
         homeAddonRows = homeAddonRows,
         onOpenAddonHub = { viewModel.openAddonHub(it) },
+        homeCatalogSlots = homeCatalogSlots,
+        homeCatalogRowStates = homeCatalogRowStates,
+        onRequestHomeCatalogRow = { viewModel.requestHomeCatalogRow(it) },
+        onReleaseHomeCatalogRow = { viewModel.releaseHomeCatalogRow(it) },
+        onOpenHomeCatalogSeeAll = { viewModel.openHomeCatalogSeeAll(it) },
         continueWatching = continueWatching,
         vodWatchlist = vodWatchlist,
         weeklyPlanItems = weeklyPlanItems,

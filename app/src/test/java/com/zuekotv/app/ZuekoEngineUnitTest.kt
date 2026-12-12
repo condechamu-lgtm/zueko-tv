@@ -1346,7 +1346,7 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(15, BuildConfig.VERSION_CODE)
+        assertEquals(16, BuildConfig.VERSION_CODE)
         assertEquals("1.2.4", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
@@ -1711,5 +1711,209 @@ class ZuekoEngineUnitTest {
         assertEquals(3, summary.aliveCount)
         assertEquals(setOf("ch_dead_1", "ch_dead_2", "ch_dead_timeout"), summary.deadStreamKeys.toSet())
     }
-}
 
+    // --- v1.2.4: ALL catalogs of ALL add-ons on Inicio + Stremio `skip` paginator + strict M3U separation ---
+
+    private fun buildTestManifest(id: String, name: String, catalogsJson: List<String>): String = """
+        {
+          "id": "$id",
+          "name": "$name",
+          "resources": ["catalog", "meta", "stream"],
+          "types": ["movie", "series"],
+          "catalogs": [${catalogsJson.joinToString(",")}]
+        }
+    """.trimIndent()
+
+    @Test
+    fun homeCatalogSlots_mapAllNonSearchCatalogsOfAllAddons_withoutArtificialCap() {
+        val engine = com.zuekotv.app.data.stremio.VodCatalogAddonEngine
+
+        // Addon Latam: 2 browseable catalogs
+        val latamCatalogs = listOf(
+            """{ "type": "movie", "id": "latam_movies", "name": "Películas Latino" }""",
+            """{ "type": "series", "id": "latam_series", "name": "Series Latino" }"""
+        )
+        // Streaming Catalogs: 18 browseable catalogs (9 services x movie/series, same names -> disambiguated)
+        //                     + 1 catalog with mandatory search (must be skipped)
+        val services = listOf("Netflix", "Disney+", "HBO Max", "Prime Video", "Apple TV+", "Paramount+", "Star+", "Crunchyroll", "Vix")
+        val streamingCatalogs = services.flatMap { svc ->
+            val sid = svc.lowercase().replace(Regex("[^a-z]"), "")
+            listOf(
+                """{ "type": "movie", "id": "${sid}_mov", "name": "$svc", "extra": [{ "name": "skip" }] }""",
+                """{ "type": "series", "id": "${sid}_ser", "name": "$svc", "extra": [{ "name": "skip" }] }"""
+            )
+        } + """{ "type": "movie", "id": "stream_search", "name": "Buscar", "extra": [{ "name": "search", "isRequired": true }] }"""
+        // NoTorrent: 7 browseable catalogs (one with optional search + one with required genre options) + search-only
+        val noTorrentCatalogs = (1..5).map { n ->
+            """{ "type": "movie", "id": "nt_movie_$n", "name": "NT Cine $n" }"""
+        } + listOf(
+            """{ "type": "series", "id": "nt_series_top", "name": "NT Series Top", "extra": [{ "name": "search", "isRequired": false }] }""",
+            """{ "type": "movie", "id": "nt_genre", "name": "NT Géneros", "extra": [{ "name": "genre", "isRequired": true, "options": ["Acción", "Drama"] }] }""",
+            """{ "type": "series", "id": "nt_search_only", "name": "NT Buscar", "extraRequired": ["search"], "extraSupported": ["search"] }"""
+        )
+
+        val latam = engine.parseManifestJsonToEntity(
+            "https://latam.example.org/manifest.json",
+            buildTestManifest("org.addon.latam", "Addon Latam", latamCatalogs)
+        ).copy(id = 11L, sortOrder = 0, installedAt = 1L)
+        val streaming = engine.parseManifestJsonToEntity(
+            "https://streaming.example.org/cfg/manifest.json",
+            buildTestManifest("org.streaming.catalogs", "Streaming Catalogs", streamingCatalogs)
+        ).copy(id = 12L, sortOrder = 1, installedAt = 2L)
+        val noTorrent = engine.parseManifestJsonToEntity(
+            "https://notorrent.example.org/manifest.json",
+            buildTestManifest("org.notorrent", "NoTorrent", noTorrentCatalogs)
+        ).copy(id = 13L, sortOrder = 2, installedAt = 3L)
+        val disabled = engine.parseManifestJsonToEntity(
+            "https://disabled.example.org/manifest.json",
+            buildTestManifest("org.disabled", "Disabled Addon", latamCatalogs)
+        ).copy(id = 14L, sortOrder = 3, isEnabled = false)
+
+        // Shuffled input order -> output must follow the user's add-on sortOrder
+        val slots = engine.buildHomeCatalogSlots(listOf(noTorrent, disabled, streaming, latam))
+
+        // 2 + 18 + 7 = 27 rows: 100% of the non-search catalogs, no .take(1) / .take(2) cap
+        assertEquals(27, slots.size)
+        assertEquals(2, slots.count { it.addonId == 11L })
+        assertEquals(18, slots.count { it.addonId == 12L })
+        assertEquals(7, slots.count { it.addonId == 13L })
+        assertTrue(slots.none { it.addonId == 14L })
+
+        // Mandatory-search catalogs are the ONLY ones omitted
+        assertTrue(slots.none { it.spec.id == "stream_search" || it.spec.id == "nt_search_only" })
+        assertTrue(slots.any { it.spec.id == "nt_series_top" }) // optional search is still a browseable row
+        assertEquals("Acción", slots.first { it.spec.id == "nt_genre" }.spec.defaultExtraVal)
+
+        // Order: Addon Latam -> Streaming Catalogs -> NoTorrent, manifest order preserved inside each add-on
+        assertEquals(listOf("latam_movies", "latam_series"), slots.take(2).map { it.spec.id })
+        assertEquals("netflix_mov", slots[2].spec.id)
+        assertEquals("nt_movie_1", slots[20].spec.id)
+
+        // Headers "[Add-on] · [Catálogo]" with type disambiguation for repeated catalog names
+        assertEquals("Addon Latam · Películas Latino", slots[0].title)
+        assertEquals("Streaming Catalogs · Netflix (Películas)", slots[2].title)
+        assertEquals("Streaming Catalogs · Netflix (Series)", slots[3].title)
+        assertEquals("NoTorrent · NT Cine 1", slots[20].title)
+
+        // Stable, unique LazyColumn keys compatible with the legacy rowId scheme
+        assertEquals(slots.size, slots.map { it.key }.toSet().size)
+        assertEquals("addon_11_movie_latam_movies", slots[0].key)
+
+        // A brand-new add-on added later appears automatically with ALL its catalogs
+        val newAddon = engine.parseManifestJsonToEntity(
+            "https://nuevo.example.org/manifest.json",
+            buildTestManifest(
+                "org.nuevo", "Addon Nuevo",
+                (1..4).map { """{ "type": "movie", "id": "nuevo_$it", "name": "Nuevo $it" }""" }
+            )
+        ).copy(id = 15L, sortOrder = 4, installedAt = 4L)
+        assertEquals(31, engine.buildHomeCatalogSlots(listOf(latam, streaming, noTorrent, newAddon)).size)
+
+        // Lazy-load guard rails: semaphore of 3, 4s timeout, 20-min cache, bounded 1-row look-ahead
+        assertEquals(3, engine.HOME_ROW_MAX_CONCURRENCY)
+        assertEquals(4_000L, engine.HOME_ROW_TIMEOUT_MS)
+        assertEquals(20L * 60_000L, engine.HOME_ROW_CACHE_TTL_MS)
+        assertTrue(engine.HOME_ROW_PREFETCH_AHEAD in 1..2)
+    }
+
+    @Test
+    fun stremioSkipPaginator_buildsStandardCatalogPageUrls() {
+        val engine = com.zuekotv.app.data.stremio.VodCatalogAddonEngine
+        val plainSpec = com.zuekotv.app.data.model.AddonCatalogSpec(rawType = "movie", id = "top", name = "Top")
+        val base = "https://addon.example.org/cfg123/"
+
+        // Page 0 -> no extra segment
+        assertEquals(
+            "https://addon.example.org/cfg123/catalog/movie/top.json",
+            engine.buildAddonCatalogPageUrl(base, plainSpec, skip = 0)
+        )
+        // Standard Stremio pagination `/catalog/{type}/{id}/skip={N}.json`
+        assertEquals(
+            "https://addon.example.org/cfg123/catalog/movie/top/skip=20.json",
+            engine.buildAddonCatalogPageUrl(base, plainSpec, skip = 20)
+        )
+        assertEquals(
+            "https://addon.example.org/cfg123/catalog/movie/top/skip=100.json",
+            engine.buildAddonCatalogPageUrl(base, plainSpec, skip = 100)
+        )
+
+        // Selected genre filter + skip (UTF-8, %20 for spaces, never +)
+        val genreSpec = plainSpec.copy(id = "popular", filterExtraKey = "genre", filterOptions = listOf("Acción", "Ciencia Ficción"))
+        assertEquals("genre=Acci%C3%B3n&skip=40", engine.buildPagedCatalogExtraSegment(genreSpec, "Acción", 40))
+        assertEquals(
+            "https://addon.example.org/cfg123/catalog/movie/popular/genre=Ciencia%20Ficci%C3%B3n&skip=60.json",
+            engine.buildAddonCatalogPageUrl(base, genreSpec, "Ciencia Ficción", 60)
+        )
+
+        // Required extra default (e.g. MCU phase) is always sent, then skip
+        val requiredSpec = com.zuekotv.app.data.model.AddonCatalogSpec(
+            rawType = "Marvel", id = "mcu_release", name = "MCU",
+            defaultExtraKey = "genre", defaultExtraVal = "Phase 1"
+        )
+        assertEquals(
+            "https://addon.example.org/cfg123/catalog/Marvel/mcu_release/genre=Phase%201&skip=20.json",
+            engine.buildAddonCatalogPageUrl(base, requiredSpec, skip = 20)
+        )
+
+        // Paging continues while the add-on returns NEW items; stops on empty or fully duplicated pages
+        assertTrue(engine.shouldContinueStremioPaging(rawPageSize = 20, newUniqueItems = 20))
+        assertTrue(engine.shouldContinueStremioPaging(rawPageSize = 7, newUniqueItems = 3))
+        assertFalse(engine.shouldContinueStremioPaging(rawPageSize = 0, newUniqueItems = 0))
+        assertFalse(engine.shouldContinueStremioPaging(rawPageSize = 20, newUniqueItems = 0))
+    }
+
+    @Test
+    fun homeCatalogEngine_keepsStrictM3uVsStremioSeparation() {
+        val engine = com.zuekotv.app.data.stremio.VodCatalogAddonEngine
+        val guard = com.zuekotv.app.util.StremioM3uSeparationGuard
+
+        // Only Stremio add-ons (VodAddonEntity with catalogs) can ever produce Inicio catalog rows
+        val stremioAddon = engine.parseManifestJsonToEntity(
+            "https://latam.example.org/manifest.json",
+            buildTestManifest(
+                "org.addon.latam", "Addon Latam",
+                listOf("""{ "type": "movie", "id": "latam_movies", "name": "Películas Latino" }""")
+            )
+        ).copy(id = 21L)
+        val streamOnlyAddon = stremioAddon.copy(id = 22L, name = "Solo Streams", supportsCatalog = false)
+        val slots = engine.buildHomeCatalogSlots(listOf(stremioAddon, streamOnlyAddon))
+        assertEquals(1, slots.size)
+        assertTrue(slots.all { it.key.startsWith("addon_") && it.addonId == 21L })
+
+        // A misbehaving add-on page leaking M3U / live IPTV items is purified before reaching Inicio
+        val page = engine.parseStremioMetasJson(
+            raw = """
+                {
+                  "metas": [
+                    { "id": "tt15239678", "type": "movie", "name": "Dune: Parte Dos", "poster": "https://img.example.org/d.jpg" },
+                    { "id": "m3u_stream_7", "type": "movie", "name": "Película M3U Filtrada", "poster": "https://iptv.example.org/p.jpg" },
+                    { "id": "kitsu:43806", "type": "series", "name": "Solo Leveling", "poster": "https://img.example.org/s.jpg" },
+                    { "id": "canal_1", "type": "iptv", "name": "Canal IPTV", "poster": "https://iptv.example.org/c.jpg" }
+                  ]
+                }
+            """.trimIndent(),
+            defaultMediaType = MediaType.MOVIE,
+            rawCatalogType = "movie",
+            sourceAddonId = 21L,
+            sourceAddonName = "Addon Latam"
+        )
+        val pureItems = guard.enforcePureStremioCards(page)
+        assertEquals(listOf("tt15239678", "kitsu:43806"), pureItems.map { it.id })
+
+        val homeRows = guard.enforcePureStremioRows(
+            listOf(
+                com.zuekotv.app.data.model.VodCatalogRow(
+                    rowId = slots.first().key,
+                    title = slots.first().title,
+                    items = page,
+                    isAddonRow = true,
+                    addonId = 21L,
+                    addonName = "Addon Latam"
+                )
+            )
+        )
+        assertEquals(1, homeRows.size)
+        assertTrue(homeRows.first().items.none { guard.isM3uContaminatedCard(it) })
+        assertTrue(homeRows.first().items.none { it.mediaType == MediaType.LIVE })
+    }
+}

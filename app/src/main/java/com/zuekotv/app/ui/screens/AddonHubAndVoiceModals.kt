@@ -100,13 +100,44 @@ import com.zuekotv.app.ui.theme.ZuekoTextMuted
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoViolet
 import kotlinx.coroutines.delay
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.gestures.BringIntoViewSpec
+import androidx.compose.foundation.gestures.LocalBringIntoViewSpec
+import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.ExperimentalComposeUiApi
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import kotlinx.coroutines.launch
 
 /**
  * Dedicated Stremio-style Add-on Hub screen:
  * Displays all browseable catalogs of an installed add-on, category/genre filter chips (`extra.options`),
- * and automatic infinite pagination (`skip`).
+ * and automatic infinite pagination (Stremio `skip`).
+ *
+ * v1.2.4 D-Pad fixes (Android TV):
+ * - Focus is trapped inside the hub (`focusGroup` + `exit = Cancel`) so arrows never leak to the Inicio screen
+ *   or side rail rendered underneath this sheet.
+ * - Chips -> Down -> first grid card; first grid row -> Up -> selected chip.
+ * - Persistent `LazyGridState` in `Modifier.weight(1f).fillMaxSize()`; every focused card is centered with a
+ *   `BringIntoViewRequester` + centered `BringIntoViewSpec` (and `animateScrollToItem` fallback).
+ * - 24.dp horizontal safe margin on TV (overscan) so "Volver" and the first chip are never clipped.
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalComposeUiApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun AddonHubScreenModal(
     addon: VodAddonEntity,
@@ -129,7 +160,17 @@ fun AddonHubScreenModal(
     val isTv = LocalIsTvDevice.current
     val dynAccent = LocalDynamicAccentColor.current
     val gridState = rememberLazyGridState()
+    val chipsState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
     val backFocusRequester = remember { FocusRequester() }
+    val selectedChipRequester = remember { FocusRequester() }
+    val firstChipRequester = remember { FocusRequester() }
+    val firstCardRequester = remember { FocusRequester() }
+    val gridColumns = if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
+    val latestCanLoadMore by rememberUpdatedState(canLoadMore)
+    val latestIsLoading by rememberUpdatedState(isLoading || isLoadingMore)
+    val latestOnLoadMore by rememberUpdatedState(onLoadMore)
+    val latestItemsCount by rememberUpdatedState(items.size)
 
     LaunchedEffect(addon.id) {
         if (isTv) {
@@ -138,12 +179,19 @@ fun AddonHubScreenModal(
         }
     }
 
+    // New catalog / filter -> grid restarts at the top and the selected chip is scrolled into view
+    LaunchedEffect(selectedSpec?.rawType, selectedSpec?.id, selectedFilterOption) {
+        runCatching { gridState.scrollToItem(0) }
+        val chipIdx = catalogSpecs.indexOfFirst { it.id == selectedSpec?.id && it.rawType == selectedSpec?.rawType }
+        if (chipIdx > 0) runCatching { chipsState.scrollToItem(chipIdx) }
+    }
+
     val shouldTriggerPagination by remember {
         derivedStateOf {
             val layoutInfo = gridState.layoutInfo
             val total = layoutInfo.totalItemsCount
             val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
-            total >= 12 && lastVisible >= total - 6
+            total > 0 && lastVisible >= total - (gridColumns * 2)
         }
     }
 
@@ -153,17 +201,46 @@ fun AddonHubScreenModal(
         }
     }
 
+    /** Chips -> Down: always land on the FIRST grid card (scrolling the grid back to the top if needed). */
+    fun focusFirstGridCard(): Boolean {
+        if (latestItemsCount <= 0) return false
+        scope.launch {
+            val firstVisible = gridState.layoutInfo.visibleItemsInfo.firstOrNull()?.index ?: 0
+            if (firstVisible != 0) {
+                runCatching { gridState.animateScrollToItem(0) }
+                withFrameNanos { }
+            }
+            runCatching { firstCardRequester.requestFocus() }
+        }
+        return true
+    }
+
+    /** First grid row -> Up: back to the selected chip (fallback: first chip, then "Volver"). */
+    fun focusChipsStrip(): Boolean {
+        return runCatching { selectedChipRequester.requestFocus() }.isSuccess ||
+            runCatching { firstChipRequester.requestFocus() }.isSuccess ||
+            runCatching { backFocusRequester.requestFocus() }.isSuccess
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(ZuekoSpaceDark.copy(alpha = 0.96f))
             .windowInsetsPadding(WindowInsets.systemBars)
+            // Trap D-Pad focus inside the hub sheet (the Inicio screen + side rail stay composed underneath)
+            .focusProperties {
+                exit = { direction ->
+                    if (direction == FocusDirection.Exit) FocusRequester.Default else FocusRequester.Cancel
+                }
+            }
+            .focusGroup()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(
-                    horizontal = if (isTv) 14.dp else 16.dp,
+                    // TV overscan-safe margin: "Volver" and the first chip are never clipped on the left edge
+                    horizontal = if (isTv) 24.dp else 16.dp,
                     vertical = if (isTv) 4.dp else 10.dp
                 ),
             verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 10.dp)
@@ -172,7 +249,8 @@ fun AddonHubScreenModal(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(if (isTv) 36.dp else 44.dp),
+                    .height(if (isTv) 36.dp else 44.dp)
+                    .focusGroup(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -223,17 +301,33 @@ fun AddonHubScreenModal(
             if (catalogSpecs.size > 1 || filterOptions.isNotEmpty()) {
                 val requiresValue = selectedSpec?.defaultExtraVal?.isNotBlank() == true
                 LazyRow(
-                    modifier = Modifier.height(if (isTv) 32.dp else 38.dp),
+                    state = chipsState,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (isTv) 32.dp else 38.dp)
+                        .onPreviewKeyEvent { ev ->
+                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionDown) {
+                                focusFirstGridCard()
+                            } else {
+                                false
+                            }
+                        }
+                        .focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalAlignment = Alignment.CenterVertically,
+                    contentPadding = PaddingValues(horizontal = 2.dp)
                 ) {
                     if (catalogSpecs.size > 1) {
-                        items(catalogSpecs, key = { "${it.rawType}_${it.id}" }) { spec ->
+                        itemsIndexed(catalogSpecs, key = { _, it -> "${it.rawType}_${it.id}" }) { idx, spec ->
                             val label = "${spec.name} (${spec.rawType})"
+                            val isSelected = selectedSpec?.id == spec.id && selectedSpec.rawType == spec.rawType
                             GlassFilterChip(
                                 label = label,
-                                selected = selectedSpec?.id == spec.id && selectedSpec.rawType == spec.rawType,
-                                onClick = { onSelectSpec(spec) }
+                                selected = isSelected,
+                                onClick = { onSelectSpec(spec) },
+                                modifier = Modifier
+                                    .then(if (idx == 0) Modifier.focusRequester(firstChipRequester) else Modifier)
+                                    .then(if (isSelected) Modifier.focusRequester(selectedChipRequester) else Modifier)
                             )
                         }
                     }
@@ -243,7 +337,12 @@ fun AddonHubScreenModal(
                                 GlassFilterChip(
                                     label = "Todo",
                                     selected = selectedFilterOption.isBlank(),
-                                    onClick = { onSelectFilterOption("") }
+                                    onClick = { onSelectFilterOption("") },
+                                    modifier = if (catalogSpecs.size <= 1) {
+                                        Modifier.focusRequester(firstChipRequester)
+                                    } else {
+                                        Modifier
+                                    }
                                 )
                             }
                         }
@@ -256,7 +355,12 @@ fun AddonHubScreenModal(
                             GlassFilterChip(
                                 label = opt,
                                 selected = effectiveSelected,
-                                onClick = { onSelectFilterOption(opt) }
+                                onClick = { onSelectFilterOption(opt) },
+                                modifier = if (catalogSpecs.size <= 1 && requiresValue && opt == filterOptions.first()) {
+                                    Modifier.focusRequester(firstChipRequester)
+                                } else {
+                                    Modifier
+                                }
                             )
                         }
                     }
@@ -266,7 +370,12 @@ fun AddonHubScreenModal(
             // Content Grid (7 columns on TV, 3 columns on Mobile, <= 126.dp row height -> 3+ full rows visible)
             when {
                 isLoading && items.isEmpty() -> {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(12.dp)
@@ -303,49 +412,84 @@ fun AddonHubScreenModal(
                 }
 
                 else -> {
-                    LazyVerticalGrid(
-                        state = gridState,
-                        columns = GridCells.Fixed(
-                            if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = 24.dp),
-                        modifier = Modifier.fillMaxSize()
+                    val centeredSpec = remember { CenteredFocusBringIntoViewSpec() }
+                    CompositionLocalProvider(
+                        LocalBringIntoViewSpec provides if (isTv) centeredSpec else LocalBringIntoViewSpec.current
                     ) {
-                        items(items, key = { "${it.rawCatalogType}_${it.primaryMetaId}" }) { item ->
-                            AddonHubPosterCard(
-                                item = item,
-                                onClick = { onOpenItem(item) }
-                            )
-                        }
-
-                        if (canLoadMore) {
-                            item(span = { GridItemSpan(maxLineSpan) }) {
-                                Box(
+                        LazyVerticalGrid(
+                            state = gridState,
+                            columns = GridCells.Fixed(gridColumns),
+                            horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
+                            contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = 24.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxSize()
+                                .focusGroup()
+                        ) {
+                            itemsIndexed(items, key = { _, it -> "${it.rawCatalogType}_${it.primaryMetaId}" }) { index, item ->
+                                val bringIntoViewRequester = remember { BringIntoViewRequester() }
+                                AddonHubPosterCard(
+                                    item = item,
+                                    onClick = { onOpenItem(item) },
                                     modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(vertical = 8.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (isLoadingMore) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            CircularProgressIndicator(
-                                                color = dynAccent,
-                                                strokeWidth = 2.5.dp,
-                                                modifier = Modifier.size(20.dp)
-                                            )
-                                            Text("Cargando más títulos...", color = ZuekoTextSecondary, fontSize = 12.sp)
+                                        .then(if (index == 0) Modifier.focusRequester(firstCardRequester) else Modifier)
+                                        .bringIntoViewRequester(bringIntoViewRequester)
+                                        .onPreviewKeyEvent { ev ->
+                                            if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && index < gridColumns) {
+                                                focusChipsStrip()
+                                            } else {
+                                                false
+                                            }
                                         }
-                                    } else {
-                                        GlassButton(
-                                            text = "Cargar más títulos",
-                                            icon = Icons.Default.Refresh,
-                                            onClick = onLoadMore
-                                        )
+                                        .onFocusChanged { state ->
+                                            if (state.isFocused) {
+                                                scope.launch {
+                                                    // Keep the focused row centered/visible while navigating with the remote
+                                                    val isVisible = gridState.layoutInfo.visibleItemsInfo.any { it.index == index }
+                                                    if (!isVisible) {
+                                                        runCatching { gridState.animateScrollToItem(index) }
+                                                    }
+                                                    runCatching { bringIntoViewRequester.bringIntoView() }
+                                                }
+                                                // Last rows reached via D-Pad -> request the next Stremio `skip` page
+                                                if (index >= latestItemsCount - (gridColumns * 2) &&
+                                                    latestCanLoadMore && !latestIsLoading
+                                                ) {
+                                                    latestOnLoadMore()
+                                                }
+                                            }
+                                        }
+                                )
+                            }
+
+                            if (canLoadMore) {
+                                item(span = { GridItemSpan(maxLineSpan) }, key = "hub_load_more_footer") {
+                                    Box(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (isLoadingMore) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                            ) {
+                                                CircularProgressIndicator(
+                                                    color = dynAccent,
+                                                    strokeWidth = 2.5.dp,
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                                Text("Cargando más títulos...", color = ZuekoTextSecondary, fontSize = 12.sp)
+                                            }
+                                        } else {
+                                            GlassButton(
+                                                text = "Cargar más títulos",
+                                                icon = Icons.Default.Refresh,
+                                                onClick = onLoadMore
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -357,10 +501,24 @@ fun AddonHubScreenModal(
     }
 }
 
+/**
+ * TV pivot spec: scrolls the hub grid so the focused card's row sits in the vertical center of the viewport
+ * (clamped by the grid at the top/bottom edges), instead of the default "barely visible" minimal scroll.
+ */
+@OptIn(ExperimentalFoundationApi::class)
+private class CenteredFocusBringIntoViewSpec : BringIntoViewSpec {
+    override fun calculateScrollDistance(offset: Float, size: Float, containerSize: Float): Float {
+        if (containerSize <= 0f) return 0f
+        val targetLeading = (containerSize - size) / 2f
+        return offset - targetLeading
+    }
+}
+
 @Composable
 private fun AddonHubPosterCard(
     item: VodCatalogCardItem,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val badge = item.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
         ?: item.year.takeIf { it.isNotBlank() }
@@ -371,7 +529,8 @@ private fun AddonHubPosterCard(
         badgeText = badge,
         topStartBadgeText = item.year.takeIf { it.isNotBlank() && item.rating.isNotBlank() }?.take(4),
         mobileSubtitle = item.genre.ifBlank { item.rawCatalogType.ifBlank { item.mediaType.label } },
-        onClick = onClick
+        onClick = onClick,
+        modifier = modifier
     )
 }
 

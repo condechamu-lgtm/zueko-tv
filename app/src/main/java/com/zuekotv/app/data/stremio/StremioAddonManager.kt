@@ -6,6 +6,7 @@ import com.zuekotv.app.data.model.AddonCatalogSpec
 import com.zuekotv.app.data.model.AddonDiagnosticResult
 import com.zuekotv.app.data.model.AddonQuickPingState
 import com.zuekotv.app.data.model.ExternalSubtitleTrack
+import com.zuekotv.app.data.model.HomeCatalogSlot
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.VodAddonStream
 import com.zuekotv.app.data.model.VodCatalogCardItem
@@ -21,8 +22,11 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.OkHttpClient
@@ -141,8 +145,7 @@ class VodCatalogAddonEngine(
 
     suspend fun loadHomeAddonRows(
         enabledAddons: List<VodAddonEntity>,
-        forceRefresh: Boolean = false,
-        maxCatalogsPerAddon: Int = Int.MAX_VALUE
+        forceRefresh: Boolean = false
     ): List<VodCatalogRow> = withContext(Dispatchers.IO) {
         val activeAddons = enabledAddons
             .filter { it.isEnabled && it.supportsCatalog }
@@ -150,7 +153,8 @@ class VodCatalogAddonEngine(
 
         if (activeAddons.isEmpty()) return@withContext emptyList()
 
-        val sig = buildHomeAddonsCacheSignature(activeAddons) + "_cap${maxCatalogsPerAddon.coerceAtMost(99)}"
+        // v1.2.4: NO artificial cap — every browseable catalog of every active add-on (semaphore-limited)
+        val sig = buildHomeAddonsCacheSignature(activeAddons) + "_all"
         val cacheFile = File(cacheDir, "home_addons_$sig.json")
         val nowMs = System.currentTimeMillis()
 
@@ -161,19 +165,13 @@ class VodCatalogAddonEngine(
             if (!cached.isNullOrEmpty()) return@withContext cached
         }
 
+        val addonsById = activeAddons.associateBy { it.id }
         val rows = coroutineScope {
-            activeAddons.flatMap { addon ->
-                parseCatalogSpecs(addon.catalogSpecsJson)
-                    .filter { it.isBrowseable }
-                    .take(maxCatalogsPerAddon.coerceAtLeast(1))
-                    .map { spec ->
-                        async {
-                            withTimeoutOrNull(5_000L) {
-                                val targetMediaType = resolveDefaultMediaTypeForSpec(spec)
-                                fetchAddonCatalogRow(addon, targetMediaType, spec)
-                            }
-                        }
-                    }
+            buildHomeCatalogSlots(activeAddons).map { slot ->
+                async {
+                    val addon = addonsById[slot.addonId] ?: return@async null
+                    fetchHomeCatalogRow(addon, slot, forceRefresh).row
+                }
             }.awaitAll().filterNotNull().filter { it.items.isNotEmpty() }
         }
 
@@ -186,7 +184,143 @@ class VodCatalogAddonEngine(
         rows
     }
 
-    // --- 1B. Dedicated Add-on Hub Paginated Catalog Fetch (Genre/Category Filter + Skip) ---
+    // --- 1A-3. v1.2.4 Lazy Per-Viewport Inicio Catalog Rows (Semaphore 3 + 4s Timeout + 20-min Memory/Disk Cache) ---
+
+    data class HomeCatalogRowFetch(
+        val row: VodCatalogRow?,
+        val fetchedAtMs: Long,
+        val fromNetwork: Boolean
+    )
+
+    private val homeRowSemaphore = Semaphore(HOME_ROW_MAX_CONCURRENCY)
+
+    // Small access-ordered LRU so RAM stays flat on Android TV even with 30+ catalogs installed
+    private val homeRowMemCache = object : LinkedHashMap<String, Pair<Long, VodCatalogRow>>(64, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Pair<Long, VodCatalogRow>>?): Boolean =
+            size > HOME_ROW_MEM_CACHE_MAX_ENTRIES
+    }
+
+    private fun memCacheGet(key: String): Pair<Long, VodCatalogRow>? = synchronized(homeRowMemCache) { homeRowMemCache[key] }
+
+    private fun memCachePut(key: String, value: Pair<Long, VodCatalogRow>) {
+        synchronized(homeRowMemCache) { homeRowMemCache[key] = value }
+    }
+
+    fun clearHomeCatalogRowMemoryCache() {
+        synchronized(homeRowMemCache) { homeRowMemCache.clear() }
+    }
+
+    private fun homeRowDiskFile(addon: VodAddonEntity, slot: HomeCatalogSlot): File {
+        val raw = "${slot.key}|${addon.manifestUrl}|${slot.spec.defaultExtraKey}=${slot.spec.defaultExtraVal}"
+        val bytes = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
+        return File(cacheDir, "home_row_" + bytes.take(10).joinToString("") { "%02x".format(it) } + ".json")
+    }
+
+    /**
+     * Instant (0 network) hydrate of every Inicio slot from memory / per-row disk cache / legacy combined cache.
+     * Returned timestamps let the ViewModel decide whether a visible row must be refreshed (20-min TTL).
+     */
+    suspend fun readHomeCatalogRowsInstant(
+        slots: List<HomeCatalogSlot>,
+        addonsById: Map<Long, VodAddonEntity>
+    ): Map<String, Pair<Long, VodCatalogRow>> = withContext(Dispatchers.IO) {
+        if (slots.isEmpty()) return@withContext emptyMap()
+        val out = HashMap<String, Pair<Long, VodCatalogRow>>(slots.size)
+        for (slot in slots) {
+            val mem = memCacheGet(slot.key)
+            if (mem != null) {
+                out[slot.key] = mem
+                continue
+            }
+            val addon = addonsById[slot.addonId] ?: continue
+            val file = homeRowDiskFile(addon, slot)
+            if (file.exists()) {
+                readCachedRowsWithTimestamp(file)?.let { (savedAt, rows) ->
+                    rows.firstOrNull()?.let { r -> out[slot.key] = savedAt to r.copy(title = slot.title) }
+                }
+            }
+        }
+        // Legacy v1.2.3 combined Home cache (same rowId scheme) -> shown instantly but marked stale (savedAt = 0)
+        if (out.size < slots.size) {
+            val legacy = runCatching { readCachedHomeAddonRowsInstant(addonsById.values.toList()) }.getOrDefault(emptyList())
+            if (legacy.isNotEmpty()) {
+                val byId = legacy.associateBy { it.rowId }
+                for (slot in slots) {
+                    if (out.containsKey(slot.key)) continue
+                    byId[slot.key]?.let { out[slot.key] = 0L to it.copy(title = slot.title) }
+                }
+            }
+        }
+        out
+    }
+
+    suspend fun fetchHomeCatalogRow(
+        addon: VodAddonEntity,
+        slot: HomeCatalogSlot,
+        forceRefresh: Boolean = false
+    ): HomeCatalogRowFetch = withContext(Dispatchers.IO) {
+        val nowMs = System.currentTimeMillis()
+        if (!forceRefresh) {
+            memCacheGet(slot.key)?.let { (savedAt, row) ->
+                if (nowMs - savedAt in 0L..HOME_ROW_CACHE_TTL_MS) return@withContext HomeCatalogRowFetch(row, savedAt, false)
+            }
+        }
+        val diskFile = homeRowDiskFile(addon, slot)
+        if (!forceRefresh && diskFile.exists()) {
+            readCachedRowsWithTimestamp(diskFile)?.let { (savedAt, rows) ->
+                val row = rows.firstOrNull()?.copy(title = slot.title)
+                if (row != null && nowMs - savedAt in 0L..HOME_ROW_CACHE_TTL_MS) {
+                    memCachePut(slot.key, savedAt to row)
+                    return@withContext HomeCatalogRowFetch(row, savedAt, false)
+                }
+            }
+        }
+
+        val fetched = homeRowSemaphore.withPermit {
+            withTimeoutOrNull(HOME_ROW_TIMEOUT_MS) {
+                runInterruptible(Dispatchers.IO) { fetchHomeSlotRow(addon, slot) }
+            }
+        }
+        val fetchedAt = System.currentTimeMillis()
+        if (fetched != null && fetched.items.isNotEmpty()) {
+            memCachePut(slot.key, fetchedAt to fetched)
+            runCatching { writeCachedRows(diskFile, listOf(fetched), fetchedAt) }
+            HomeCatalogRowFetch(fetched, fetchedAt, true)
+        } else {
+            // Network failed / timed out: fall back to stale disk copy so the row never goes blank
+            val stale = if (diskFile.exists()) {
+                readCachedRowsWithTimestamp(diskFile)?.let { (savedAt, rows) ->
+                    rows.firstOrNull()?.copy(title = slot.title)?.let { savedAt to it }
+                }
+            } else null
+            if (stale != null) {
+                HomeCatalogRowFetch(stale.second, stale.first, false)
+            } else {
+                HomeCatalogRowFetch(fetched, fetchedAt, true)
+            }
+        }
+    }
+
+    private fun fetchHomeSlotRow(addon: VodAddonEntity, slot: HomeCatalogSlot): VodCatalogRow {
+        val url = buildAddonCatalogPageUrl(addon.baseUrl, slot.spec, selectedOption = "", skip = 0)
+        val items = fetchStremioMetasList(
+            url = url,
+            defaultMediaType = resolveDefaultMediaTypeForSpec(slot.spec),
+            rawCatalogType = slot.spec.rawType,
+            sourceAddonId = addon.id,
+            sourceAddonName = addon.name
+        )
+        return VodCatalogRow(
+            rowId = slot.key,
+            title = slot.title,
+            items = com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(items),
+            isAddonRow = true,
+            addonId = addon.id,
+            addonName = addon.name
+        )
+    }
+
+    // --- 1B. Dedicated Add-on Hub Paginated Catalog Fetch (Genre/Category Filter + Stremio `skip`) ---
 
     suspend fun fetchAddonCatalogPage(
         addon: VodAddonEntity,
@@ -194,18 +328,7 @@ class VodCatalogAddonEngine(
         selectedOption: String = "",
         skip: Int = 0
     ): List<VodCatalogCardItem> = withContext(Dispatchers.IO) {
-        val extraParts = ArrayList<String>(2)
-        val cleanSelected = selectedOption.trim()
-        if (cleanSelected.isNotBlank() && spec.filterExtraKey.isNotBlank()) {
-            extraParts.add("${encodePathPart(spec.filterExtraKey)}=${encodePathPart(cleanSelected)}")
-        } else if (spec.defaultExtraKey.isNotBlank() && spec.defaultExtraVal.isNotBlank()) {
-            extraParts.add("${encodePathPart(spec.defaultExtraKey)}=${encodePathPart(spec.defaultExtraVal)}")
-        }
-        if (skip > 0) {
-            extraParts.add("skip=$skip")
-        }
-        val extraSegment = extraParts.joinToString("&")
-        val url = buildAddonCatalogUrl(addon.baseUrl, spec.rawType, spec.id, extraSegment)
+        val url = buildAddonCatalogPageUrl(addon.baseUrl, spec, selectedOption, skip)
         val fallbackMediaType = resolveDefaultMediaTypeForSpec(spec)
         fetchStremioMetasList(
             url = url,
@@ -1342,12 +1465,26 @@ class VodCatalogAddonEngine(
             out
         }.getOrNull()
 
+    private fun readCachedRowsWithTimestamp(file: File): Pair<Long, List<VodCatalogRow>>? = runCatching {
+        val savedAt = JSONObject(file.readText(Charsets.UTF_8)).optLong("savedAtMs", 0L)
+        val rows = readCachedRows(file, System.currentTimeMillis(), ignoreExpiry = true) ?: return null
+        if (rows.isEmpty()) null else savedAt to rows
+    }.getOrNull()
+
     companion object {
         const val CINEMETA_BASE = "https://v3-cinemeta.strem.io"
         const val TMDB_BASE = "https://api.themoviedb.org/3"
         const val TMDB_IMG_W500 = "https://image.tmdb.org/t/p/w500"
         const val TMDB_IMG_W780 = "https://image.tmdb.org/t/p/w780"
         const val CATALOG_CACHE_TTL_MS: Long = 6L * 3600_000L // 6 hours
+
+        // v1.2.4 Lazy Inicio rows: max 3 simultaneous add-on requests, 4s per request, 20-min memory/disk cache
+        const val HOME_ROW_MAX_CONCURRENCY = 3
+        const val HOME_ROW_TIMEOUT_MS: Long = 4_000L
+        const val HOME_ROW_CACHE_TTL_MS: Long = 20L * 60_000L
+        const val HOME_ROW_MEM_CACHE_MAX_ENTRIES = 48
+        const val HOME_ROW_PREFETCH_AHEAD = 1
+        const val HOME_ROW_FAILED_RETRY_MS: Long = 60_000L
 
         private fun JSONObject.optCleanString(key: String): String {
             if (isNull(key)) return ""
@@ -1420,6 +1557,103 @@ class VodCatalogAddonEngine(
                 "catalog/$encodedType/$encodedId.json"
             }
             return buildSafeAddonEndpointUrl(baseUrl, rel)
+        }
+
+        /**
+         * Builds the Stremio `extra` path segment for a catalog page:
+         * `genre=Acción&skip=40` (selected filter or required default first, then the standard `skip`).
+         */
+        fun buildPagedCatalogExtraSegment(
+            spec: AddonCatalogSpec,
+            selectedOption: String = "",
+            skip: Int = 0
+        ): String {
+            val extraParts = ArrayList<String>(2)
+            val cleanSelected = selectedOption.trim()
+            if (cleanSelected.isNotBlank() && spec.filterExtraKey.isNotBlank()) {
+                extraParts.add("${encodePathPart(spec.filterExtraKey)}=${encodePathPart(cleanSelected)}")
+            } else if (spec.defaultExtraKey.isNotBlank() && spec.defaultExtraVal.isNotBlank()) {
+                extraParts.add("${encodePathPart(spec.defaultExtraKey)}=${encodePathPart(spec.defaultExtraVal)}")
+            }
+            if (skip > 0) {
+                extraParts.add("skip=$skip")
+            }
+            return extraParts.joinToString("&")
+        }
+
+        /** Standard Stremio paginator: `/catalog/{type}/{id}/skip={N}.json` (or `/catalog/{type}/{id}.json` for page 0). */
+        fun buildAddonCatalogPageUrl(
+            baseUrl: String,
+            spec: AddonCatalogSpec,
+            selectedOption: String = "",
+            skip: Int = 0
+        ): String = buildAddonCatalogUrl(
+            baseUrl = baseUrl,
+            rawCatalogType = spec.rawType,
+            catalogId = spec.id,
+            extraSegment = buildPagedCatalogExtraSegment(spec, selectedOption, skip)
+        )
+
+        /**
+         * Keep requesting `skip` pages while the add-on keeps returning NEW items. Manifests that do not declare
+         * `skip` are still probed (many community add-ons paginate without declaring it) and stop on the first
+         * empty / fully-duplicated page.
+         */
+        fun shouldContinueStremioPaging(rawPageSize: Int, newUniqueItems: Int): Boolean =
+            rawPageSize > 0 && newUniqueItems > 0
+
+        fun buildHomeCatalogSlotKey(addonRowId: Long, spec: AddonCatalogSpec): String =
+            "addon_${addonRowId}_${spec.rawType}_${spec.id}"
+
+        private fun humanCatalogTypeLabel(rawType: String): String = when (rawType.lowercase(Locale.ROOT)) {
+            "movie" -> "Películas"
+            "series", "tv" -> "Series"
+            "anime" -> "Anime"
+            "channel" -> "Canales"
+            else -> rawType.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
+        }
+
+        /**
+         * v1.2.4 Inicio mapper: one slot for EVERY catalog declared in the manifest of EVERY active add-on
+         * (ordered by the user's add-on order), with NO artificial cap. Only catalogs that require a mandatory
+         * `search` (or an unresolvable required extra) are skipped. Header = `[Add-on] · [Catálogo]`.
+         */
+        fun buildHomeCatalogSlots(enabledAddons: List<VodAddonEntity>): List<HomeCatalogSlot> {
+            val activeAddons = enabledAddons
+                .filter { it.isEnabled && it.supportsCatalog }
+                .sortedWith(compareBy<VodAddonEntity> { it.sortOrder }.thenBy { it.installedAt })
+            val out = ArrayList<HomeCatalogSlot>()
+            val seenKeys = HashSet<String>()
+            for (addon in activeAddons) {
+                val specs = parseCatalogSpecs(addon.catalogSpecsJson).filter { it.isBrowseable }
+                if (specs.isEmpty()) continue
+                val labelCounts = specs.groupingBy { it.name.trim().ifBlank { it.id }.lowercase(Locale.ROOT) }.eachCount()
+                for (spec in specs) {
+                    val key = buildHomeCatalogSlotKey(addon.id, spec)
+                    if (!seenKeys.add(key)) continue // LazyColumn keys must be unique
+                    val specLabel = spec.name.trim().ifBlank { spec.id }
+                    val disambiguated = if ((labelCounts[specLabel.lowercase(Locale.ROOT)] ?: 0) > 1) {
+                        "$specLabel (${humanCatalogTypeLabel(spec.rawType)})"
+                    } else {
+                        specLabel
+                    }
+                    val title = if (disambiguated.equals(addon.name, ignoreCase = true)) {
+                        addon.name
+                    } else {
+                        "${addon.name} · $disambiguated"
+                    }
+                    out.add(
+                        HomeCatalogSlot(
+                            key = key,
+                            addonId = addon.id,
+                            addonName = addon.name,
+                            title = title,
+                            spec = spec
+                        )
+                    )
+                }
+            }
+            return out
         }
 
         /**

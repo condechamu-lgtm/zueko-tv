@@ -194,6 +194,9 @@ fun SettingsScreen(
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onCheckUpdatesNow: () -> Unit,
     onToggleAutoPlayBestUrlAi: (Boolean) -> Unit = {},
+    lastCrashReport: String = "",
+    onRefreshLastCrash: () -> Unit = {},
+    onClearLastCrash: () -> Unit = {},
     onShowToast: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -203,6 +206,12 @@ fun SettingsScreen(
     val gridColumns = if (isTv || config.screenWidthDp >= 700) 5 else 3
     val listState = rememberLazyListState()
     val addonQrFocusRequester = remember { FocusRequester() }
+
+    LaunchedEffect(activeHubTab) {
+        if (activeHubTab == SettingsHubSubTab.SYSTEM_AI_PLAYER) {
+            onRefreshLastCrash()
+        }
+    }
 
     var includeGroqKeyInBackup by remember { mutableStateOf(false) }
 
@@ -1195,6 +1204,83 @@ fun SettingsScreen(
                                                 )
                                             }
                                         }
+                                    }
+                                }
+                            }
+
+                            // v1.3.1 Automatic Crash Log (`filesDir/last_crash.txt`) inside Doctor Zueko AI
+                            if (lastCrashReport.isBlank()) {
+                                Text(
+                                    text = "✓ Registro de cierres (last_crash.txt): Sin cierres inesperados registrados.",
+                                    color = ZuekoEmerald,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            } else {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color(0xD9070B16))
+                                        .border(1.dp, ZuekoRose.copy(alpha = 0.65f), RoundedCornerShape(14.dp))
+                                        .padding(14.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Text(
+                                        text = "⚠️ Último cierre capturado (last_crash.txt)",
+                                        color = ZuekoRose,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 13.5.sp
+                                    )
+                                    Text(
+                                        text = lastCrashReport.take(2_400),
+                                        color = Color(0xFFE2E8F0),
+                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                        fontSize = 11.sp,
+                                        lineHeight = 15.sp,
+                                        maxLines = 16,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        GlassButton(
+                                            text = "Copiar stacktrace",
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            onClick = {
+                                                runCatching {
+                                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("ZUEKO TV Crash", lastCrashReport))
+                                                    onShowToast("Stacktrace de last_crash.txt copiado")
+                                                }
+                                            }
+                                        )
+                                        if (settings.isGroqReady) {
+                                            GlassButton(
+                                                text = "Explicar con IA",
+                                                icon = ZuekoIcons.Sparkles,
+                                                accent = true,
+                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                                onClick = {
+                                                    onExplainDiagnosticError(
+                                                        "Diagnóstico de last_crash.txt",
+                                                        lastCrashReport.take(1_800)
+                                                    )
+                                                }
+                                            )
+                                        }
+                                        GlassButton(
+                                            text = "Actualizar",
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            onClick = onRefreshLastCrash
+                                        )
+                                        GlassButton(
+                                            text = "Limpiar reporte",
+                                            icon = Icons.Default.Delete,
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            onClick = onClearLastCrash
+                                        )
                                     }
                                 }
                             }

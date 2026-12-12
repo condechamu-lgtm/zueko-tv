@@ -1347,8 +1347,8 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(17, BuildConfig.VERSION_CODE)
-        assertEquals("1.3.0", BuildConfig.VERSION_NAME)
+        assertEquals(18, BuildConfig.VERSION_CODE)
+        assertEquals("1.3.1", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
             ?: java.io.File("app/signing/zueko-fixed.jks")
@@ -2172,5 +2172,81 @@ class ZuekoEngineUnitTest {
         ) { batch -> collected.addAll(batch) }
         assertEquals(1, collected.size)
         assertTrue(collected.first().streamUrl.endsWith("|Referer=https://ref.example/"))
+    }
+
+    // --- v1.3.1 Critical Hotfix: HTTP header hardening, CrashDiagnosticsLogger & R8 shields ---
+
+    @Test
+    fun v131_streamPlayerHttp_sanitizesNullBlankAndNonAsciiHeadersForOkHttp() {
+        val http = com.zuekotv.app.util.StreamPlayerHttp
+
+        // Null / blank userAgent & referer never throw NPE or produce blank User-Agent / empty Referer
+        val nullSpec = http.parseStreamSpec(
+            rawUrl = null,
+            configuredUserAgent = null,
+            extraHeaders = mapOf("" to "ignored", "Referer" to "   ", "User-Agent" to "\r\n")
+        )
+        assertEquals(http.DEFAULT_IPTV_USER_AGENT, nullSpec.userAgent)
+        assertFalse(nullSpec.headers.containsKey("Referer"))
+
+        // Accented Spanish characters, spaces & CRLF in Referer / User-Agent are sanitized so OkHttp Headers.Builder never throws
+        val wildSpec = http.parseStreamSpec(
+            rawUrl = "https://stream.example.co/live/canal.m3u8\r\n|http-referrer=https://tv.example.co/señal en vivo&http-user-agent=Zueko Televisión/1.0\r\n",
+            configuredUserAgent = "",
+            extraHeaders = mapOf(" bad key : " to "val\u0000ue", "Origin" to "https://canal.co/Bogotá")
+        )
+        assertEquals("https://stream.example.co/live/canal.m3u8", wildSpec.cleanUrl)
+        assertTrue(wildSpec.userAgent.isNotBlank())
+        assertTrue(wildSpec.headers["Referer"].orEmpty().contains("%C3%B1"))
+        assertFalse(wildSpec.headers["Referer"].orEmpty().contains(" "))
+
+        // Prove every header passes OkHttp's strict RFC 7230 Headers.Builder checkName/checkValue without IllegalArgumentException
+        val okHeadersBuilder = okhttp3.Headers.Builder()
+        wildSpec.headers.forEach { (k, v) -> okHeadersBuilder.add(k, v) }
+        val built = okHeadersBuilder.build()
+        assertTrue(built.size >= 2)
+    }
+
+    @Test
+    fun v131_crashDiagnosticsLogger_persistsReadsAndClearsLastCrashTxt_andProguardShieldsPresent() {
+        val logger = com.zuekotv.app.util.CrashDiagnosticsLogger
+        val tempDir = java.nio.file.Files.createTempDirectory("zueko_crash_test").toFile()
+        try {
+            assertEquals("", logger.readLastCrash(tempDir))
+
+            val boom = IllegalStateException("Simulated PlayerView surface test error")
+            val formatted = logger.formatCrashReport(
+                threadName = "main",
+                throwable = boom,
+                versionName = "1.3.1",
+                versionCode = 18,
+                deviceSummary = "Android TV Test",
+                timestampMs = 1_735_000_000_000L
+            )
+            assertTrue(formatted.contains("v1.3.1 (code 18)"))
+            assertTrue(formatted.contains("IllegalStateException: Simulated PlayerView surface test error"))
+
+            logger.writeLastCrash(tempDir, formatted)
+            val crashFile = java.io.File(tempDir, logger.CRASH_FILE_NAME)
+            assertTrue(crashFile.exists())
+            assertTrue(logger.readLastCrash(tempDir).contains("Simulated PlayerView surface test error"))
+
+            logger.clearLastCrash(tempDir)
+            assertEquals("", logger.readLastCrash(tempDir))
+        } finally {
+            tempDir.listFiles()?.forEach { it.delete() }
+            tempDir.delete()
+        }
+
+        val proguardFile = listOf("proguard-rules.pro", "app/proguard-rules.pro")
+            .map { java.io.File(it) }
+            .first { it.exists() }
+        val rules = proguardFile.readText(Charsets.UTF_8)
+        assertTrue(rules.contains("-keep class androidx.media3.** { *; }"))
+        assertTrue(rules.contains("-dontwarn androidx.media3.**"))
+        assertTrue(rules.contains("-keep class * extends androidx.room.RoomDatabase"))
+        assertTrue(rules.contains("-keep @androidx.room.Entity class * { *; }"))
+        assertTrue(rules.contains("-keep @androidx.room.Dao class * { *; }"))
+        assertTrue(rules.contains("-keep interface kotlin.jvm.internal.FunctionBase { *; }"))
     }
 }

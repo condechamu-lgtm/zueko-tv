@@ -1,9 +1,17 @@
 # ==============================================================================
-# ZUEKO TV v1.2.3 — R8 / ProGuard Production Rules (Zero Force-Closes on Android TV & Mobile)
+# ZUEKO TV v1.3.1 — R8 / ProGuard Production Rules (Zero Force-Closes on Android TV & Mobile)
 # ==============================================================================
 
--keepattributes Signature, InnerClasses, EnclosingMethod, RuntimeVisibleAnnotations, RuntimeVisibleParameterAnnotations, *Annotation*
+-keepattributes Signature, InnerClasses, EnclosingMethod, RuntimeVisibleAnnotations
+-keepattributes RuntimeVisibleParameterAnnotations, *Annotation*
 -keepattributes SourceFile, LineNumberTable
+
+# Preserve Kotlin FunctionBase.getArity(), FunctionN interfaces & Compose ComposableLambdaImpl
+# so R8 never strips arity metadata checked by TypeIntrinsics.beforeCheckcastToFunctionOfArity
+-keep interface kotlin.jvm.internal.FunctionBase { *; }
+-keep class kotlin.jvm.internal.Lambda { *; }
+-keep interface kotlin.jvm.functions.** { *; }
+-keep class androidx.compose.runtime.internal.ComposableLambdaImpl { *; }
 
 # Preserve all Kotlin & Java enum methods used across DataStore, Room TypeConverters & JSON parsing
 -keepclassmembers enum * {
@@ -11,7 +19,11 @@
     public static ** valueOf(java.lang.String);
 }
 
-# 1. ZUEKO TV DTOs, JSON Models (Stremio manifest/catalog/meta/stream/subtitles, Groq AI, Weather, Rankings, Backup, Updater, Prefs)
+# 1. ZUEKO TV DTOs, JSON Models, Application & Player Controller
+-keep class com.zuekotv.app.ZuekoApplication { *; }
+-keep class com.zuekotv.app.ui.player.MainPlayerController { *; }
+-keep class com.zuekotv.app.ui.player.MainPlayerController$* { *; }
+-keep class com.zuekotv.app.ui.player.PlaybackMemorySnapshot { *; }
 -keep class com.zuekotv.app.data.model.** { *; }
 -keep class com.zuekotv.app.data.stremio.** { *; }
 -keep class com.zuekotv.app.data.ai.** { *; }
@@ -26,15 +38,17 @@
 -keep class com.zuekotv.app.util.** { *; }
 -keep class com.zuekotv.app.BuildConfig { *; }
 
-# 1B. v1.3.0 — 🇨🇴 TV Colombia engine/repository (parsed JSON snapshot cache, multi-signal failover models)
+# 1B. v1.3.0 / v1.3.1 — 🇨🇴 TV Colombia engine/repository (parsed JSON snapshot cache, multi-signal failover models)
 -keep class com.zuekotv.app.data.live.** { *; }
 
-# 2. Room Database, @Entity, @Dao & KSP Generated Implementations
+# 2. Room Database v7, @Entity, @Dao, Migrations & KSP Generated Implementations
+-keep class * extends androidx.room.RoomDatabase
 -keep class * extends androidx.room.RoomDatabase { *; }
 -keep class * implements androidx.room.RoomDatabase { *; }
+-keep class * extends androidx.room.migration.Migration { *; }
 -keep @androidx.room.Entity class * { *; }
--keep @androidx.room.Dao interface * { *; }
 -keep @androidx.room.Dao class * { *; }
+-keep @androidx.room.Dao interface * { *; }
 -keep class com.zuekotv.app.data.local.** { *; }
 -dontwarn androidx.room.paging.**
 
@@ -60,10 +74,10 @@
     @kotlinx.serialization.Serializable <fields>;
 }
 
-# 5. Media3 / ExoPlayer (HLS, DASH, RTSP, Extractors, OkHttpDataSource, Hardware MediaCodec, AudioFX)
--dontwarn androidx.media3.**
+# 5. Media3 / ExoPlayer (HLS, DASH, RTSP, Extractors, OkHttpDataSource, DefaultHttpDataSource, Hardware MediaCodec, AudioFX)
 -keep class androidx.media3.** { *; }
 -keep interface androidx.media3.** { *; }
+-dontwarn androidx.media3.**
 
 # 6. Coil ImageLoader & Custom ImageLoaderFactory
 -dontwarn coil.**

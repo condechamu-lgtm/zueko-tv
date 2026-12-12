@@ -13,8 +13,8 @@ android {
         applicationId = "com.zuekotv.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 17
-        versionName = "1.3.0"
+        versionCode = 18
+        versionName = "1.3.1"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")

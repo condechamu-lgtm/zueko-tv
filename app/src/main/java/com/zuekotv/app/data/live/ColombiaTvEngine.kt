@@ -409,8 +409,16 @@ object ColombiaTvEngine {
 
     fun signalHeaders(signal: ColombiaSignal): Map<String, String> {
         val headers = LinkedHashMap<String, String>(2)
-        headers["User-Agent"] = signal.userAgent.ifBlank { DEFAULT_BROWSER_USER_AGENT }
-        if (signal.referrer.isNotBlank()) headers["Referer"] = signal.referrer
+        val safeUa = com.zuekotv.app.util.StreamPlayerHttp.sanitizeUserAgent(
+            rawUa = signal.userAgent,
+            fallback = DEFAULT_BROWSER_USER_AGENT
+        )
+        headers["User-Agent"] = safeUa
+        val safeReferer = com.zuekotv.app.util.StreamPlayerHttp.sanitizeHeaderValue(
+            rawValue = signal.referrer,
+            isUrlLike = true
+        )
+        if (safeReferer.isNotBlank()) headers["Referer"] = safeReferer
         return headers
     }
 
@@ -433,6 +441,7 @@ object ColombiaTvEngine {
             )
         }
         val headers = signalHeaders(first)
+        val safeUa = headers["User-Agent"].orEmpty().ifBlank { DEFAULT_BROWSER_USER_AGENT }
         return PlaybackRequest(
             streamKey = channel.key,
             rawCatalogType = PLAYBACK_CATALOG_TYPE,
@@ -445,7 +454,7 @@ object ColombiaTvEngine {
             logoUrl = channel.logoUrl,
             mediaType = MediaType.LIVE,
             addonName = GUIDE_TAB_LABEL,
-            userAgent = headers.getValue("User-Agent"),
+            userAgent = safeUa,
             extraHeaders = headers,
             liveChannelQueue = liveQueue,
             isMultiSignalLive = true,
@@ -476,7 +485,10 @@ object ColombiaTvEngine {
         val nextIdx = nextSignalIndex(request.activeStreamIndex, request.streamQueue.size)
         if (nextIdx < 0) return null
         val next = request.streamQueue[nextIdx]
-        val ua = next.requestHeaders["User-Agent"].orEmpty().ifBlank { DEFAULT_BROWSER_USER_AGENT }
+        val ua = com.zuekotv.app.util.StreamPlayerHttp.sanitizeUserAgent(
+            rawUa = next.requestHeaders["User-Agent"],
+            fallback = DEFAULT_BROWSER_USER_AGENT
+        )
         return request.copy(
             streamUrl = next.directUrl,
             activeStreamIndex = nextIdx,

@@ -185,23 +185,23 @@ private data class TrackChoice(
 
 /** v1.3.0 memory: (label, language) of the currently selected track of [type], or blanks. */
 @OptIn(UnstableApi::class)
-private fun selectedTrackIdentity(tracks: Tracks, type: Int): Pair<String, String> {
+private fun selectedTrackIdentity(tracks: Tracks, type: Int): Pair<String, String> = runCatching {
     for (g in tracks.groups) {
         if (g.type != type) continue
         for (i in 0 until g.length) {
             if (g.isTrackSelected(i)) {
                 val f = g.getTrackFormat(i)
-                return f.label.orEmpty() to f.language.orEmpty()
+                return@runCatching f.label.orEmpty() to f.language.orEmpty()
             }
         }
     }
-    return "" to ""
-}
+    "" to ""
+}.getOrDefault("" to "")
 
 /** v1.3.0 memory: re-selects a remembered track (exact label first, then language). True when settled. */
 @OptIn(UnstableApi::class)
-private fun applyRememberedTrack(player: ExoPlayer, type: Int, label: String, lang: String): Boolean {
-    if (label.isBlank() && lang.isBlank()) return true
+private fun applyRememberedTrack(player: ExoPlayer, type: Int, label: String, lang: String): Boolean = runCatching {
+    if (label.isBlank() && lang.isBlank()) return@runCatching true
     var best: Pair<Tracks.Group, Int>? = null
     for (g in player.currentTracks.groups) {
         if (g.type != type || !g.isSupported) continue
@@ -217,183 +217,36 @@ private fun applyRememberedTrack(player: ExoPlayer, type: Int, label: String, la
             }
         }
     }
-    val (group, idx) = best ?: return false
-    if (group.isTrackSelected(idx)) return true
+    val (group, idx) = best ?: return@runCatching false
+    if (group.isTrackSelected(idx)) return@runCatching true
     player.trackSelectionParameters = player.trackSelectionParameters
         .buildUpon()
         .setTrackTypeDisabled(type, false)
         .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, idx))
         .build()
-    return true
-}
-
-private enum class SourceFallbackStage {
-    AUTO,
-    FORCE_HLS,
-    FORCE_PROGRESSIVE_TS
-}
+    true
+}.getOrDefault(false)
 
 @OptIn(UnstableApi::class)
-private fun buildExtractorsFactory(): DefaultExtractorsFactory {
-    return DefaultExtractorsFactory()
-        .setConstantBitrateSeekingEnabled(true)
-        .setTsExtractorFlags(
-            DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-                DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
-        )
-        .setTsExtractorTimestampSearchBytes(1500 * TsExtractor.TS_PACKET_SIZE)
-}
-
-private fun guessSubtitleMimeType(url: String): String {
-    val clean = url.lowercase().substringBefore('?')
-    return when {
-        clean.endsWith(".vtt") -> MimeTypes.TEXT_VTT
-        clean.endsWith(".ass") || clean.endsWith(".ssa") -> MimeTypes.TEXT_SSA
-        clean.endsWith(".ttml") || clean.endsWith(".dfxp") -> MimeTypes.APPLICATION_TTML
-        else -> MimeTypes.APPLICATION_SUBRIP
-    }
-}
-
-@OptIn(UnstableApi::class)
-private fun buildIptvMediaSource(
+private fun createSecondaryMultiviewExoPlayer(
     context: Context,
     request: PlaybackRequest,
-    stage: SourceFallbackStage,
-    useVlcFallbackUa: Boolean = false,
-    subtitleNegativeClipUs: Long = 0L
-): MediaSource {
-    val spec = StreamPlayerHttp.parseStreamSpec(
-        rawUrl = request.streamUrl,
-        configuredUserAgent = request.userAgent,
-        extraHeaders = request.extraHeaders,
-        useVlcFallbackUa = useVlcFallbackUa
-    )
-
-    val targetUrl = if (
-        stage == SourceFallbackStage.FORCE_PROGRESSIVE_TS &&
-        spec.cleanUrl.contains("/live/") &&
-        spec.cleanUrl.endsWith(".m3u8", ignoreCase = true)
-    ) {
-        spec.cleanUrl.dropLast(5) + ".ts"
-    } else {
-        spec.cleanUrl
-    }
-
-    val dataSourceFactory = OkHttpDataSource.Factory(StreamPlayerHttp.streamingOkHttpClient)
-        .setUserAgent(spec.userAgent)
-        .setDefaultRequestProperties(spec.headers)
-
-    val extractorsFactory = buildExtractorsFactory()
-    val mediaItem = MediaItem.fromUri(targetUrl)
-    val lowerPath = targetUrl.lowercase().substringBefore('?')
-
-    val baseSource: MediaSource = when (stage) {
-        SourceFallbackStage.FORCE_HLS -> {
-            HlsMediaSource.Factory(dataSourceFactory)
-                .setAllowChunklessPreparation(true)
-                .createMediaSource(mediaItem)
-        }
-        SourceFallbackStage.FORCE_PROGRESSIVE_TS -> {
-            ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
-                .createMediaSource(mediaItem)
-        }
-        SourceFallbackStage.AUTO -> {
-            if (lowerPath.endsWith(".m3u8") || lowerPath.contains(".m3u8/")) {
-                HlsMediaSource.Factory(dataSourceFactory)
-                    .setAllowChunklessPreparation(true)
-                    .createMediaSource(mediaItem)
-            } else if (lowerPath.endsWith(".ts") && !lowerPath.startsWith("rtsp://")) {
-                ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
-                    .createMediaSource(mediaItem)
-            } else {
-                DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
-                    .createMediaSource(mediaItem)
-            }
-        }
-    }
-
-    if (request.externalSubtitles.isEmpty()) {
-        return baseSource
-    }
-
-    // DefaultDataSource supports BOTH remote http(s):// add-on subtitles AND local file:// AI-translated Spanish .srt!
-    val httpSubFactory = DefaultHttpDataSource.Factory()
-        .setUserAgent("ZuekoTV/1.0.6")
-        .setAllowCrossProtocolRedirects(true)
-    val subFactory = SingleSampleMediaSource.Factory(
-        DefaultDataSource.Factory(context, httpSubFactory)
-    )
-
-    val subSources = request.externalSubtitles.take(14).mapIndexed { index, sub ->
-        val subCfg = MediaItem.SubtitleConfiguration.Builder(Uri.parse(sub.url))
-            .setMimeType(guessSubtitleMimeType(sub.url))
-            .setLanguage(sub.language)
-            .setLabel(sub.label)
-            .setSelectionFlags(if (index == 0) C.SELECTION_FLAG_DEFAULT else 0)
-            .build()
-        val rawSubSource: MediaSource = subFactory.createMediaSource(subCfg, C.TIME_UNSET)
-        if (subtitleNegativeClipUs > 0L) {
-            ClippingMediaSource(rawSubSource, subtitleNegativeClipUs, C.TIME_END_OF_SOURCE)
-        } else {
-            rawSubSource
-        }
-    }
-
-    return MergingMediaSource(baseSource, *subSources.toTypedArray())
-}
-
-@OptIn(UnstableApi::class)
-private fun createConfiguredExoPlayer(
-    context: Context,
-    request: PlaybackRequest,
-    bufferProfile: BufferProfile = BufferProfile.TURBO_INSTANT,
-    preferredAudioLang: PreferredAudioLang,
-    preferredSubtitleLang: PreferredSubtitleLang
+    bufferProfile: BufferProfile,
+    preferredAudioLang: PreferredAudioLang
 ): ExoPlayer {
-    val renderersFactory = DefaultRenderersFactory(context)
-        .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-        .setEnableDecoderFallback(true)
-
-    val loadControl = DefaultLoadControl.Builder()
-        .setBufferDurationsMs(
-            bufferProfile.minBufferMs,
-            bufferProfile.maxBufferMs,
-            bufferProfile.bufferForPlaybackMs,
-            bufferProfile.bufferForPlaybackAfterRebufferMs
-        )
-        .setTargetBufferBytes(bufferProfile.targetBufferBytes)
-        .setPrioritizeTimeOverSizeThresholds(false)
-        .build()
-
-    val dataSourceFactory = OkHttpDataSource.Factory(StreamPlayerHttp.streamingOkHttpClient)
-        .setUserAgent(StreamPlayerHttp.DEFAULT_IPTV_USER_AGENT)
-
-    return ExoPlayer.Builder(context, renderersFactory)
-        .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, buildExtractorsFactory()))
-        .setLoadControl(loadControl)
-        .build()
-        .apply {
-            val paramsBuilder = trackSelectionParameters.buildUpon()
-            if (preferredAudioLang.isoCodes.isNotEmpty()) {
-                paramsBuilder.setPreferredAudioLanguages(*preferredAudioLang.isoCodes.toTypedArray())
-            }
-            if (preferredSubtitleLang == PreferredSubtitleLang.DISABLED) {
-                paramsBuilder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
-            } else {
-                paramsBuilder.setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                if (preferredSubtitleLang.isoCodes.isNotEmpty()) {
-                    paramsBuilder.setPreferredTextLanguages(*preferredSubtitleLang.isoCodes.toTypedArray())
-                }
-            }
-            trackSelectionParameters = paramsBuilder.build()
-
-            setMediaSource(buildIptvMediaSource(context, request, SourceFallbackStage.AUTO))
-            if (request.startPositionMs > 0L && request.mediaType != MediaType.LIVE) {
-                seekTo(request.startPositionMs)
-            }
+    return MainPlayerController.buildNewExoPlayer(context, bufferProfile).apply {
+        runCatching {
+            MainPlayerController.applyDefaultTrackPreferences(
+                player = this,
+                preferredAudioLang = preferredAudioLang,
+                preferredSubtitleLang = PreferredSubtitleLang.DISABLED,
+                clearOverrides = true
+            )
+            setMediaSource(MainPlayerController.buildSafeIptvMediaSource(context, request, SourceFallbackStage.AUTO))
             playWhenReady = true
             prepare()
         }
+    }
 }
 
 private fun resolutionLabelFromVideoSize(videoSize: VideoSize): String {
@@ -414,6 +267,7 @@ private fun resolutionLabelFromVideoSize(videoSize: VideoSize): String {
 fun ProPlayerScreen(
     request: PlaybackRequest,
     torrentState: TorrentSessionState,
+    playerController: MainPlayerController? = null,
     bufferProfile: BufferProfile = BufferProfile.TURBO_INSTANT,
     preferredAudioLang: PreferredAudioLang = PreferredAudioLang.LATINO_ES,
     preferredSubtitleLang: PreferredSubtitleLang = PreferredSubtitleLang.SPANISH,
@@ -437,7 +291,7 @@ fun ProPlayerScreen(
     onRecallLastChannel: () -> Unit,
     onMarkDeadChannel: (String) -> Unit,
     onSaveProgress: (PlaybackRequest, Long, Long, Boolean) -> Unit,
-    // --- v1.3.0 PRO hooks (all optional) ---
+    // --- v1.3.0 / v1.3.1 PRO hooks (all optional) ---
     isMiniView: Boolean = false,
     onToggleMiniView: (Boolean) -> Unit = {},
     onBrowseFromMini: () -> Unit = {},
@@ -445,7 +299,7 @@ fun ProPlayerScreen(
     onPlayFromGuide: ((PlaybackRequest, List<PlaybackRequest>) -> Unit)? = null,
     onPrefetchNextEpisode: ((VodDetailedMeta, VodEpisodeInfo) -> Unit)? = null,
     loadPlaybackMemory: (suspend (PlaybackRequest) -> ResolvedPlaybackMemory?)? = null,
-    onSavePlaybackMemory: ((PlaybackRequest, Long, Long, String, String, String, String, Long) -> Unit)? = null
+    onSavePlaybackMemory: ((PlaybackMemorySnapshot) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -458,13 +312,28 @@ fun ProPlayerScreen(
     var isProgressiveSubTranslating by remember(request.streamKey) { mutableStateOf(false) }
     var progressiveSubStatusText by remember(request.streamKey) { mutableStateOf("") }
 
+    // Single MainThread ExoPlayer controller (shared from MainViewModel or local fallback; always released on unmount)
+    val effectiveController = remember(playerController) {
+        playerController ?: MainPlayerController(context.applicationContext)
+    }
+    DisposableEffect(effectiveController) {
+        onDispose {
+            effectiveController.release()
+        }
+    }
+
     // Immediately free Coil poster bitmaps from RAM upon entering fullscreen player
-    LaunchedEffect(Unit) {
-        runCatching { context.imageLoader.memoryCache?.clear() }
+    LaunchedEffect(isMiniView) {
+        if (!isMiniView) {
+            runCatching { context.imageLoader.memoryCache?.clear() }
+        }
     }
 
     // Native Sequential Torrent Pre-Buffer Screen before instantiating ExoPlayer
     if (request.isTorrentStream && (torrentState.phase != TorrentStreamPhase.STREAMING || torrentState.localStreamUrl.isBlank())) {
+        LaunchedEffect(request.streamKey, request.activeStreamIndex) {
+            effectiveController.stopForPrebuffer()
+        }
         TorrentPrebufferOverlayScreen(
             request = request,
             state = torrentState,
@@ -592,30 +461,37 @@ fun ProPlayerScreen(
         }
     }
 
-    // Primary & Secondary ExoPlayers
-    val primaryPlayer = remember(effectivePlayRequest.streamKey, effectivePlayRequest.streamUrl, bufferProfile) {
-        createConfiguredExoPlayer(
-            context = context,
+    // Primary (single reusable MainThread instance) & Secondary (Multiview-only) ExoPlayers
+    val primaryPlayer = remember(
+        effectiveController,
+        effectivePlayRequest.streamKey,
+        effectivePlayRequest.streamUrl,
+        effectivePlayRequest.activeStreamIndex,
+        effectivePlayRequest.externalSubtitles,
+        bufferProfile,
+        preferredAudioLang,
+        preferredSubtitleLang
+    ) {
+        effectiveController.acquireAndConfigure(
             request = effectivePlayRequest,
             bufferProfile = bufferProfile,
             preferredAudioLang = preferredAudioLang,
             preferredSubtitleLang = preferredSubtitleLang
         )
     }
-    val secondaryPlayer = remember(isMultiview, secondChannelReq?.streamKey, bufferProfile) {
+    val secondaryPlayer = remember(isMultiview, isMiniView, secondChannelReq?.streamKey, bufferProfile) {
         val sec = secondChannelReq
-        if (isMultiview && sec != null) {
-            createConfiguredExoPlayer(
+        if (isMultiview && !isMiniView && sec != null) {
+            createSecondaryMultiviewExoPlayer(
                 context = context,
                 request = sec,
                 bufferProfile = bufferProfile,
-                preferredAudioLang = preferredAudioLang,
-                preferredSubtitleLang = PreferredSubtitleLang.DISABLED
+                preferredAudioLang = preferredAudioLang
             )
         } else null
     }
 
-    // --- v1.3.0 Full playback memory (Room): minute, audio track, subtitle track, subtitle offset ---
+    // --- v1.3.0 / v1.3.1 Full playback memory (Room v7, isolated with runCatching) ---
     val memoryEnabled = request.mediaType != MediaType.LIVE && !request.isMultiSignalLive
     var nextEpPrefetchFired by remember(request.streamKey) { mutableStateOf(false) }
     var memoryReadyToSave by remember(request.streamKey) { mutableStateOf(false) }
@@ -623,36 +499,55 @@ fun ProPlayerScreen(
     fun persistPlaybackMemory() {
         if (!memoryEnabled || !memoryReadyToSave) return
         val save = onSavePlaybackMemory ?: return
-        val pos = primaryPlayer.currentPosition
-        if (pos <= 0L) return
-        val tracks = primaryPlayer.currentTracks
-        val (audioLabel, audioLang) = selectedTrackIdentity(tracks, C.TRACK_TYPE_AUDIO)
-        val (subLabel, subLang) = selectedTrackIdentity(tracks, C.TRACK_TYPE_TEXT)
-        save(request, pos, primaryPlayer.duration.coerceAtLeast(0L), audioLabel, audioLang, subLabel, subLang, subtitleSyncOffsetMs)
+        runCatching {
+            if (!effectiveController.isCurrentActivePlayer(primaryPlayer)) return
+            val pos = primaryPlayer.currentPosition
+            if (pos <= 0L) return
+            val tracks = primaryPlayer.currentTracks
+            val (audioLabel, audioLang) = selectedTrackIdentity(tracks, C.TRACK_TYPE_AUDIO)
+            val (subLabel, subLang) = selectedTrackIdentity(tracks, C.TRACK_TYPE_TEXT)
+            save(
+                PlaybackMemorySnapshot(
+                    request = request,
+                    positionMs = pos,
+                    durationMs = primaryPlayer.duration.coerceAtLeast(0L),
+                    audioTrackLabel = audioLabel,
+                    audioLang = audioLang,
+                    subtitleLabel = subLabel,
+                    subtitleLang = subLang,
+                    subtitleOffsetMs = subtitleSyncOffsetMs
+                )
+            )
+        }
     }
 
-    LaunchedEffect(primaryPlayer, memoryEnabled) {
+    LaunchedEffect(primaryPlayer, request.streamKey, memoryEnabled) {
         if (!memoryEnabled) return@LaunchedEffect
-        val loader = loadPlaybackMemory
-        val mem = if (loader != null) runCatching { loader(request) }.getOrNull() else null
-        if (mem != null) {
-            if (mem.subtitleOffsetMs != 0L && subtitleSyncOffsetMs == 0L) {
-                subtitleSyncOffsetMs = mem.subtitleOffsetMs.coerceIn(-15_000L, 15_000L)
-            }
-            if (request.startPositionMs <= 0L && mem.resumePositionMs > 0L && primaryPlayer.currentPosition < 5_000L) {
-                primaryPlayer.seekTo(mem.resumePositionMs)
-            }
-            // Tracks appear progressively (embedded first, external subs later): retry cheaply for ~20 s.
-            var audioDone = false
-            var subDone = false
-            for (attempt in 0 until 40) {
-                if (!primaryPlayer.currentTracks.isEmpty) {
-                    if (!audioDone) audioDone = applyRememberedTrack(primaryPlayer, C.TRACK_TYPE_AUDIO, mem.audioTrackLabel, mem.audioLang)
-                    if (!subDone) subDone = applyRememberedTrack(primaryPlayer, C.TRACK_TYPE_TEXT, mem.subtitleLabel, mem.subtitleLang)
+        runCatching {
+            val loader = loadPlaybackMemory
+            val mem = if (loader != null) runCatching { loader(request) }.getOrNull() else null
+            if (mem != null && effectiveController.isCurrentActivePlayer(primaryPlayer)) {
+                if (mem.subtitleOffsetMs != 0L && subtitleSyncOffsetMs == 0L) {
+                    subtitleSyncOffsetMs = mem.subtitleOffsetMs.coerceIn(-15_000L, 15_000L)
                 }
-                if (audioDone && subDone) break
-                delay(500L)
+                if (request.startPositionMs <= 0L && mem.resumePositionMs > 0L && primaryPlayer.currentPosition < 5_000L) {
+                    runCatching { primaryPlayer.seekTo(mem.resumePositionMs) }
+                }
+                // Tracks appear progressively (embedded first, external subs later): retry cheaply for ~20 s.
+                var audioDone = false
+                var subDone = false
+                for (attempt in 0 until 40) {
+                    if (!effectiveController.isCurrentActivePlayer(primaryPlayer)) break
+                    if (!primaryPlayer.currentTracks.isEmpty) {
+                        if (!audioDone) audioDone = applyRememberedTrack(primaryPlayer, C.TRACK_TYPE_AUDIO, mem.audioTrackLabel, mem.audioLang)
+                        if (!subDone) subDone = applyRememberedTrack(primaryPlayer, C.TRACK_TYPE_TEXT, mem.subtitleLabel, mem.subtitleLang)
+                    }
+                    if (audioDone && subDone) break
+                    delay(500L)
+                }
             }
+        }.onFailure { err ->
+            if (err is kotlinx.coroutines.CancellationException) throw err
         }
         memoryReadyToSave = true
     }
@@ -664,27 +559,31 @@ fun ProPlayerScreen(
         persistPlaybackMemory()
     }
 
-    val isMonitorCurrentlyVisible = !isInPipMode && !isTouchLocked && showLiveMonitor && (hudVisible || pinLiveMonitor)
+    val isMonitorCurrentlyVisible = !isMiniView && !isInPipMode && !isTouchLocked && showLiveMonitor && (hudVisible || pinLiveMonitor)
 
     LaunchedEffect(isMonitorCurrentlyVisible, primaryPlayer) {
         if (!isMonitorCurrentlyVisible) return@LaunchedEffect
         while (true) {
-            val bufAheadMs = (primaryPlayer.bufferedPosition - primaryPlayer.currentPosition).coerceAtLeast(0L)
-            val vFmt = primaryPlayer.videoFormat
-            val aFmt = primaryPlayer.audioFormat
-            val vWidth = vFmt?.width?.takeIf { it > 0 } ?: primaryPlayer.videoSize.width
-            val vHeight = vFmt?.height?.takeIf { it > 0 } ?: primaryPlayer.videoSize.height
-            val vFps = vFmt?.frameRate ?: 0f
-            liveMonitorMetrics = SystemStorageAndMonitorHelper.sampleLivePlayerMetrics(
-                context = context,
-                bufferAheadMs = bufAheadMs,
-                videoWidth = vWidth,
-                videoHeight = vHeight,
-                frameRate = vFps,
-                videoMime = vFmt?.sampleMimeType,
-                audioMime = aFmt?.sampleMimeType,
-                audioChannels = aFmt?.channelCount ?: 0
-            )
+            runCatching {
+                if (effectiveController.isCurrentActivePlayer(primaryPlayer)) {
+                    val bufAheadMs = (primaryPlayer.bufferedPosition - primaryPlayer.currentPosition).coerceAtLeast(0L)
+                    val vFmt = primaryPlayer.videoFormat
+                    val aFmt = primaryPlayer.audioFormat
+                    val vWidth = vFmt?.width?.takeIf { it > 0 } ?: primaryPlayer.videoSize.width
+                    val vHeight = vFmt?.height?.takeIf { it > 0 } ?: primaryPlayer.videoSize.height
+                    val vFps = vFmt?.frameRate ?: 0f
+                    liveMonitorMetrics = SystemStorageAndMonitorHelper.sampleLivePlayerMetrics(
+                        context = context,
+                        bufferAheadMs = bufAheadMs,
+                        videoWidth = vWidth,
+                        videoHeight = vHeight,
+                        frameRate = vFps,
+                        videoMime = vFmt?.sampleMimeType,
+                        audioMime = aFmt?.sampleMimeType,
+                        audioChannels = aFmt?.channelCount ?: 0
+                    )
+                }
+            }
             delay(2_000L)
         }
     }
@@ -704,12 +603,12 @@ fun ProPlayerScreen(
                     autoRescueTriggered = true
                     if (!request.isMultiSignalLive) gestureOverlayText = "⚡ Auto-Rescate IA: cambiando a siguiente mejor fuente..."
                     if (!request.isMultiSignalLive) gestureOverlayTick++
-                    onTryNextStreamFromQueue()
+                    runCatching { onTryNextStreamFromQueue() }
                 } else if (request.mediaType == MediaType.LIVE && onAutoRescueStream != null) {
                     autoRescueTriggered = true
                     if (!request.isMultiSignalLive) gestureOverlayText = "⚡ Auto-Rescate IA: conmutando espejo en vivo..."
                     if (!request.isMultiSignalLive) gestureOverlayTick++
-                    onAutoRescueStream()
+                    runCatching { onAutoRescueStream() }
                 }
             }
             return@LaunchedEffect
@@ -730,13 +629,13 @@ fun ProPlayerScreen(
                         autoRescueTriggered = true
                         if (!request.isMultiSignalLive) gestureOverlayText = "⚡ Auto-Rescate IA (>8s búfer): cambiando a siguiente fuente..."
                         if (!request.isMultiSignalLive) gestureOverlayTick++
-                        onTryNextStreamFromQueue()
+                        runCatching { onTryNextStreamFromQueue() }
                         break
                     } else if (request.mediaType == MediaType.LIVE && onAutoRescueStream != null) {
                         autoRescueTriggered = true
                         if (!request.isMultiSignalLive) gestureOverlayText = "⚡ Auto-Rescate IA (>8s corte): conmutando espejo M3U..."
                         if (!request.isMultiSignalLive) gestureOverlayTick++
-                        onAutoRescueStream()
+                        runCatching { onAutoRescueStream() }
                         break
                     }
                 }
@@ -746,8 +645,7 @@ fun ProPlayerScreen(
 
     // v1.3.0 Silent multi-signal failover (TV Colombia): if the current "Señal N" has not rendered a first
     // frame within `silentFailoverMs` (5 s), jump to the next backup signal of the SAME channel with no
-    // overlay or toast. HTTP→HTTPS redirects between protocols are followed by the shared OkHttp client
-    // (followRedirects + followSslRedirects = Media3 setAllowCrossProtocolRedirects(true) equivalent).
+    // overlay or toast.
     LaunchedEffect(request.streamKey, request.activeStreamIndex, request.isMultiSignalLive) {
         if (!request.isMultiSignalLive || request.silentFailoverMs <= 0L) return@LaunchedEffect
         val startedAt = android.os.SystemClock.elapsedRealtime()
@@ -757,18 +655,22 @@ fun ProPlayerScreen(
             ColombiaTvEngine.shouldSilentlyFailover(request, elapsed, hasRenderedVideoOnce)
         ) {
             autoRescueTriggered = true
-            onTryNextStreamFromQueue?.invoke()
+            runCatching { onTryNextStreamFromQueue?.invoke() }
         }
     }
 
-    // Real Immersive Fullscreen Mode + Keep Screen On + Orientation Restore
-    DisposableEffect(activity, view) {
+    // Real Immersive Fullscreen Mode + Keep Screen On + Orientation Restore (restores bars while in Mini-Vista)
+    DisposableEffect(activity, view, isMiniView) {
         val win = activity?.window
         win?.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val insetsController = if (win != null) WindowCompat.getInsetsController(win, view) else null
-        insetsController?.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        insetsController?.hide(WindowInsetsCompat.Type.systemBars())
+        if (!isMiniView) {
+            insetsController?.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            insetsController?.hide(WindowInsetsCompat.Type.systemBars())
+        } else {
+            insetsController?.show(WindowInsetsCompat.Type.systemBars())
+        }
 
         onDispose {
             win?.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -779,9 +681,9 @@ fun ProPlayerScreen(
         }
     }
 
-    // Re-hide system bars whenever HUD hides
-    LaunchedEffect(hudVisible, isTouchLocked) {
-        if (!hudVisible || isTouchLocked) {
+    // Re-hide system bars whenever HUD hides in fullscreen
+    LaunchedEffect(hudVisible, isTouchLocked, isMiniView) {
+        if (!isMiniView && (!hudVisible || isTouchLocked)) {
             activity?.window?.let { win ->
                 WindowCompat.getInsetsController(win, view)
                     .hide(WindowInsetsCompat.Type.systemBars())
@@ -789,23 +691,30 @@ fun ProPlayerScreen(
         }
     }
 
-    // Sync Audio Focus between Multiview Slots
-    LaunchedEffect(primaryPlayer, secondaryPlayer, isMultiview, activeAudioSlot) {
-        if (!isMultiview || secondaryPlayer == null) {
-            primaryPlayer.volume = 1f
-        } else {
-            primaryPlayer.volume = if (activeAudioSlot == 0) 1f else 0f
-            secondaryPlayer.volume = if (activeAudioSlot == 1) 1f else 0f
+    // Sync Audio Focus between Multiview Slots (and restore unmuted volume when returning from Mini-Vista to fullscreen)
+    LaunchedEffect(primaryPlayer, secondaryPlayer, isMultiview, activeAudioSlot, isMiniView) {
+        runCatching {
+            if (!effectiveController.isCurrentActivePlayer(primaryPlayer)) return@runCatching
+            if (!isMultiview || secondaryPlayer == null) {
+                if (!isMiniView) primaryPlayer.volume = 1f
+            } else {
+                primaryPlayer.volume = if (activeAudioSlot == 0) 1f else 0f
+                secondaryPlayer.volume = if (activeAudioSlot == 1) 1f else 0f
+            }
         }
     }
 
     DisposableEffect(secondaryPlayer) {
-        onDispose { secondaryPlayer?.release() }
+        onDispose { runCatching { secondaryPlayer?.release() } }
     }
 
     // Primary Player Listener + Quality Detection + Audio Session + Subtitle Cues + Error Diagnostics
-    DisposableEffect(primaryPlayer) {
-        activeAudioSessionId = primaryPlayer.audioSessionId
+    DisposableEffect(primaryPlayer, request.streamKey, request.activeStreamIndex) {
+        runCatching {
+            activeAudioSessionId = primaryPlayer.audioSessionId
+            isPlaying = primaryPlayer.isPlaying
+            isBuffering = primaryPlayer.playbackState == Player.STATE_BUFFERING
+        }
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
                 isPlaying = playing
@@ -824,49 +733,54 @@ fun ProPlayerScreen(
             }
 
             override fun onPlaybackStateChanged(playbackState: Int) {
-                isBuffering = playbackState == Player.STATE_BUFFERING
-                if (playbackState == Player.STATE_READY) {
-                    hasRenderedVideoOnce = true
-                    reconnectAttempt = 0
-                    lastTechnicalReason = ""
-                    fatalStreamError = null
-                    durationMs = primaryPlayer.duration.coerceAtLeast(0L)
-                    qualityLabel = resolutionLabelFromVideoSize(primaryPlayer.videoSize)
-                    if (primaryPlayer.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
-                        activeAudioSessionId = primaryPlayer.audioSessionId
+                runCatching {
+                    isBuffering = playbackState == Player.STATE_BUFFERING
+                    if (playbackState == Player.STATE_READY) {
+                        hasRenderedVideoOnce = true
+                        reconnectAttempt = 0
+                        lastTechnicalReason = ""
+                        fatalStreamError = null
+                        durationMs = primaryPlayer.duration.coerceAtLeast(0L)
+                        qualityLabel = resolutionLabelFromVideoSize(primaryPlayer.videoSize)
+                        if (primaryPlayer.audioSessionId != C.AUDIO_SESSION_ID_UNSET) {
+                            activeAudioSessionId = primaryPlayer.audioSessionId
+                        }
                     }
-                }
-                if (playbackState == Player.STATE_ENDED) {
-                    onSaveProgress(request, primaryPlayer.currentPosition, primaryPlayer.duration, true)
-                    if (sleepStopAtEnd) {
-                        sleepStopAtEnd = false
-                        primaryPlayer.pause()
-                        secondaryPlayer?.pause()
-                        onClose()
-                    } else if (hasAnyNextEpisode && !nextEpCancelled) {
-                        showNextEpPrompt = true
-                        if (nextEpCountdown == null) nextEpCountdown = 5
+                    if (playbackState == Player.STATE_ENDED) {
+                        runCatching { onSaveProgress(request, primaryPlayer.currentPosition, primaryPlayer.duration, true) }
+                        if (sleepStopAtEnd) {
+                            sleepStopAtEnd = false
+                            primaryPlayer.pause()
+                            secondaryPlayer?.pause()
+                            onClose()
+                        } else if (hasAnyNextEpisode && !nextEpCancelled) {
+                            showNextEpPrompt = true
+                            if (nextEpCountdown == null) nextEpCountdown = 5
+                        }
                     }
                 }
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                val reason = StreamPlayerHttp.describePlaybackError(error)
-                lastTechnicalReason = reason
-                if (reconnectAttempt < 5) {
-                    reconnectAttempt += 1
-                } else {
-                    fatalStreamError = reason
+                runCatching {
+                    val reason = StreamPlayerHttp.describePlaybackError(error)
+                    lastTechnicalReason = reason
+                    if (reconnectAttempt < 5) {
+                        reconnectAttempt += 1
+                    } else {
+                        fatalStreamError = reason
+                    }
                 }
             }
         }
-        primaryPlayer.addListener(listener)
+        runCatching { primaryPlayer.addListener(listener) }
 
         onDispose {
-            onSaveProgress(request, primaryPlayer.currentPosition, primaryPlayer.duration, false)
-            runCatching { persistPlaybackMemory() }
-            primaryPlayer.removeListener(listener)
-            primaryPlayer.release()
+            runCatching { primaryPlayer.removeListener(listener) }
+            if (effectiveController.isCurrentActivePlayer(primaryPlayer)) {
+                runCatching { onSaveProgress(request, primaryPlayer.currentPosition, primaryPlayer.duration, false) }
+                runCatching { persistPlaybackMemory() }
+            }
         }
     }
 
@@ -901,91 +815,101 @@ fun ProPlayerScreen(
 
     // Negative Subtitle Sync Advance (-0.5s increments) for external subtitle tracks via ClippingMediaSource
     var lastAppliedNegClipUs by remember(request.streamKey) { mutableLongStateOf(0L) }
-    LaunchedEffect(subtitleSyncOffsetMs) {
+    LaunchedEffect(subtitleSyncOffsetMs, request.streamKey) {
         val desiredClipUs = if (subtitleSyncOffsetMs < 0L) (-subtitleSyncOffsetMs) * 1000L else 0L
         if (desiredClipUs != lastAppliedNegClipUs && effectivePlayRequest.externalSubtitles.isNotEmpty()) {
             lastAppliedNegClipUs = desiredClipUs
-            val pos = primaryPlayer.currentPosition
-            val play = primaryPlayer.playWhenReady
-            primaryPlayer.setMediaSource(
-                buildIptvMediaSource(
-                    context = context,
-                    request = effectivePlayRequest,
-                    stage = SourceFallbackStage.AUTO,
-                    subtitleNegativeClipUs = desiredClipUs
+            runCatching {
+                if (!effectiveController.isCurrentActivePlayer(primaryPlayer)) return@runCatching
+                val pos = primaryPlayer.currentPosition
+                val play = primaryPlayer.playWhenReady
+                primaryPlayer.setMediaSource(
+                    MainPlayerController.buildSafeIptvMediaSource(
+                        context = context,
+                        request = effectivePlayRequest,
+                        stage = SourceFallbackStage.AUTO,
+                        subtitleNegativeClipUs = desiredClipUs
+                    )
                 )
-            )
-            primaryPlayer.prepare()
-            if (pos > 0L) primaryPlayer.seekTo(pos)
-            primaryPlayer.playWhenReady = play
+                primaryPlayer.prepare()
+                if (pos > 0L) primaryPlayer.seekTo(pos)
+                primaryPlayer.playWhenReady = play
+            }
         }
     }
 
     // Smart Multi-Stage Auto-Reconnect (alternating HlsMediaSource <-> ProgressiveMediaSource + VLC UA)
-    LaunchedEffect(reconnectAttempt) {
+    LaunchedEffect(reconnectAttempt, request.streamKey, request.activeStreamIndex) {
         if (reconnectAttempt in 1..5) {
             delay(reconnectAttempt * 1_400L)
-            val resumePos = primaryPlayer.currentPosition
-            val stage = when (reconnectAttempt) {
-                1 -> SourceFallbackStage.FORCE_HLS
-                2 -> SourceFallbackStage.FORCE_PROGRESSIVE_TS
-                3 -> SourceFallbackStage.AUTO
-                4 -> SourceFallbackStage.FORCE_HLS
-                else -> SourceFallbackStage.FORCE_PROGRESSIVE_TS
-            }
-            val tryVlcUa = reconnectAttempt >= 2
-            val negClipUs = if (subtitleSyncOffsetMs < 0L) (-subtitleSyncOffsetMs) * 1000L else 0L
-            primaryPlayer.setMediaSource(
-                buildIptvMediaSource(
-                    context = context,
-                    request = effectivePlayRequest,
-                    stage = stage,
-                    useVlcFallbackUa = tryVlcUa,
-                    subtitleNegativeClipUs = negClipUs
+            runCatching {
+                if (!effectiveController.isCurrentActivePlayer(primaryPlayer)) return@runCatching
+                val resumePos = primaryPlayer.currentPosition
+                val stage = when (reconnectAttempt) {
+                    1 -> SourceFallbackStage.FORCE_HLS
+                    2 -> SourceFallbackStage.FORCE_PROGRESSIVE_TS
+                    3 -> SourceFallbackStage.AUTO
+                    4 -> SourceFallbackStage.FORCE_HLS
+                    else -> SourceFallbackStage.FORCE_PROGRESSIVE_TS
+                }
+                val tryVlcUa = reconnectAttempt >= 2
+                val negClipUs = if (subtitleSyncOffsetMs < 0L) (-subtitleSyncOffsetMs) * 1000L else 0L
+                primaryPlayer.setMediaSource(
+                    MainPlayerController.buildSafeIptvMediaSource(
+                        context = context,
+                        request = effectivePlayRequest,
+                        stage = stage,
+                        useVlcFallbackUa = tryVlcUa,
+                        subtitleNegativeClipUs = negClipUs
+                    )
                 )
-            )
-            primaryPlayer.prepare()
-            if (request.mediaType != MediaType.LIVE && resumePos > 0) {
-                primaryPlayer.seekTo(resumePos)
+                primaryPlayer.prepare()
+                if (request.mediaType != MediaType.LIVE && resumePos > 0) {
+                    primaryPlayer.seekTo(resumePos)
+                }
+                primaryPlayer.play()
             }
-            primaryPlayer.play()
         }
     }
 
     // Periodic Position Poll + Save + Final 30s "Siguiente: SxEy" Prompt Detection
-    LaunchedEffect(primaryPlayer, hasAnyNextEpisode, nextEpCancelled, sleepStopAtEnd) {
+    LaunchedEffect(primaryPlayer, request.streamKey, hasAnyNextEpisode, nextEpCancelled, sleepStopAtEnd) {
         var ticks = 0
         while (true) {
-            currentPosMs = primaryPlayer.currentPosition.coerceAtLeast(0L)
-            durationMs = primaryPlayer.duration.coerceAtLeast(0L)
+            runCatching {
+                if (effectiveController.isCurrentActivePlayer(primaryPlayer)) {
+                    currentPosMs = primaryPlayer.currentPosition.coerceAtLeast(0L)
+                    durationMs = primaryPlayer.duration.coerceAtLeast(0L)
 
-            if (hasAnyNextEpisode &&
-                !nextEpCancelled &&
-                !sleepStopAtEnd &&
-                durationMs > 45_000L &&
-                durationMs - currentPosMs in 1L..30_000L
-            ) {
-                showNextEpPrompt = true
-                if (durationMs - currentPosMs <= 8_000L && nextEpCountdown == null) {
-                    nextEpCountdown = 5
+                    if (hasAnyNextEpisode &&
+                        !nextEpCancelled &&
+                        !sleepStopAtEnd &&
+                        durationMs > 45_000L &&
+                        durationMs - currentPosMs in 1L..30_000L
+                    ) {
+                        showNextEpPrompt = true
+                        if (durationMs - currentPosMs <= 8_000L && nextEpCountdown == null) {
+                            nextEpCountdown = 5
+                        }
+                    }
+
+                    ticks++
+                    // v1.3.0: pre-search the next episode (anti-RAM Selector IA on Dispatchers.IO) at 2 min left,
+                    // once per episode, isolated in runCatching so video never stutters.
+                    if (!nextEpPrefetchFired &&
+                        nextVodEp != null && vodMeta != null && onPrefetchNextEpisode != null &&
+                        PlaybackMemoryPolicy.shouldPrefetchNext(currentPosMs, durationMs)
+                    ) {
+                        nextEpPrefetchFired = true
+                        runCatching { onPrefetchNextEpisode(vodMeta, nextVodEp) }
+                    }
+                    if (ticks % 8 == 0 && primaryPlayer.isPlaying) {
+                        runCatching { onSaveProgress(request, currentPosMs, durationMs, false) }
+                    }
+                    if (ticks % 20 == 0 && primaryPlayer.isPlaying) {
+                        persistPlaybackMemory()
+                    }
                 }
-            }
-
-            ticks++
-            // v1.3.0: pre-search the next episode (anti-RAM Selector IA on Dispatchers.IO) at 2 min left,
-            // once per episode, so "Siguiente Episodio" in the last 30 s starts almost instantly.
-            if (!nextEpPrefetchFired &&
-                nextVodEp != null && vodMeta != null && onPrefetchNextEpisode != null &&
-                PlaybackMemoryPolicy.shouldPrefetchNext(currentPosMs, durationMs)
-            ) {
-                nextEpPrefetchFired = true
-                onPrefetchNextEpisode(vodMeta, nextVodEp)
-            }
-            if (ticks % 8 == 0 && primaryPlayer.isPlaying) {
-                onSaveProgress(request, currentPosMs, durationMs, false)
-            }
-            if (ticks % 20 == 0 && primaryPlayer.isPlaying) {
-                persistPlaybackMemory()
             }
             delay(500L)
         }
@@ -1196,32 +1120,35 @@ fun ProPlayerScreen(
         mutableFloatStateOf(if (winAttr in 0.05f..1f) winAttr else 0.65f)
     }
 
-    // v1.3.0 Live guide overlay tabs (computed only while the drawer is open → zero idle cost).
+    // v1.3.0 / v1.3.1 Live guide overlay tabs (computed only while the drawer is open, isolated in runCatching).
     val liveGuideTabs = remember(showChannelDrawer, request.streamKey) {
-        if (showChannelDrawer && request.mediaType == MediaType.LIVE) guideTabsProvider?.invoke().orEmpty() else emptyList()
+        if (showChannelDrawer && request.mediaType == MediaType.LIVE) {
+            runCatching { guideTabsProvider?.invoke().orEmpty() }.getOrDefault(emptyList())
+        } else emptyList()
     }
 
-    // Multiview would keep a 2nd decoder alive: Mini-Vista always collapses to the single primary player.
+    // Multiview would keep a 2nd decoder alive: Mini-Vista always collapses to the single primary player & closes dialogs.
     LaunchedEffect(isMiniView) {
-        if (isMiniView && isMultiview) isMultiview = false
-        if (isMiniView) showChannelDrawer = false
+        if (isMiniView) {
+            if (isMultiview) isMultiview = false
+            showChannelDrawer = false
+            showTracksDialog = false
+            showSourcesDialog = false
+            showSleepDialog = false
+            showSecondChannelPicker = false
+        }
     }
 
-    // v1.3.0 Mini-Vista: SAME ExoPlayer instance (all effects above stay alive), rendered in a corner card.
-    if (isMiniView) {
-        LiveMiniPlayerCard(
-            player = primaryPlayer,
-            title = request.title,
-            subtitle = request.subtitle,
-            isBuffering = isBuffering,
-            onFullscreen = { onToggleMiniView(false) },
-            onClose = onClose
-        )
-        return
-    }
-
-    Box(
-        modifier = Modifier
+    val miniCardShape = RoundedCornerShape(16.dp)
+    val rootContainerModifier = if (isMiniView) {
+        Modifier
+            .width(if (isTv) 336.dp else 248.dp)
+            .clip(miniCardShape)
+            .background(Color(0xEE070B16), miniCardShape)
+            .border(1.dp, ZuekoCyan.copy(alpha = 0.45f), miniCardShape)
+            .padding(8.dp)
+    } else {
+        Modifier
             .fillMaxSize()
             .background(Color.Black)
             .focusRequester(rootFocusRequester)
@@ -1287,11 +1214,13 @@ fun ProPlayerScreen(
                             true
                         } else if (fullscreenIdle && request.mediaType != MediaType.LIVE) {
                             if (isKeyUp) {
-                                val target = (primaryPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
-                                primaryPlayer.seekTo(target)
-                                currentPosMs = target
-                                gestureOverlayText = "⏪ -10s  •  ${formatDurationMs(target)}"
-                                gestureOverlayTick++
+                                runCatching {
+                                    val target = (primaryPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                                    primaryPlayer.seekTo(target)
+                                    currentPosMs = target
+                                    gestureOverlayText = "⏪ -10s  •  ${formatDurationMs(target)}"
+                                    gestureOverlayTick++
+                                }
                             }
                             true
                         } else false
@@ -1312,12 +1241,14 @@ fun ProPlayerScreen(
                             true
                         } else if (fullscreenIdle && request.mediaType != MediaType.LIVE) {
                             if (isKeyUp) {
-                                val maxDur = durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
-                                val target = (primaryPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
-                                primaryPlayer.seekTo(target)
-                                currentPosMs = target
-                                gestureOverlayText = "⏩ +10s  •  ${formatDurationMs(target)}"
-                                gestureOverlayTick++
+                                runCatching {
+                                    val maxDur = durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+                                    val target = (primaryPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
+                                    primaryPlayer.seekTo(target)
+                                    currentPosMs = target
+                                    gestureOverlayText = "⏩ +10s  •  ${formatDurationMs(target)}"
+                                    gestureOverlayTick++
+                                }
                             }
                             true
                         } else false
@@ -1325,11 +1256,13 @@ fun ProPlayerScreen(
                     Key.MediaRewind -> {
                         if (request.mediaType != MediaType.LIVE) {
                             if (isKeyUp) {
-                                val target = (primaryPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
-                                primaryPlayer.seekTo(target)
-                                currentPosMs = target
-                                gestureOverlayText = "⏪ -10s  •  ${formatDurationMs(target)}"
-                                gestureOverlayTick++
+                                runCatching {
+                                    val target = (primaryPlayer.currentPosition - 10_000L).coerceAtLeast(0L)
+                                    primaryPlayer.seekTo(target)
+                                    currentPosMs = target
+                                    gestureOverlayText = "⏪ -10s  •  ${formatDurationMs(target)}"
+                                    gestureOverlayTick++
+                                }
                             }
                             true
                         } else false
@@ -1337,12 +1270,14 @@ fun ProPlayerScreen(
                     Key.MediaFastForward -> {
                         if (request.mediaType != MediaType.LIVE) {
                             if (isKeyUp) {
-                                val maxDur = durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
-                                val target = (primaryPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
-                                primaryPlayer.seekTo(target)
-                                currentPosMs = target
-                                gestureOverlayText = "⏩ +10s  •  ${formatDurationMs(target)}"
-                                gestureOverlayTick++
+                                runCatching {
+                                    val maxDur = durationMs.takeIf { it > 0L } ?: Long.MAX_VALUE
+                                    val target = (primaryPlayer.currentPosition + 10_000L).coerceAtMost(maxDur)
+                                    primaryPlayer.seekTo(target)
+                                    currentPosMs = target
+                                    gestureOverlayText = "⏩ +10s  •  ${formatDurationMs(target)}"
+                                    gestureOverlayTick++
+                                }
                             }
                             true
                         } else false
@@ -1379,7 +1314,9 @@ fun ProPlayerScreen(
                     }
                     Key.MediaPlayPause, Key.Spacebar -> {
                         if (isKeyUp) {
-                            if (primaryPlayer.isPlaying) primaryPlayer.pause() else primaryPlayer.play()
+                            runCatching {
+                                if (primaryPlayer.isPlaying) primaryPlayer.pause() else primaryPlayer.play()
+                            }
                         }
                         true
                     }
@@ -1409,14 +1346,16 @@ fun ProPlayerScreen(
                         },
                         onDoubleTap = { offset ->
                             if (!isTouchLocked && request.mediaType != MediaType.LIVE) {
-                                if (offset.x < size.width * 0.4f) {
-                                    primaryPlayer.seekTo((primaryPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
-                                    gestureOverlayText = "⏪ -10 segundos"
-                                } else if (offset.x > size.width * 0.6f) {
-                                    primaryPlayer.seekTo(primaryPlayer.currentPosition + 10_000L)
-                                    gestureOverlayText = "⏩ +10 segundos"
+                                runCatching {
+                                    if (offset.x < size.width * 0.4f) {
+                                        primaryPlayer.seekTo((primaryPlayer.currentPosition - 10_000L).coerceAtLeast(0L))
+                                        gestureOverlayText = "⏪ -10 segundos"
+                                    } else if (offset.x > size.width * 0.6f) {
+                                        primaryPlayer.seekTo(primaryPlayer.currentPosition + 10_000L)
+                                        gestureOverlayText = "⏩ +10 segundos"
+                                    }
+                                    gestureOverlayTick++
                                 }
-                                gestureOverlayTick++
                             }
                         }
                     )
@@ -1454,94 +1393,152 @@ fun ProPlayerScreen(
                     )
                 }
             }
-    ) {
-        // --- Video Surface(s) ---
-        if (!isMultiview) {
-            ExoSurfaceBox(
-                player = primaryPlayer,
-                aspectMode = aspectMode,
-                subtitleSize = subtitleSize,
-                subtitleColor = subtitleColor,
-                subtitleBg = subtitleBg,
-                subtitleSyncOffsetMs = subtitleSyncOffsetMs,
-                delayedCues = delayedSubtitleCues,
-                modifier = Modifier.fillMaxSize()
-            )
-        } else {
-            if (isLandscape) {
-                Row(
-                    modifier = Modifier.fillMaxSize().padding(6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    MultiviewSlot(
-                        title = request.title,
-                        player = primaryPlayer,
-                        isActiveAudio = activeAudioSlot == 0,
-                        onSelectAudio = {
-                            if (!isTouchLocked) {
-                                activeAudioSlot = 0
-                                hudVisible = true
-                                hudInteractionTick++
-                            }
-                        },
-                        modifier = Modifier.weight(1f).fillMaxHeight()
-                    )
-                    MultiviewSlot(
-                        title = secondChannelReq?.title ?: "Seleccionar Canal 2",
-                        player = secondaryPlayer,
-                        isActiveAudio = activeAudioSlot == 1,
-                        onSelectAudio = {
-                            if (!isTouchLocked) {
-                                if (secondChannelReq == null) showSecondChannelPicker = true
-                                else {
-                                    activeAudioSlot = 1
-                                    hudVisible = true
-                                    hudInteractionTick++
-                                }
-                            }
-                        },
-                        onChangeChannel = { if (!isTouchLocked) showSecondChannelPicker = true },
-                        modifier = Modifier.weight(1f).fillMaxHeight()
-                    )
-                }
+    }
+
+    val miniFooterReserve = if (request.subtitle.isNotBlank()) 88.dp else 72.dp
+
+    // v1.3.1 Unified Stable Player Container: ONE fixed Box + ONE fixed ExoSurfaceBox (AndroidView is NEVER
+    // moved with movableContentOf or unmounted/reparented between fullscreen and Mini-Vista).
+    Box(modifier = rootContainerModifier) {
+        // --- Video Surface(s) (Fixed slot 0) ---
+        Box(
+            modifier = if (isMiniView) {
+                Modifier
+                    .padding(bottom = miniFooterReserve)
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black)
+                    .then(if (isTv) Modifier else Modifier.clickable { onToggleMiniView(false) })
             } else {
-                Column(
-                    modifier = Modifier.fillMaxSize().padding(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    MultiviewSlot(
-                        title = request.title,
-                        player = primaryPlayer,
-                        isActiveAudio = activeAudioSlot == 0,
-                        onSelectAudio = {
-                            if (!isTouchLocked) {
-                                activeAudioSlot = 0
-                                hudVisible = true
-                                hudInteractionTick++
-                            }
-                        },
-                        modifier = Modifier.weight(1f).fillMaxWidth()
-                    )
-                    MultiviewSlot(
-                        title = secondChannelReq?.title ?: "Seleccionar Canal 2",
-                        player = secondaryPlayer,
-                        isActiveAudio = activeAudioSlot == 1,
-                        onSelectAudio = {
-                            if (!isTouchLocked) {
-                                if (secondChannelReq == null) showSecondChannelPicker = true
-                                else {
-                                    activeAudioSlot = 1
+                Modifier.fillMaxSize()
+            }
+        ) {
+            if (!isMultiview || isMiniView) {
+                ExoSurfaceBox(
+                    player = primaryPlayer,
+                    aspectMode = if (isMiniView) AspectRatioMode.FIT else aspectMode,
+                    subtitleSize = subtitleSize,
+                    subtitleColor = subtitleColor,
+                    subtitleBg = subtitleBg,
+                    subtitleSyncOffsetMs = if (isMiniView) 0L else subtitleSyncOffsetMs,
+                    delayedCues = if (isMiniView) emptyList() else delayedSubtitleCues,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                if (isLandscape) {
+                    Row(
+                        modifier = Modifier.fillMaxSize().padding(6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        MultiviewSlot(
+                            title = request.title,
+                            player = primaryPlayer,
+                            isActiveAudio = activeAudioSlot == 0,
+                            onSelectAudio = {
+                                if (!isTouchLocked) {
+                                    activeAudioSlot = 0
                                     hudVisible = true
                                     hudInteractionTick++
                                 }
-                            }
-                        },
-                        onChangeChannel = { if (!isTouchLocked) showSecondChannelPicker = true },
-                        modifier = Modifier.weight(1f).fillMaxWidth()
-                    )
+                            },
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                        MultiviewSlot(
+                            title = secondChannelReq?.title ?: "Seleccionar Canal 2",
+                            player = secondaryPlayer,
+                            isActiveAudio = activeAudioSlot == 1,
+                            onSelectAudio = {
+                                if (!isTouchLocked) {
+                                    if (secondChannelReq == null) showSecondChannelPicker = true
+                                    else {
+                                        activeAudioSlot = 1
+                                        hudVisible = true
+                                        hudInteractionTick++
+                                    }
+                                }
+                            },
+                            onChangeChannel = { if (!isTouchLocked) showSecondChannelPicker = true },
+                            modifier = Modifier.weight(1f).fillMaxHeight()
+                        )
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxSize().padding(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        MultiviewSlot(
+                            title = request.title,
+                            player = primaryPlayer,
+                            isActiveAudio = activeAudioSlot == 0,
+                            onSelectAudio = {
+                                if (!isTouchLocked) {
+                                    activeAudioSlot = 0
+                                    hudVisible = true
+                                    hudInteractionTick++
+                                }
+                            },
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        )
+                        MultiviewSlot(
+                            title = secondChannelReq?.title ?: "Seleccionar Canal 2",
+                            player = secondaryPlayer,
+                            isActiveAudio = activeAudioSlot == 1,
+                            onSelectAudio = {
+                                if (!isTouchLocked) {
+                                    if (secondChannelReq == null) showSecondChannelPicker = true
+                                    else {
+                                        activeAudioSlot = 1
+                                        hudVisible = true
+                                        hudInteractionTick++
+                                    }
+                                }
+                            },
+                            onChangeChannel = { if (!isTouchLocked) showSecondChannelPicker = true },
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        )
+                    }
                 }
             }
+
+            if (isMiniView) {
+                if (isBuffering) {
+                    CircularProgressIndicator(
+                        color = ZuekoCyan,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(26.dp).align(Alignment.Center)
+                    )
+                }
+                Text(
+                    text = "● EN VIVO",
+                    color = ZuekoRose,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
         }
+
+        // --- Mini-Vista Controls Footer (no second PlayerView!) ---
+        if (isMiniView) {
+            MiniPlayerControlsFooter(
+                player = primaryPlayer,
+                title = request.title,
+                subtitle = request.subtitle,
+                onFullscreen = { onToggleMiniView(false) },
+                onClose = onClose,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .fillMaxWidth()
+            )
+        }
+
+        // --- Fullscreen Overlays (only rendered when !isMiniView) ---
+        if (!isMiniView) {
 
         // --- Buffering / Auto-Reconnect Indicator WITH Brief Technical Reason + >15s Stall Quick Jump ---
         if (!isInPipMode && (isBuffering || reconnectAttempt > 0) && fatalStreamError == null) {
@@ -1594,13 +1591,17 @@ fun ProPlayerScreen(
             }
         }
 
-        // --- Fatal Stream Error Recovery Card (+ Probar siguiente fuente + Explicar con IA) ---
+        // --- Fatal Stream Error Recovery Card (+ Probar siguiente fuente / Cambiar señal / Reintentar / Explicar con IA) ---
         if (!isInPipMode && fatalStreamError != null) {
             val nextSourceFocusRequester = remember { FocusRequester() }
+            val retryFocusRequester = remember { FocusRequester() }
             LaunchedEffect(fatalStreamError, hasNextStreamInQueue) {
-                if (isTv && hasNextStreamInQueue) {
+                if (isTv) {
                     delay(70L)
-                    runCatching { nextSourceFocusRequester.requestFocus() }
+                    runCatching {
+                        if (hasNextStreamInQueue) nextSourceFocusRequester.requestFocus()
+                        else retryFocusRequester.requestFocus()
+                    }
                 }
             }
 
@@ -1643,12 +1644,27 @@ fun ProPlayerScreen(
                             text = "Reintentar",
                             icon = Icons.Default.Refresh,
                             accent = !hasNextStreamInQueue,
+                            modifier = Modifier.focusRequester(retryFocusRequester),
                             onClick = {
                                 fatalStreamError = null
                                 lastTechnicalReason = ""
                                 reconnectAttempt = 1
                             }
                         )
+                        if (request.streamQueue.size > 1 && onSelectStreamIndexFromQueue != null) {
+                            GlassButton(
+                                text = "Cambiar señal (${request.streamQueue.size})",
+                                icon = ZuekoIcons.SaturnOrb,
+                                onClick = { showSourcesDialog = true }
+                            )
+                        }
+                        if (canOpenLiveGuide) {
+                            GlassButton(
+                                text = "Canales",
+                                icon = ZuekoIcons.ChannelList,
+                                onClick = { showChannelDrawer = true }
+                            )
+                        }
                         if (isGroqReady && onExplainErrorWithAi != null) {
                             GlassButton(
                                 text = "Explicar con IA",
@@ -2485,42 +2501,48 @@ fun ProPlayerScreen(
                 } else null
             )
         }
+        } // end if (!isMiniView) fullscreen overlays
     }
 
-    if (showTracksDialog) {
+    if (!isMiniView && showTracksDialog) {
         val applyTranslatedTrackToExo: (ExternalSubtitleTrack, Boolean) -> Unit = { newEsTrack, closeMenu ->
-            val updatedSubs = listOf(newEsTrack) + activeExternalSubtitles.filterNot { it.url == newEsTrack.url }
-            activeExternalSubtitles = updatedSubs
-            val updatedReq = effectivePlayRequest.copy(externalSubtitles = updatedSubs)
-            val pos = primaryPlayer.currentPosition
-            val keepPlaying = primaryPlayer.playWhenReady
-            val negClipUs = if (subtitleSyncOffsetMs < 0L) (-subtitleSyncOffsetMs) * 1000L else 0L
-            primaryPlayer.trackSelectionParameters = primaryPlayer.trackSelectionParameters
-                .buildUpon()
-                .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
-                .setPreferredTextLanguages("es-419", "es", "spa")
-                .clearOverridesOfType(C.TRACK_TYPE_TEXT)
-                .build()
-            primaryPlayer.setMediaSource(
-                buildIptvMediaSource(
-                    context = context,
-                    request = updatedReq,
-                    stage = SourceFallbackStage.AUTO,
-                    subtitleNegativeClipUs = negClipUs
-                )
-            )
-            primaryPlayer.prepare()
-            if (pos > 0L && request.mediaType != MediaType.LIVE) {
-                primaryPlayer.seekTo(pos)
-            }
-            primaryPlayer.playWhenReady = keepPlaying
-            if (closeMenu) {
-                gestureOverlayText = "🌐 Subtítulos en español activos (traduciendo resto en 2° plano...)"
-                gestureOverlayTick++
-                showTracksDialog = false
-            } else {
-                gestureOverlayText = "✓ Traducción completa de subtítulos en español en caché"
-                gestureOverlayTick++
+            playerScope.launch(kotlinx.coroutines.Dispatchers.Main.immediate) {
+                runCatching {
+                    val updatedSubs = listOf(newEsTrack) + activeExternalSubtitles.filterNot { it.url == newEsTrack.url }
+                    activeExternalSubtitles = updatedSubs
+                    if (!effectiveController.isCurrentActivePlayer(primaryPlayer)) return@runCatching
+                    val updatedReq = effectivePlayRequest.copy(externalSubtitles = updatedSubs)
+                    val pos = primaryPlayer.currentPosition
+                    val keepPlaying = primaryPlayer.playWhenReady
+                    val negClipUs = if (subtitleSyncOffsetMs < 0L) (-subtitleSyncOffsetMs) * 1000L else 0L
+                    primaryPlayer.trackSelectionParameters = primaryPlayer.trackSelectionParameters
+                        .buildUpon()
+                        .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false)
+                        .setPreferredTextLanguages("es-419", "es", "spa")
+                        .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+                        .build()
+                    primaryPlayer.setMediaSource(
+                        MainPlayerController.buildSafeIptvMediaSource(
+                            context = context,
+                            request = updatedReq,
+                            stage = SourceFallbackStage.AUTO,
+                            subtitleNegativeClipUs = negClipUs
+                        )
+                    )
+                    primaryPlayer.prepare()
+                    if (pos > 0L && request.mediaType != MediaType.LIVE) {
+                        primaryPlayer.seekTo(pos)
+                    }
+                    primaryPlayer.playWhenReady = keepPlaying
+                    if (closeMenu) {
+                        gestureOverlayText = "🌐 Subtítulos en español activos (traduciendo resto en 2° plano...)"
+                        gestureOverlayTick++
+                        showTracksDialog = false
+                    } else {
+                        gestureOverlayText = "✓ Traducción completa de subtítulos en español en caché"
+                        gestureOverlayTick++
+                    }
+                }
             }
         }
 
@@ -2534,21 +2556,26 @@ fun ProPlayerScreen(
                 { targetSub ->
                     if (!isProgressiveSubTranslating) {
                         isProgressiveSubTranslating = true
-                        val activePos = primaryPlayer.currentPosition.coerceAtLeast(0L)
+                        val activePos = runCatching { primaryPlayer.currentPosition.coerceAtLeast(0L) }.getOrDefault(0L)
                         progressiveSubStatusText = "Traduciendo bloque del minuto actual (~25 líneas)..."
                         playerScope.launch {
                             var firstMounted = false
-                            val res = onTranslateSubtitleToSpanish(
-                                targetSub,
-                                activePos,
-                                { firstReadyTrack ->
-                                    firstMounted = true
-                                    applyTranslatedTrackToExo(firstReadyTrack, true)
-                                },
-                                { done, total ->
-                                    progressiveSubStatusText = "🌐 Traduciendo ($done/$total líneas)..."
-                                }
-                            )
+                            val res = runCatching {
+                                onTranslateSubtitleToSpanish(
+                                    targetSub,
+                                    activePos,
+                                    { firstReadyTrack ->
+                                        firstMounted = true
+                                        applyTranslatedTrackToExo(firstReadyTrack, true)
+                                    },
+                                    { done, total ->
+                                        progressiveSubStatusText = "🌐 Traduciendo ($done/$total líneas)..."
+                                    }
+                                )
+                            }.getOrElse { err ->
+                                if (err is kotlinx.coroutines.CancellationException) throw err
+                                Result.failure(err)
+                            }
                             isProgressiveSubTranslating = false
                             res.onSuccess { finalTrack ->
                                 progressiveSubStatusText = ""
@@ -2576,7 +2603,7 @@ fun ProPlayerScreen(
         )
     }
 
-    if (showSourcesDialog && request.streamQueue.isNotEmpty()) {
+    if (!isMiniView && showSourcesDialog && request.streamQueue.isNotEmpty()) {
         InPlayerStreamSourcesDialog(
             streams = request.streamQueue,
             activeIndex = request.activeStreamIndex,
@@ -2590,7 +2617,7 @@ fun ProPlayerScreen(
         )
     }
 
-    if (showSleepDialog) {
+    if (!isMiniView && showSleepDialog) {
         SleepTimerDialog(
             currentSeconds = sleepRemainingSec,
             stopAtEndActive = sleepStopAtEnd,
@@ -2615,7 +2642,7 @@ fun ProPlayerScreen(
         )
     }
 
-    if (showSecondChannelPicker) {
+    if (!isMiniView && showSecondChannelPicker) {
         SecondChannelPickerDialog(
             channels = request.liveChannelQueue,
             onSelect = { chosen ->
@@ -2629,98 +2656,58 @@ fun ProPlayerScreen(
 }
 
 /**
- * v1.3.0 Mini-Vista: discreet corner card that re-attaches the SAME ExoPlayer instance (never a second
- * decoder). D-Pad reachable buttons: full screen, mute and close.
+ * v1.3.1 Mini-Vista Controls Footer: lightweight text + D-Pad buttons rendered below the single fixed
+ * [ExoSurfaceBox] inside the unified player container (NEVER mounts a second PlayerView or decoder).
  */
 @OptIn(UnstableApi::class)
 @Composable
-private fun LiveMiniPlayerCard(
+private fun MiniPlayerControlsFooter(
     player: ExoPlayer,
     title: String,
     subtitle: String,
-    isBuffering: Boolean,
     onFullscreen: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    val isTv = LocalIsTvDevice.current
-    var muted by remember(player) { mutableStateOf(player.volume == 0f) }
-    GlassPanel(
-        modifier = Modifier.width(if (isTv) 336.dp else 248.dp),
-        shape = RoundedCornerShape(16.dp),
-        extraOpacityBoost = 0.62f
-    ) {
-        Column(modifier = Modifier.padding(8.dp)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(16f / 9f)
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color.Black)
-                    .then(if (isTv) Modifier else Modifier.clickable { onFullscreen() })
-            ) {
-                ExoSurfaceBox(
-                    player = player,
-                    aspectMode = AspectRatioMode.FIT,
-                    modifier = Modifier.fillMaxSize()
-                )
-                if (isBuffering) {
-                    CircularProgressIndicator(
-                        color = ZuekoCyan,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(26.dp).align(Alignment.Center)
-                    )
-                }
-                Text(
-                    text = "● EN VIVO",
-                    color = ZuekoRose,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(6.dp)
-                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-            }
-            Spacer(Modifier.height(6.dp))
+    var muted by remember(player) { mutableStateOf(runCatching { player.volume == 0f }.getOrDefault(false)) }
+    Column(modifier = modifier) {
+        Text(
+            text = title,
+            color = Color.White,
+            fontWeight = FontWeight.Bold,
+            fontSize = 12.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+        if (subtitle.isNotBlank()) {
             Text(
-                text = title,
-                color = Color.White,
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.sp,
+                text = subtitle,
+                color = ZuekoTextSecondary,
+                fontSize = 10.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-            if (subtitle.isNotBlank()) {
-                Text(
-                    text = subtitle,
-                    color = ZuekoTextSecondary,
-                    fontSize = 10.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            Spacer(Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                GlassButton(
-                    text = "⛶ Completa",
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    onClick = onFullscreen
-                )
-                GlassButton(
-                    text = if (muted) "🔇" else "🔊",
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                    onClick = {
-                        muted = !muted
-                        player.volume = if (muted) 0f else 1f
-                    }
-                )
-                GlassButton(
-                    text = "✕ Cerrar",
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
-                    onClick = onClose
-                )
-            }
+        }
+        Spacer(Modifier.height(6.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            GlassButton(
+                text = "⛶ Completa",
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                onClick = onFullscreen
+            )
+            GlassButton(
+                text = if (muted) "🔇" else "🔊",
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                onClick = {
+                    muted = !muted
+                    runCatching { player.volume = if (muted) 0f else 1f }
+                }
+            )
+            GlassButton(
+                text = "✕ Cerrar",
+                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                onClick = onClose
+            )
         }
     }
 }
@@ -2758,8 +2745,10 @@ private fun VisualZappingSideDrawer(
     val hasActiveInTab = tabChannels.any { it.streamKey == activeStreamKey }
 
     LaunchedEffect(activeIdx, selectedTabIdx) {
-        if (selectedTabIdx != tabs.indexOfFirst { tab -> tab.channels.any { it.streamKey == activeStreamKey } }) {
-            listState.scrollToItem(0)
+        runCatching {
+            if (selectedTabIdx != tabs.indexOfFirst { tab -> tab.channels.any { it.streamKey == activeStreamKey } }) {
+                listState.scrollToItem(0)
+            }
         }
         delay(80L)
         runCatching {
@@ -2855,7 +2844,7 @@ private fun VisualZappingSideDrawer(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                itemsIndexed(tabChannels, key = { _, it -> it.streamKey }) { index, ch ->
+                itemsIndexed(tabChannels, key = { idx, it -> "${it.streamKey}_$idx" }) { index, ch ->
                     val isCurrent = ch.streamKey == activeStreamKey
                     val itemMod = when {
                         isCurrent -> Modifier.fillMaxWidth().focusRequester(activeFocusRequester)
@@ -2965,7 +2954,9 @@ private fun ExoSurfaceBox(
                 }
             },
             update = { view ->
-                view.player = player
+                if (view.player !== player) {
+                    view.player = player
+                }
                 view.resizeMode = when (aspectMode) {
                     AspectRatioMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                     AspectRatioMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
@@ -2981,6 +2972,9 @@ private fun ExoSurfaceBox(
                     setStyle(captionStyle)
                     setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSize.sizeSp)
                 }
+            },
+            onRelease = { view ->
+                runCatching { view.player = null }
             },
             modifier = surfaceModifier
         )
@@ -3798,7 +3792,7 @@ private fun SecondChannelPickerDialog(
                     Text("No hay otros canales en la lista actual.", color = ZuekoTextSecondary)
                 } else {
                     LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                        items(channels, key = { it.streamKey }) { ch ->
+                        itemsIndexed(channels, key = { idx, ch -> "${ch.streamKey}_$idx" }) { _, ch ->
                             GlassFocusableCard(
                                 onClick = { onSelect(ch) },
                                 modifier = Modifier.fillMaxWidth().padding(vertical = 3.dp)

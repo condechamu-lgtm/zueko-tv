@@ -17,6 +17,7 @@ class ZuekoApplication : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        com.zuekotv.app.util.CrashDiagnosticsLogger.install(this)
         repository = ZuekoRepository(this)
         PlaylistSyncWorker.schedule(this, intervalHours = 12)
     }

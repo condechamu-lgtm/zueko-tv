@@ -57,7 +57,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.zIndex
 import com.zuekotv.app.data.model.PlaybackRequest
@@ -462,52 +461,15 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
         return
     }
 
-    // 3. Fullscreen Pro Player when active (unmounts background & pauses 1-min atmosphere rotation for 100% GPU/RAM focus)
-    //    v1.3.0: hosted in movableContentOf so the SAME ExoPlayer instance survives fullscreen <-> Mini-Vista moves
-    //    (never two decoders; the shell only composes while the live channel is docked in the corner).
+    // 3. v1.3.1 Stable Root Container (ZERO movableContentOf!):
+    //    - Fullscreen video (`fullscreenPlayerActive`) unmounts the App Shell for 100% GPU/RAM focus.
+    //    - Mini-Vista (`miniActive`) mounts the App Shell underneath while the SAME fixed player slot shrinks
+    //      to a corner card via Modifier changes alone (AndroidView(PlayerView) is NEVER reparented).
     val currentPlay = activePlayback
     val isMiniPlayerFlag by viewModel.isMiniPlayer.collectAsStateWithLifecycle()
     val miniActive = currentPlay != null && isMiniPlayerFlag &&
         currentPlay.mediaType == MediaType.LIVE && !isInPipMode
-    val playerHost = remember(viewModel) {
-        movableContentOf { req: PlaybackRequest, mini: Boolean ->
-            ActivePlayerHost(viewModel = viewModel, request = req, isMini = mini)
-        }
-    }
-    if (currentPlay != null && !miniActive) {
-        Box(modifier = Modifier.fillMaxSize()) {
-            playerHost(currentPlay, false)
-
-            aiErrorTitle?.let { errTitle ->
-                AiExplanationDialog(
-                    title = errTitle,
-                    explanation = aiErrorExplanation,
-                    isLoading = isLoadingAiErrorExplanation,
-                    onDismiss = { viewModel.dismissAiErrorExplanation() }
-                )
-            }
-
-            AnimatedVisibility(
-                visible = toastMessage != null,
-                enter = fadeIn(),
-                exit = fadeOut(),
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .padding(bottom = 26.dp)
-            ) {
-                GlassPanel(shape = RoundedCornerShape(50), extraOpacityBoost = 0.54f) {
-                    Text(
-                        text = toastMessage.orEmpty(),
-                        color = dynamicAccent,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp,
-                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-                    )
-                }
-            }
-        }
-        return
-    }
+    val fullscreenPlayerActive = currentPlay != null && !miniActive
 
     val isTv = LocalIsTvDevice.current
     val config = LocalConfiguration.current
@@ -532,6 +494,9 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val focusPreviewHost = remember { FocusPreviewHost() }
     val previewDestination = destination == AppDestination.HOME || destination == AppDestination.MOVIES ||
         destination == AppDestination.CINE_PRO || destination == AppDestination.SERIES || destination == AppDestination.EXPLORE
+
+    Box(modifier = Modifier.fillMaxSize()) {
+    if (!fullscreenPlayerActive) {
     CompositionLocalProvider(LocalFocusPreviewHost provides (if (isTv && previewDestination) focusPreviewHost else null)) {
     Box(modifier = Modifier.fillMaxSize()) {
         // 4A. Completely Isolated Dynamic Atmosphere Background (1-min shuffle never recomposes UI or D-Pad focus!)
@@ -826,15 +791,6 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
-        aiErrorTitle?.let { errTitle ->
-            AiExplanationDialog(
-                title = errTitle,
-                explanation = aiErrorExplanation,
-                isLoading = isLoadingAiErrorExplanation,
-                onDismiss = { viewModel.dismissAiErrorExplanation() }
-            )
-        }
-
         if (qrUrl.isNotBlank()) {
             QrMagicDialog(
                 serverUrl = qrUrl,
@@ -886,46 +842,66 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                     .padding(start = if (useSideRail) 112.dp else 24.dp, end = if (miniActive) 380.dp else 24.dp, bottom = 10.dp)
             )
         }
-
-        // v1.3.0 Mini-Vista: the live channel keeps playing in a discreet corner (same ExoPlayer instance).
-        if (currentPlay != null && miniActive) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(end = 24.dp, bottom = if (useSideRail) 24.dp else 90.dp)
-                    .zIndex(20f)
-            ) {
-                playerHost(currentPlay, true)
-            }
-        }
-
-        // 11. Floating Cyber-Orbital Toast Notification
-        AnimatedVisibility(
-            visible = toastMessage != null,
-            enter = fadeIn(),
-            exit = fadeOut(),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .padding(bottom = if (useSideRail) 24.dp else 94.dp)
-        ) {
-            GlassPanel(shape = RoundedCornerShape(50), extraOpacityBoost = 0.50f) {
-                Text(
-                    text = toastMessage.orEmpty(),
-                    color = dynamicAccent,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp,
-                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
-                )
-            }
-        }
     }
     } // CompositionLocalProvider (focus preview)
+    } // if (!fullscreenPlayerActive)
+
+    // v1.3.1 Single Fixed Player Slot (NEVER movableContentOf! Only Modifier changes between fullscreen & Mini-Vista)
+    if (currentPlay != null) {
+        val playerSlotModifier = if (miniActive) {
+            Modifier
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 24.dp, bottom = if (useSideRail) 24.dp else 90.dp)
+                .zIndex(20f)
+        } else {
+            Modifier
+                .fillMaxSize()
+                .zIndex(30f)
+        }
+        Box(modifier = playerSlotModifier) {
+            ActivePlayerHost(
+                viewModel = viewModel,
+                request = currentPlay,
+                isMini = miniActive
+            )
+        }
+    }
+
+    aiErrorTitle?.let { errTitle ->
+        AiExplanationDialog(
+            title = errTitle,
+            explanation = aiErrorExplanation,
+            isLoading = isLoadingAiErrorExplanation,
+            onDismiss = { viewModel.dismissAiErrorExplanation() }
+        )
+    }
+
+    // 11. Floating Cyber-Orbital Toast Notification (above both App Shell and Fullscreen Player)
+    AnimatedVisibility(
+        visible = toastMessage != null,
+        enter = fadeIn(),
+        exit = fadeOut(),
+        modifier = Modifier
+            .align(Alignment.BottomCenter)
+            .padding(bottom = if (fullscreenPlayerActive) 26.dp else if (useSideRail) 24.dp else 94.dp)
+            .zIndex(40f)
+    ) {
+        GlassPanel(shape = RoundedCornerShape(50), extraOpacityBoost = 0.54f) {
+            Text(
+                text = toastMessage.orEmpty(),
+                color = dynamicAccent,
+                fontWeight = FontWeight.Bold,
+                fontSize = 13.sp,
+                modifier = Modifier.padding(horizontal = 20.dp, vertical = 10.dp)
+            )
+        }
+    }
+    } // Stable root Box
 }
 
 /**
- * v1.3.0 single player host. Lives inside movableContentOf, so state (ExoPlayer, effects, AndroidView) moves
- * between the fullscreen slot and the Mini-Vista corner without being recreated.
+ * v1.3.1 single fixed player host (mounted at a constant Compose tree location in ZuekoRootApp — zero movableContentOf).
  */
 @Composable
 private fun ActivePlayerHost(viewModel: MainViewModel, request: PlaybackRequest, isMini: Boolean) {
@@ -949,6 +925,7 @@ private fun ActivePlayerHost(viewModel: MainViewModel, request: PlaybackRequest,
     ProPlayerScreen(
         request = request,
         torrentState = torrentSessionState,
+        playerController = viewModel.playerController,
         bufferProfile = settings.bufferProfile,
         preferredAudioLang = settings.preferredAudioLang,
         preferredSubtitleLang = settings.preferredSubtitleLang,
@@ -983,9 +960,7 @@ private fun ActivePlayerHost(viewModel: MainViewModel, request: PlaybackRequest,
         onPlayFromGuide = { req, tabQueue -> viewModel.playFromLiveGuide(req, tabQueue) },
         onPrefetchNextEpisode = { meta, ep -> viewModel.prefetchNextVodEpisode(meta, ep) },
         loadPlaybackMemory = { req -> viewModel.loadPlaybackMemory(req) },
-        onSavePlaybackMemory = { req, pos, dur, aLabel, aLang, sLabel, sLang, offset ->
-            viewModel.savePlaybackMemory(req, pos, dur, aLabel, aLang, sLabel, sLang, offset)
-        }
+        onSavePlaybackMemory = { snapshot -> viewModel.savePlaybackMemory(snapshot) }
     )
 }
 
@@ -1456,6 +1431,7 @@ private fun SettingsDestinationPane(viewModel: MainViewModel) {
     val isCheckingUpdate by viewModel.isCheckingUpdate.collectAsStateWithLifecycle()
     val isTestingGroq by viewModel.isTestingGroq.collectAsStateWithLifecycle()
     val groqConnectionStatus by viewModel.groqConnectionStatus.collectAsStateWithLifecycle()
+    val lastCrashReport by viewModel.lastCrashReport.collectAsStateWithLifecycle()
 
     SettingsScreen(
         settings = settings,
@@ -1543,6 +1519,9 @@ private fun SettingsDestinationPane(viewModel: MainViewModel) {
         onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
         onCheckUpdatesNow = { viewModel.checkUpdatesManually() },
         onToggleAutoPlayBestUrlAi = { viewModel.setAutoPlayBestUrlAi(it) },
+        lastCrashReport = lastCrashReport,
+        onRefreshLastCrash = { viewModel.refreshLastCrashReport() },
+        onClearLastCrash = { viewModel.clearLastCrashReport() },
         onShowToast = { viewModel.emitToast(it) }
     )
 }

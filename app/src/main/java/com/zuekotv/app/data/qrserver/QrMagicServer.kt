@@ -29,7 +29,10 @@ class QrMagicServer(
     private val onUploadGalleryBackgroundBytes: suspend (bytes: ByteArray) -> Result<String> = onUploadWallpaperBytes,
     private val onSendRemoteSearch: suspend (query: String) -> Result<String> = { Result.success("Búsqueda enviada al TV") },
     /** v1.3.0: "📱 Control Remoto Zueko" — D-pad / OK / Atrás / Inicio / text / TV Colombia / Zueko AI commands. */
-    private val onRemoteCommand: suspend (cmd: String, arg: String) -> Result<String> = { _, _ -> Result.success("OK") }
+    private val onRemoteCommand: suspend (cmd: String, arg: String) -> Result<String> = { _, _ -> Result.success("OK") },
+    /** v1.3.1: Automatic crash log (`filesDir/last_crash.txt`) surfaced in Puente QR for immediate diagnostics. */
+    private val onReadLastCrash: suspend () -> String = { "" },
+    private val onClearLastCrash: suspend () -> Result<String> = { Result.success("Limpio") }
 ) {
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
@@ -303,6 +306,24 @@ class QrMagicServer(
                     res.fold(
                         onSuccess = { msg -> writeJson(output, 200, true, msg) },
                         onFailure = { err -> writeJson(output, 400, false, err.message ?: "Comando no soportado") }
+                    )
+                }
+
+                method == "GET" && path == "/api/crash-log" -> {
+                    val logText = runCatching { onReadLastCrash() }.getOrDefault("")
+                    val payload = JSONObject()
+                        .put("ok", true)
+                        .put("hasCrash", logText.isNotBlank())
+                        .put("log", logText)
+                        .toString()
+                    writeResponse(output, 200, "application/json; charset=utf-8", payload)
+                }
+
+                method == "POST" && path == "/api/crash-log/clear" -> {
+                    val res = runCatching { onClearLastCrash() }.getOrElse { Result.failure(it) }
+                    res.fold(
+                        onSuccess = { msg -> writeJson(output, 200, true, msg) },
+                        onFailure = { err -> writeJson(output, 500, false, err.message ?: "Error limpiando reporte") }
                     )
                 }
 
@@ -604,11 +625,66 @@ async function applyConfig(btn) {
     <input type="file" id="backupFile" accept=".json,application/json" />
     <button onclick="sendBackupJson(this)">Restaurar Configuración en el TV</button>
   </div>
+
+  <div class="card">
+    <h2>🩺 Diagnóstico de Cierres (last_crash.txt)</h2>
+    <p id="crashStatus" style="margin:0 0 8px;font-size:13px;color:#34d399;">Consultando estado en el TV...</p>
+    <pre id="crashBox" style="display:none;max-height:240px;overflow:auto;padding:10px;border-radius:10px;background:rgba(5,8,22,0.92);border:1px solid rgba(244,63,94,0.45);color:#fecdd3;font-size:11px;white-space:pre-wrap;word-break:break-word;"></pre>
+    <div class="row3">
+      <button class="btn-secondary" onclick="loadCrashLog(true)">Actualizar</button>
+      <button class="btn-secondary" onclick="copyCrashLog()">Copiar</button>
+      <button class="btn-secondary" onclick="clearCrashLog()">Limpiar</button>
+    </div>
+  </div>
   </div>
 </div>
 <div id="toast"></div>
 
 <script>
+let lastCrashCache = '';
+async function loadCrashLog(showFeedback) {
+  try {
+    const r = await fetch('/api/crash-log');
+    const d = await r.json();
+    const st = document.getElementById('crashStatus');
+    const box = document.getElementById('crashBox');
+    lastCrashCache = (d && d.log) ? d.log : '';
+    if (d && d.hasCrash && lastCrashCache) {
+      st.style.color = '#fb7185';
+      st.textContent = '⚠️ Se encontró un reporte en last_crash.txt:';
+      box.style.display = 'block';
+      box.textContent = lastCrashCache;
+    } else {
+      st.style.color = '#34d399';
+      st.textContent = '✓ Sin cierres inesperados registrados en last_crash.txt.';
+      box.style.display = 'none';
+      box.textContent = '';
+    }
+    if (showFeedback) showToast('Diagnóstico actualizado', true);
+  } catch (e) {
+    if (showFeedback) showToast('Error consultando last_crash.txt', false);
+  }
+}
+async function copyCrashLog() {
+  if (!lastCrashCache) return showToast('No hay reporte para copiar', false);
+  try {
+    await navigator.clipboard.writeText(lastCrashCache);
+    showToast('Stacktrace copiado al portapapeles', true);
+  } catch (e) {
+    showToast('Mantén pulsado sobre el recuadro para copiar', false);
+  }
+}
+async function clearCrashLog() {
+  try {
+    const r = await fetch('/api/crash-log/clear', { method: 'POST' });
+    const d = await r.json();
+    showToast(d.message || 'Reporte limpiado', !!d.ok);
+    loadCrashLog(false);
+  } catch (e) {
+    showToast('Error limpiando last_crash.txt', false);
+  }
+}
+setTimeout(function () { loadCrashLog(false); }, 150);
 function showPane(which) {
   const remote = which === 'remote';
   document.getElementById('paneRemote').className = remote ? 'pane active' : 'pane';

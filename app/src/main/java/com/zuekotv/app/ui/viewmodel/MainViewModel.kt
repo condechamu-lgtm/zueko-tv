@@ -652,6 +652,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .map { it != null }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), false)
 
+    // --- Single MainThread ExoPlayer Controller (v1.3.1 zero-crash unified player host) ---
+    val playerController = com.zuekotv.app.ui.player.MainPlayerController(application)
+
+    private suspend fun safeFetchSubtitles(
+        timeoutMs: Long,
+        mediaType: MediaType,
+        targetId: String,
+        videoHash: String = "",
+        rawCatalogType: String = "",
+        sourceAddonId: Long = 0L
+    ): List<ExternalSubtitleTrack> = runCatching {
+        val enabledAddons = repo.dao.getEnabledVodAddons()
+        withTimeoutOrNull(timeoutMs) {
+            repo.vodEngine.fetchSubtitlesForTarget(
+                enabledAddons = enabledAddons,
+                mediaType = mediaType,
+                targetId = targetId,
+                videoHash = videoHash,
+                rawCatalogType = rawCatalogType,
+                sourceAddonId = sourceAddonId
+            )
+        }.orEmpty()
+    }.getOrElse { err ->
+        if (err is kotlinx.coroutines.CancellationException) throw err
+        emptyList()
+    }
+
     // --- QR Magic Server State ---
     private var qrServer: QrMagicServer? = null
     private val _qrServerUrl = MutableStateFlow("")
@@ -2244,17 +2271,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 findNextVodEpisode(meta.episodes, ep)
             } else null
 
-            val enabledAddons = repo.dao.getEnabledVodAddons()
-            val extSubs = withTimeoutOrNull(4_200L) {
-                repo.vodEngine.fetchSubtitlesForTarget(
-                    enabledAddons = enabledAddons,
-                    mediaType = meta.mediaType,
-                    targetId = streamKey,
-                    videoHash = stream.videoHash,
-                    rawCatalogType = meta.rawCatalogType,
-                    sourceAddonId = meta.sourceAddonId
-                )
-            }.orEmpty()
+            val extSubs = safeFetchSubtitles(
+                timeoutMs = 4_200L,
+                mediaType = meta.mediaType,
+                targetId = streamKey,
+                videoHash = stream.videoHash,
+                rawCatalogType = meta.rawCatalogType,
+                sourceAddonId = meta.sourceAddonId
+            )
 
             val uaFromHeaders = stream.requestHeaders.entries
                 .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
@@ -2469,16 +2493,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 val nextEp = if (meta.mediaType == MediaType.SERIES && ep != null) {
                     findNextVodEpisode(meta.episodes, ep)
                 } else null
-                val enabledAddons = repo.dao.getEnabledVodAddons()
-                val extSubs = withTimeoutOrNull(3_800L) {
-                    repo.vodEngine.fetchSubtitlesForTarget(
-                        enabledAddons = enabledAddons,
-                        mediaType = meta.mediaType,
-                        targetId = targetKey,
-                        rawCatalogType = meta.rawCatalogType,
-                        sourceAddonId = meta.sourceAddonId
-                    )
-                }.orEmpty()
+                val extSubs = safeFetchSubtitles(
+                    timeoutMs = 3_800L,
+                    mediaType = meta.mediaType,
+                    targetId = targetKey,
+                    rawCatalogType = meta.rawCatalogType,
+                    sourceAddonId = meta.sourceAddonId
+                )
                 val headers = VodCatalogAddonEngine.jsonStringToHeaders(saved.headersJson)
                 val isMagnet = saved.streamUrl.startsWith("magnet:", ignoreCase = true)
                 val embeddedIdx = if (isMagnet) TorrentStreamEngine.extractEmbeddedFileIdx(saved.streamUrl) else null
@@ -2628,16 +2649,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             if (chosen != null) {
                 val queueIdx = playableQueue.indexOf(chosen).coerceAtLeast(0)
-                val extSubs = prefetched?.extSubs ?: withTimeoutOrNull(3_800L) {
-                    repo.vodEngine.fetchSubtitlesForTarget(
-                        enabledAddons = enabledAddons,
-                        mediaType = MediaType.SERIES,
-                        targetId = nextEp.episodeId,
-                        videoHash = chosen.videoHash,
-                        rawCatalogType = meta.rawCatalogType,
-                        sourceAddonId = meta.sourceAddonId
-                    )
-                }.orEmpty()
+                val extSubs = prefetched?.extSubs ?: safeFetchSubtitles(
+                    timeoutMs = 3_800L,
+                    mediaType = MediaType.SERIES,
+                    targetId = nextEp.episodeId,
+                    videoHash = chosen.videoHash,
+                    rawCatalogType = meta.rawCatalogType,
+                    sourceAddonId = meta.sourceAddonId
+                )
                 val followingEp = findNextVodEpisode(meta.episodes, nextEp)
                 val uaFromHeaders = chosen.requestHeaders.entries
                     .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
@@ -2882,10 +2901,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val epgSnapshot = epgMap.value
-            fun resolveCurrentEpgTitle(ch: MediaItemEntity): String {
+            fun resolveCurrentEpgTitle(ch: MediaItemEntity): String = runCatching {
                 val key = ch.epgChannelId.ifBlank { ch.cleanTitle }.lowercase()
-                return (epgSnapshot[key] ?: epgSnapshot[ch.title.lowercase()])?.current?.title.orEmpty()
-            }
+                (epgSnapshot[key] ?: epgSnapshot[ch.title.lowercase()])?.current?.title.orEmpty()
+            }.getOrDefault("")
 
             val liveQueue = if (item.mediaType == MediaType.LIVE) {
                 val currentFiltered = liveChannels.value
@@ -2894,7 +2913,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     runCatching { repo.observeLiveChannels("", false).first() }.getOrDefault(currentFiltered)
                 }
-                KidsModeFilter.filterMediaItems(baseList, isKidsProfile.value).take(300).mapIndexed { idx, ch ->
+                KidsModeFilter.filterMediaItems(baseList, isKidsProfile.value).distinctBy { it.streamKey }.take(300).mapIndexed { idx, ch ->
                     PlaybackRequest(
                         streamKey = ch.streamKey,
                         title = ch.cleanTitle.ifBlank { ch.title },
@@ -3017,16 +3036,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         it.episodeId == wp.streamKey || (it.season == wp.seasonNumber && it.episode == wp.episodeNumber)
                     }
                     val nextEp = if (meta != null && curEp != null) findNextVodEpisode(meta.episodes, curEp) else null
-                    val extSubs = withTimeoutOrNull(3_800L) {
-                        repo.vodEngine.fetchSubtitlesForTarget(
-                            enabledAddons = addons,
-                            mediaType = wp.mediaType,
-                            targetId = wp.streamKey,
-                            videoHash = chosen.videoHash,
-                            rawCatalogType = wp.rawType,
-                            sourceAddonId = wp.sourceAddonId
-                        )
-                    }.orEmpty()
+                    val extSubs = safeFetchSubtitles(
+                        timeoutMs = 3_800L,
+                        mediaType = wp.mediaType,
+                        targetId = wp.streamKey,
+                        videoHash = chosen.videoHash,
+                        rawCatalogType = wp.rawType,
+                        sourceAddonId = wp.sourceAddonId
+                    )
                     val ua = chosen.requestHeaders.entries
                         .firstOrNull { it.key.equals("User-Agent", ignoreCase = true) }
                         ?.value
@@ -3089,15 +3106,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
             // Case 2: Universal VOD Movie/Episode with saved direct URL or enriched Magnet
             if (wp.imdbId.isNotBlank() && wp.streamUrl.isNotBlank()) {
-                val extSubs = withTimeoutOrNull(3_500L) {
-                    repo.vodEngine.fetchSubtitlesForTarget(
-                        enabledAddons = addons,
-                        mediaType = wp.mediaType,
-                        targetId = wp.streamKey,
-                        rawCatalogType = wp.rawType,
-                        sourceAddonId = wp.sourceAddonId
-                    )
-                }.orEmpty()
+                val extSubs = safeFetchSubtitles(
+                    timeoutMs = 3_500L,
+                    mediaType = wp.mediaType,
+                    targetId = wp.streamKey,
+                    rawCatalogType = wp.rawType,
+                    sourceAddonId = wp.sourceAddonId
+                )
 
                 var seriesMeta: VodDetailedMeta? = null
                 var nextEp: VodEpisodeInfo? = null
@@ -3244,6 +3259,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun closePlayer() {
         _activePlayback.value = null
         _isMiniPlayer.value = false
+        playerController.release()
         viewModelScope.launch {
             repo.torrentEngine.stopStream(cleanFiles = true)
             GroqAiService.clearTranslatedSubtitlesCache(getApplication<Application>().cacheDir)
@@ -3610,7 +3626,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         "Búsqueda abierta en el TV"
                     }
                 },
-                onRemoteCommand = { cmd, arg -> handleRemoteCommand(cmd, arg) }
+                onRemoteCommand = { cmd, arg -> handleRemoteCommand(cmd, arg) },
+                onReadLastCrash = {
+                    val txt = com.zuekotv.app.util.CrashDiagnosticsLogger.readLastCrash(getApplication<Application>().filesDir)
+                    _lastCrashReport.value = txt
+                    txt
+                },
+                onClearLastCrash = {
+                    runCatching {
+                        com.zuekotv.app.util.CrashDiagnosticsLogger.clearLastCrash(getApplication<Application>().filesDir)
+                        _lastCrashReport.value = ""
+                        appendQrLog("🩺 Registro last_crash.txt limpiado desde Puente QR")
+                        "Registro last_crash.txt limpiado"
+                    }
+                }
             )
         }
     }
@@ -5542,7 +5571,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Tabs of the translucent guide overlay: switch channels without cutting the video in progress. */
-    fun buildLiveGuideTabs(current: PlaybackRequest): List<LiveGuideTab> {
+    fun buildLiveGuideTabs(current: PlaybackRequest): List<LiveGuideTab> = runCatching {
         val isColombia = ColombiaTvEngine.isColombiaStreamKey(current.streamKey)
         val colombiaQueue = if (isColombia && current.liveChannelQueue.isNotEmpty()) {
             current.liveChannelQueue
@@ -5552,24 +5581,27 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val m3uQueue = if (!isColombia && current.liveChannelQueue.isNotEmpty()) {
             current.liveChannelQueue
         } else {
-            KidsModeFilter.filterMediaItems(liveChannels.value, isKidsProfile.value).take(300).mapIndexed { idx, ch ->
-                PlaybackRequest(
-                    streamKey = ch.streamKey,
-                    title = ch.cleanTitle.ifBlank { ch.title },
-                    subtitle = ch.category,
-                    streamUrl = ch.streamUrl,
-                    logoUrl = ch.logoUrl,
-                    mediaType = MediaType.LIVE,
-                    userAgent = ch.userAgent,
-                    channelNumber = idx + 1
-                )
-            }
+            KidsModeFilter.filterMediaItems(liveChannels.value, isKidsProfile.value)
+                .distinctBy { it.streamKey }
+                .take(300)
+                .mapIndexed { idx, ch ->
+                    PlaybackRequest(
+                        streamKey = ch.streamKey,
+                        title = ch.cleanTitle.ifBlank { ch.title },
+                        subtitle = ch.category,
+                        streamUrl = ch.streamUrl,
+                        logoUrl = ch.logoUrl,
+                        mediaType = MediaType.LIVE,
+                        userAgent = ch.userAgent,
+                        channelNumber = idx + 1
+                    )
+                }
         }
-        return listOf(
+        listOf(
             LiveGuideTab(ColombiaTvEngine.GUIDE_TAB_LABEL, colombiaQueue, isColombia = true),
             LiveGuideTab("📺 Mis listas M3U", m3uQueue, isColombia = false)
         ).filter { it.channels.isNotEmpty() }
-    }
+    }.getOrDefault(emptyList())
 
     /** Guide overlay pick: keeps the queue of the tab it came from so zapping stays inside that list. */
     fun playFromLiveGuide(req: PlaybackRequest, tabQueue: List<PlaybackRequest>) {
@@ -5613,32 +5645,43 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun savePlaybackMemory(
-        req: PlaybackRequest,
-        positionMs: Long,
-        durationMs: Long,
-        audioTrackLabel: String,
-        audioLang: String,
-        subtitleLabel: String,
-        subtitleLang: String,
-        subtitleOffsetMs: Long
-    ) {
-        if (req.mediaType == MediaType.LIVE) return
+    fun savePlaybackMemory(snapshot: com.zuekotv.app.ui.player.PlaybackMemorySnapshot) {
+        if (snapshot.request.mediaType == MediaType.LIVE) return
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
             runCatching {
                 repo.dao.upsertPlaybackMemory(
                     PlaybackMemoryPolicy.buildRecord(
-                        request = req,
-                        positionMs = positionMs,
-                        durationMs = durationMs,
-                        audioTrackLabel = audioTrackLabel,
-                        audioLang = audioLang,
-                        subtitleLabel = subtitleLabel,
-                        subtitleLang = subtitleLang,
-                        subtitleOffsetMs = subtitleOffsetMs
+                        request = snapshot.request,
+                        positionMs = snapshot.positionMs,
+                        durationMs = snapshot.durationMs,
+                        audioTrackLabel = snapshot.audioTrackLabel,
+                        audioLang = snapshot.audioLang,
+                        subtitleLabel = snapshot.subtitleLabel,
+                        subtitleLang = snapshot.subtitleLang,
+                        subtitleOffsetMs = snapshot.subtitleOffsetMs
                     )
                 )
             }
+        }
+    }
+
+    // --- v1.3.1 Crash Diagnostics (`filesDir/last_crash.txt` for Doctor Zueko AI & Puente QR) ---
+    private val _lastCrashReport = MutableStateFlow("")
+    val lastCrashReport: StateFlow<String> = _lastCrashReport.asStateFlow()
+
+    fun refreshLastCrashReport() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            _lastCrashReport.value = com.zuekotv.app.util.CrashDiagnosticsLogger.readLastCrash(
+                getApplication<Application>().filesDir
+            )
+        }
+    }
+
+    fun clearLastCrashReport() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            com.zuekotv.app.util.CrashDiagnosticsLogger.clearLastCrash(getApplication<Application>().filesDir)
+            _lastCrashReport.value = ""
+            emitToast("✓ Registro last_crash.txt limpiado")
         }
     }
 
@@ -5752,6 +5795,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     init {
+        refreshLastCrashReport()
         // v1.3.0: TV Colombia warms up from the parsed disk cache a few seconds AFTER startup (never blocks
         // Inicio's instant start); the 12 h refresh loop then runs silently on Dispatchers.IO.
         viewModelScope.launch {
@@ -5766,6 +5810,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     override fun onCleared() {
         super.onCleared()
+        playerController.release()
         voiceRecorder.cancelAndCleanup()
         qrServer?.stop()
         colombiaRefreshLoopJob?.cancel()

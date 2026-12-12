@@ -56,54 +56,129 @@ object StreamPlayerHttp {
     }
 
     /**
+     * Sanitizes an HTTP header name to strict RFC 7230 token characters (`0x21..0x7E` excluding separators)
+     * so OkHttp `Headers.checkName` and `DefaultHttpDataSource` never throw `IllegalArgumentException`.
+     */
+    fun sanitizeHeaderName(rawKey: String?): String {
+        val trimmed = rawKey?.trim()?.trim('"', '\'').orEmpty()
+        if (trimmed.isEmpty()) return ""
+        val sb = StringBuilder(trimmed.length)
+        for (ch in trimmed) {
+            if (ch in '\u0021'..'\u007e' && ch != ':' && ch != ' ' && ch != '\t' && ch != '"' && ch != ';') {
+                sb.append(ch)
+            }
+        }
+        val clean = sb.toString()
+        return if (clean.isEmpty()) "" else normalizeHeaderName(clean)
+    }
+
+    /**
+     * Sanitizes an HTTP header value so OkHttp `Headers.checkValue` (`\t` or `0x20..0x7E`) never throws
+     * `IllegalArgumentException` when wild M3U / Stremio headers carry `\r`, `\n`, control chars or accents.
+     * For URL-like headers (`Referer`, `Origin`), non-ASCII UTF-8 bytes are percent-encoded.
+     */
+    fun sanitizeHeaderValue(rawValue: String?, isUrlLike: Boolean = false): String {
+        val trimmed = rawValue
+            ?.replace("\r", "")
+            ?.replace("\n", "")
+            ?.trim()
+            ?.trim('"')
+            .orEmpty()
+        if (trimmed.isEmpty()) return ""
+        val sb = StringBuilder(trimmed.length + 8)
+        for (ch in trimmed) {
+            when {
+                ch == '\t' || ch in '\u0020'..'\u007e' -> {
+                    if (isUrlLike && ch == ' ') sb.append("%20") else sb.append(ch)
+                }
+                isUrlLike && ch.code > 0x7e -> {
+                    for (b in ch.toString().toByteArray(Charsets.UTF_8)) {
+                        sb.append('%')
+                        sb.append(String.format(java.util.Locale.US, "%02X", b.toInt() and 0xFF))
+                    }
+                }
+                // Non-ASCII / control chars in non-URL headers (e.g. User-Agent) are dropped safely
+            }
+        }
+        return sb.toString().trim()
+    }
+
+    fun sanitizeUserAgent(rawUa: String?, fallback: String = DEFAULT_IPTV_USER_AGENT): String {
+        val safeFallback = sanitizeHeaderValue(fallback, isUrlLike = false).ifBlank { DEFAULT_IPTV_USER_AGENT }
+        return sanitizeHeaderValue(rawUa, isUrlLike = false).ifBlank { safeFallback }
+    }
+
+    /**
      * Extracts embedded Kodi/VLC style headers (`url|User-Agent=...&Referer=...&Origin=...`),
-     * returns a clean playable URL, and guarantees a compatible IPTV User-Agent.
+     * returns a clean playable URL, and guarantees a non-blank RFC-valid User-Agent and header map.
      */
     fun parseStreamSpec(
-        rawUrl: String,
-        configuredUserAgent: String,
-        extraHeaders: Map<String, String> = emptyMap(),
+        rawUrl: String?,
+        configuredUserAgent: String?,
+        extraHeaders: Map<String, String>? = emptyMap(),
         useVlcFallbackUa: Boolean = false
     ): CleanStreamSpec {
-        val trimmed = rawUrl.trim()
+        val trimmed = rawUrl
+            ?.replace("\r", "")
+            ?.replace("\n", "")
+            ?.trim()
+            .orEmpty()
         val pipeIndex = trimmed.indexOf('|')
-        val cleanUrl = (if (pipeIndex > 0) trimmed.substring(0, pipeIndex).trim() else trimmed)
+        val cleanUrl = (if (pipeIndex >= 0) trimmed.substring(0, pipeIndex).trim() else trimmed)
             .replace(" ", "%20")
 
         val headers = LinkedHashMap<String, String>()
-        extraHeaders.forEach { (k, v) ->
-            if (k.isNotBlank() && v.isNotBlank()) headers[k.trim()] = v.trim()
+        var extraUserAgent = ""
+        extraHeaders?.forEach { (k, v) ->
+            val safeKey = sanitizeHeaderName(k)
+            if (safeKey.isEmpty()) return@forEach
+            val isUrlHeader = safeKey.equals("Referer", ignoreCase = true) || safeKey.equals("Origin", ignoreCase = true)
+            val safeVal = sanitizeHeaderValue(v, isUrlLike = isUrlHeader)
+            if (safeVal.isEmpty()) return@forEach
+            if (safeKey.equals("User-Agent", ignoreCase = true)) {
+                extraUserAgent = safeVal
+            } else {
+                headers[safeKey] = safeVal
+            }
         }
 
         var inlineUserAgent = ""
-        if (pipeIndex > 0 && pipeIndex + 1 < trimmed.length) {
+        if (pipeIndex >= 0 && pipeIndex + 1 < trimmed.length) {
             val rawHeaderPart = trimmed.substring(pipeIndex + 1).trim()
             // Support `&` separated pairs (Kodi standard: url|User-Agent=X&Referer=Y)
             val pairs = rawHeaderPart.split("&")
             for (pair in pairs) {
                 val eq = pair.indexOf('=')
                 if (eq > 0) {
-                    val key = pair.substring(0, eq).trim()
+                    val rawKey = pair.substring(0, eq).trim()
                     val rawVal = pair.substring(eq + 1).trim()
                     val decodedVal = runCatching { URLDecoder.decode(rawVal, "UTF-8") }.getOrDefault(rawVal)
-                    if (key.equals("User-Agent", ignoreCase = true) || key.equals("http-user-agent", ignoreCase = true)) {
-                        inlineUserAgent = decodedVal
-                    } else if (key.isNotBlank() && decodedVal.isNotBlank()) {
-                        headers[normalizeHeaderName(key)] = decodedVal
+                    val safeKey = sanitizeHeaderName(rawKey)
+                    if (safeKey.isEmpty()) continue
+                    if (safeKey.equals("User-Agent", ignoreCase = true)) {
+                        val cleanUa = sanitizeHeaderValue(decodedVal, isUrlLike = false)
+                        if (cleanUa.isNotEmpty()) inlineUserAgent = cleanUa
+                    } else {
+                        val isUrlHeader = safeKey.equals("Referer", ignoreCase = true) || safeKey.equals("Origin", ignoreCase = true)
+                        val safeVal = sanitizeHeaderValue(decodedVal, isUrlLike = isUrlHeader)
+                        if (safeVal.isNotEmpty()) {
+                            headers[safeKey] = safeVal
+                        }
                     }
                 }
             }
         }
 
         // Upgrade legacy ZuekoTV/1.0 or blank User-Agent to IPTVSmartersPro / VLC
-        val normalizedConfiguredUa = configuredUserAgent.trim().takeUnless {
+        val cleanConfiguredUa = sanitizeHeaderValue(configuredUserAgent, isUrlLike = false).takeUnless {
             it.isEmpty() || it.startsWith("ZuekoTV/", ignoreCase = true)
         }
 
         val resolvedUa = when {
             inlineUserAgent.isNotBlank() -> inlineUserAgent
             useVlcFallbackUa -> FALLBACK_VLC_USER_AGENT
-            !normalizedConfiguredUa.isNullOrBlank() -> normalizedConfiguredUa
+            extraUserAgent.isNotBlank() -> extraUserAgent
+            !cleanConfiguredUa.isNullOrBlank() -> cleanConfiguredUa
             else -> DEFAULT_IPTV_USER_AGENT
         }
 
@@ -117,6 +192,7 @@ object StreamPlayerHttp {
 
     private fun normalizeHeaderName(key: String): String {
         return when (key.lowercase()) {
+            "user-agent", "http-user-agent" -> "User-Agent"
             "referer", "http-referrer", "referrer" -> "Referer"
             "origin" -> "Origin"
             "cookie" -> "Cookie"

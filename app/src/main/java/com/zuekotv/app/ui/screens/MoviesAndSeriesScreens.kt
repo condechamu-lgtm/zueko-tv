@@ -102,7 +102,17 @@ fun MoviesScreen(
     isCategoryLocked: (String) -> Boolean
 ) {
     val isTv = LocalIsTvDevice.current
-    val addonRows = remember(catalogRows) { catalogRows.filter { it.isAddonRow } }
+    val pureCatalogRows = remember(catalogRows) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioRows(catalogRows)
+    }
+    val pureSearchResults = remember(catalogSearchResults) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(catalogSearchResults)
+    }
+    val addonRows = remember(pureCatalogRows) { pureCatalogRows.filter { it.isAddonRow } }
+    val effectiveSectionFilter = if (sectionFilter == VodSectionFilter.MY_M3U) VodSectionFilter.ALL else sectionFilter
+    val stremioFilters = remember {
+        listOf(VodSectionFilter.ALL, VodSectionFilter.BY_ADDON, VodSectionFilter.MY_LIST)
+    }
     var showInlineSearch by remember { mutableStateOf(false) }
     var selectedRowIdFilter by remember { mutableStateOf("") }
 
@@ -115,7 +125,7 @@ fun MoviesScreen(
             ),
         verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 10.dp)
     ) {
-        // Slim Single-Line Filter Bar (34.dp on TV, zero banners or dead vertical padding)
+        // Slim Single-Line Filter Bar (34.dp on TV, 100% Pure Stremio)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -128,19 +138,16 @@ fun MoviesScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items(VodSectionFilter.entries, key = { "mov_sec_${it.name}" }) { filter ->
+                items(stremioFilters, key = { "mov_sec_${it.name}" }) { filter ->
                     val countBadge = when (filter) {
                         VodSectionFilter.ALL -> null
                         VodSectionFilter.BY_ADDON -> if (addonRows.isNotEmpty()) "${addonRows.size}" else null
-                        VodSectionFilter.MY_M3U -> if (movies.isNotEmpty()) "${movies.size}" else null
-                        VodSectionFilter.MY_LIST -> {
-                            val total = watchlistItems.size + movies.count { it.isFavorite }
-                            if (total > 0) "$total" else null
-                        }
+                        VodSectionFilter.MY_M3U -> null
+                        VodSectionFilter.MY_LIST -> if (watchlistItems.isNotEmpty()) "${watchlistItems.size}" else null
                     }
                     GlassFilterChip(
                         label = if (countBadge != null) "${filter.label} ($countBadge)" else filter.label,
-                        selected = sectionFilter == filter && (filter != VodSectionFilter.ALL || selectedRowIdFilter.isEmpty()),
+                        selected = effectiveSectionFilter == filter && (filter != VodSectionFilter.ALL || selectedRowIdFilter.isEmpty()),
                         onClick = {
                             onSelectSectionFilter(filter)
                             if (filter == VodSectionFilter.ALL) selectedRowIdFilter = ""
@@ -148,8 +155,8 @@ fun MoviesScreen(
                     )
                 }
 
-                if (sectionFilter == VodSectionFilter.ALL && catalogRows.size > 1) {
-                    items(catalogRows, key = { "mov_row_chip_${it.rowId}" }) { row ->
+                if (effectiveSectionFilter == VodSectionFilter.ALL && pureCatalogRows.size > 1) {
+                    items(pureCatalogRows, key = { "mov_row_chip_${it.rowId}" }) { row ->
                         GlassFilterChip(
                             label = row.title,
                             selected = selectedRowIdFilter == row.rowId,
@@ -160,26 +167,7 @@ fun MoviesScreen(
                     }
                 }
 
-                if (sectionFilter == VodSectionFilter.MY_M3U && categories.isNotEmpty()) {
-                    item(key = "m3u_mov_cat_all") {
-                        GlassFilterChip(
-                            label = "Todos los géneros",
-                            selected = selectedCategory.isEmpty(),
-                            onClick = { onSelectCategory("") }
-                        )
-                    }
-                    items(categories, key = { "m3u_mov_cat_$it" }) { cat ->
-                        val locked = isCategoryLocked(cat)
-                        GlassFilterChip(
-                            label = cat,
-                            leadingTextBadge = if (locked) "🔒" else null,
-                            selected = selectedCategory == cat,
-                            onClick = { onSelectCategory(cat) }
-                        )
-                    }
-                }
-
-                if (catalogAddons.isNotEmpty() && (sectionFilter == VodSectionFilter.ALL || sectionFilter == VodSectionFilter.BY_ADDON)) {
+                if (catalogAddons.isNotEmpty() && (effectiveSectionFilter == VodSectionFilter.ALL || effectiveSectionFilter == VodSectionFilter.BY_ADDON)) {
                     items(catalogAddons, key = { "mov_addon_chip_${it.id}" }) { addon ->
                         GlassFilterChip(
                             label = "🧩 ${addon.name}",
@@ -222,16 +210,16 @@ fun MoviesScreen(
             )
         }
 
-        when (sectionFilter) {
-            VodSectionFilter.ALL -> {
+        when (effectiveSectionFilter) {
+            VodSectionFilter.ALL, VodSectionFilter.MY_M3U -> {
                 ContinuousMultiRowCatalogGrid(
                     placeholder = "Buscar película o usar micrófono...",
                     showSearchField = showInlineSearch || catalogSearchQuery.isNotBlank(),
                     searchQuery = catalogSearchQuery,
                     onSearchChange = onCatalogSearchChange,
                     onStartVoiceDictation = onStartVoiceDictation,
-                    searchResults = catalogSearchResults,
-                    rows = catalogRows,
+                    searchResults = pureSearchResults,
+                    rows = pureCatalogRows,
                     selectedRowIdFilter = selectedRowIdFilter,
                     isLoading = isLoadingCatalog,
                     isTv = isTv,
@@ -249,8 +237,8 @@ fun MoviesScreen(
                     onStartVoiceDictation = onStartVoiceDictation,
                     catalogAddons = catalogAddons,
                     onOpenAddonHub = onOpenAddonHub,
-                    searchResults = catalogSearchResults,
-                    rows = addonRows.ifEmpty { catalogRows },
+                    searchResults = pureSearchResults,
+                    rows = addonRows.ifEmpty { pureCatalogRows },
                     onlyAddonsMode = addonRows.isNotEmpty(),
                     isLoading = isLoadingCatalog,
                     isTv = isTv,
@@ -259,46 +247,11 @@ fun MoviesScreen(
                 )
             }
 
-            VodSectionFilter.MY_M3U -> {
-                if (movies.isEmpty()) {
-                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "Aún no hay películas cargadas en Mis M3U. Explora 'Todos' arriba o agrega una lista M3U.",
-                            color = ZuekoTextSecondary,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(18.dp)
-                        )
-                    }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(
-                            if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 88.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(movies, key = { it.streamKey }) { movie ->
-                            PosterGridCard(
-                                title = movie.cleanTitle.ifBlank { movie.title },
-                                posterUrl = movie.logoUrl,
-                                badge = movie.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
-                                    ?: movie.year.takeIf { it.isNotBlank() },
-                                subtitle = movie.genre.ifBlank { movie.category },
-                                onClick = { onOpenMovieDetail(movie) }
-                            )
-                        }
-                    }
-                }
-            }
-
             VodSectionFilter.MY_LIST -> {
-                val m3uFavMovies = remember(movies) { movies.filter { it.isFavorite } }
-                if (watchlistItems.isEmpty() && m3uFavMovies.isEmpty()) {
+                if (watchlistItems.isEmpty()) {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "Tu lista de películas está vacía. Abre cualquier película del Catálogo y pulsa '+ Mi Lista' para guardarla aquí.",
+                            text = "Tu lista de películas de Stremio está vacía. Abre cualquier película del Catálogo y pulsa '+ Mi Lista' para guardarla aquí.",
                             color = ZuekoTextSecondary,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(18.dp)
@@ -320,7 +273,7 @@ fun MoviesScreen(
                                 posterUrl = wl.posterUrl,
                                 badge = wl.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
                                     ?: wl.year.takeIf { it.isNotBlank() },
-                                subtitle = wl.genre.ifBlank { "Catálogo VOD" },
+                                subtitle = wl.genre.ifBlank { "Catálogo Stremio" },
                                 onClick = {
                                     onOpenCatalogItem(
                                         VodCatalogCardItem(
@@ -339,15 +292,6 @@ fun MoviesScreen(
                                         )
                                     )
                                 }
-                            )
-                        }
-                        items(m3uFavMovies, key = { "m3u_${it.streamKey}" }) { movie ->
-                            PosterGridCard(
-                                title = movie.cleanTitle.ifBlank { movie.title },
-                                posterUrl = movie.logoUrl,
-                                badge = movie.year.takeIf { it.isNotBlank() } ?: "M3U",
-                                subtitle = movie.category,
-                                onClick = { onOpenMovieDetail(movie) }
                             )
                         }
                     }
@@ -387,20 +331,18 @@ fun SeriesScreen(
     onToggleEpisodeWatched: (MediaItemEntity, Boolean) -> Unit,
     isCategoryLocked: (String) -> Boolean
 ) {
-    if (sectionFilter == VodSectionFilter.MY_M3U && activeGroup != null) {
-        SeriesDetailView(
-            group = activeGroup,
-            localEpisodes = episodes,
-            watchProgressMap = watchProgressMap,
-            onBack = onCloseSeriesGroup,
-            onPlayEpisode = onPlayEpisode,
-            onToggleWatched = onToggleEpisodeWatched
-        )
-        return
-    }
-
     val isTv = LocalIsTvDevice.current
-    val addonRows = remember(catalogRows) { catalogRows.filter { it.isAddonRow } }
+    val pureCatalogRows = remember(catalogRows) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioRows(catalogRows)
+    }
+    val pureSearchResults = remember(catalogSearchResults) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(catalogSearchResults)
+    }
+    val addonRows = remember(pureCatalogRows) { pureCatalogRows.filter { it.isAddonRow } }
+    val effectiveSectionFilter = if (sectionFilter == VodSectionFilter.MY_M3U) VodSectionFilter.ALL else sectionFilter
+    val stremioFilters = remember {
+        listOf(VodSectionFilter.ALL, VodSectionFilter.BY_ADDON, VodSectionFilter.MY_LIST)
+    }
     var showInlineSearch by remember { mutableStateOf(false) }
     var selectedRowIdFilter by remember { mutableStateOf("") }
 
@@ -413,7 +355,7 @@ fun SeriesScreen(
             ),
         verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 10.dp)
     ) {
-        // Slim Single-Line Filter Bar (34.dp on TV, zero banners or dead vertical space)
+        // Slim Single-Line Filter Bar (34.dp on TV, 100% Pure Stremio)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -426,16 +368,16 @@ fun SeriesScreen(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items(VodSectionFilter.entries, key = { "ser_sec_${it.name}" }) { filter ->
+                items(stremioFilters, key = { "ser_sec_${it.name}" }) { filter ->
                     val countBadge = when (filter) {
                         VodSectionFilter.ALL -> null
                         VodSectionFilter.BY_ADDON -> if (addonRows.isNotEmpty()) "${addonRows.size}" else null
-                        VodSectionFilter.MY_M3U -> if (seriesGroups.isNotEmpty()) "${seriesGroups.size}" else null
+                        VodSectionFilter.MY_M3U -> null
                         VodSectionFilter.MY_LIST -> if (watchlistItems.isNotEmpty()) "${watchlistItems.size}" else null
                     }
                     GlassFilterChip(
                         label = if (countBadge != null) "${filter.label} ($countBadge)" else filter.label,
-                        selected = sectionFilter == filter && (filter != VodSectionFilter.ALL || selectedRowIdFilter.isEmpty()),
+                        selected = effectiveSectionFilter == filter && (filter != VodSectionFilter.ALL || selectedRowIdFilter.isEmpty()),
                         onClick = {
                             onSelectSectionFilter(filter)
                             if (filter == VodSectionFilter.ALL) selectedRowIdFilter = ""
@@ -443,8 +385,8 @@ fun SeriesScreen(
                     )
                 }
 
-                if (sectionFilter == VodSectionFilter.ALL && catalogRows.size > 1) {
-                    items(catalogRows, key = { "ser_row_chip_${it.rowId}" }) { row ->
+                if (effectiveSectionFilter == VodSectionFilter.ALL && pureCatalogRows.size > 1) {
+                    items(pureCatalogRows, key = { "ser_row_chip_${it.rowId}" }) { row ->
                         GlassFilterChip(
                             label = row.title,
                             selected = selectedRowIdFilter == row.rowId,
@@ -455,26 +397,7 @@ fun SeriesScreen(
                     }
                 }
 
-                if (sectionFilter == VodSectionFilter.MY_M3U && categories.isNotEmpty()) {
-                    item(key = "m3u_ser_cat_all") {
-                        GlassFilterChip(
-                            label = "Todas",
-                            selected = selectedCategory.isEmpty(),
-                            onClick = { onSelectCategory("") }
-                        )
-                    }
-                    items(categories, key = { "m3u_ser_cat_$it" }) { cat ->
-                        val locked = isCategoryLocked(cat)
-                        GlassFilterChip(
-                            label = cat,
-                            leadingTextBadge = if (locked) "🔒" else null,
-                            selected = selectedCategory == cat,
-                            onClick = { onSelectCategory(cat) }
-                        )
-                    }
-                }
-
-                if (catalogAddons.isNotEmpty() && (sectionFilter == VodSectionFilter.ALL || sectionFilter == VodSectionFilter.BY_ADDON)) {
+                if (catalogAddons.isNotEmpty() && (effectiveSectionFilter == VodSectionFilter.ALL || effectiveSectionFilter == VodSectionFilter.BY_ADDON)) {
                     items(catalogAddons, key = { "ser_addon_chip_${it.id}" }) { addon ->
                         GlassFilterChip(
                             label = "🧩 ${addon.name}",
@@ -517,16 +440,16 @@ fun SeriesScreen(
             )
         }
 
-        when (sectionFilter) {
-            VodSectionFilter.ALL -> {
+        when (effectiveSectionFilter) {
+            VodSectionFilter.ALL, VodSectionFilter.MY_M3U -> {
                 ContinuousMultiRowCatalogGrid(
                     placeholder = "Buscar serie o anime o usar micrófono...",
                     showSearchField = showInlineSearch || catalogSearchQuery.isNotBlank(),
                     searchQuery = catalogSearchQuery,
                     onSearchChange = onCatalogSearchChange,
                     onStartVoiceDictation = onStartVoiceDictation,
-                    searchResults = catalogSearchResults,
-                    rows = catalogRows,
+                    searchResults = pureSearchResults,
+                    rows = pureCatalogRows,
                     selectedRowIdFilter = selectedRowIdFilter,
                     isLoading = isLoadingCatalog,
                     isTv = isTv,
@@ -544,8 +467,8 @@ fun SeriesScreen(
                     onStartVoiceDictation = onStartVoiceDictation,
                     catalogAddons = catalogAddons,
                     onOpenAddonHub = onOpenAddonHub,
-                    searchResults = catalogSearchResults,
-                    rows = addonRows.ifEmpty { catalogRows },
+                    searchResults = pureSearchResults,
+                    rows = addonRows.ifEmpty { pureCatalogRows },
                     onlyAddonsMode = addonRows.isNotEmpty(),
                     isLoading = isLoadingCatalog,
                     isTv = isTv,
@@ -554,49 +477,11 @@ fun SeriesScreen(
                 )
             }
 
-            VodSectionFilter.MY_M3U -> {
-                if (seriesGroups.isEmpty()) {
-                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "Aún no hay series cargadas en Mis M3U. Explora 'Todos' arriba o carga una lista M3U con series.",
-                            color = ZuekoTextSecondary,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(18.dp)
-                        )
-                    }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(
-                            if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 88.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(seriesGroups, key = { it.representativeKey }) { grp ->
-                            val badge = when {
-                                grp.rating.isNotBlank() -> "★ ${grp.rating}"
-                                grp.episodeCount > 1 -> "${grp.episodeCount} eps"
-                                else -> "Serie"
-                            }
-                            PosterGridCard(
-                                title = grp.seriesName,
-                                posterUrl = grp.posterUrl,
-                                badge = badge,
-                                subtitle = grp.genre.ifBlank { grp.category },
-                                onClick = { onOpenSeriesGroup(grp) }
-                            )
-                        }
-                    }
-                }
-            }
-
             VodSectionFilter.MY_LIST -> {
                 if (watchlistItems.isEmpty()) {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "Tu lista de series está vacía. Abre cualquier serie del Catálogo y pulsa '+ Mi Lista' para guardarla aquí.",
+                            text = "Tu lista de series de Stremio está vacía. Abre cualquier serie del Catálogo y pulsa '+ Mi Lista' para guardarla aquí.",
                             color = ZuekoTextSecondary,
                             fontSize = 13.sp,
                             modifier = Modifier.padding(18.dp)
@@ -618,7 +503,7 @@ fun SeriesScreen(
                                 posterUrl = wl.posterUrl,
                                 badge = wl.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
                                     ?: wl.year.takeIf { it.isNotBlank() },
-                                subtitle = wl.genre.ifBlank { "Catálogo VOD" },
+                                subtitle = wl.genre.ifBlank { "Catálogo Stremio" },
                                 onClick = {
                                     onOpenCatalogItem(
                                         VodCatalogCardItem(
@@ -1058,7 +943,7 @@ private fun CatalogRowPosterCard(
 }
 
 @Composable
-private fun SeriesDetailView(
+internal fun SeriesDetailView(
     group: SeriesGroupSummary,
     localEpisodes: List<MediaItemEntity>,
     watchProgressMap: Map<String, WatchProgressEntity>,
@@ -1220,7 +1105,7 @@ private fun SeriesDetailView(
 }
 
 @Composable
-private fun PosterGridCard(
+internal fun PosterGridCard(
     title: String,
     posterUrl: String,
     badge: String?,

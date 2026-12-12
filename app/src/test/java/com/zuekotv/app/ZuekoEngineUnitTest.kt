@@ -507,7 +507,8 @@ class ZuekoEngineUnitTest {
         assertEquals(1, engine.deduplicateCatalogCards(dupCards).size)
 
         assertEquals(com.zuekotv.app.data.model.AspectRatioMode.ZOOM, com.zuekotv.app.data.model.AspectRatioMode.FIT.next())
-        assertEquals(com.zuekotv.app.data.model.AspectRatioMode.FILL, com.zuekotv.app.data.model.AspectRatioMode.ZOOM.next())
+        assertEquals(com.zuekotv.app.data.model.AspectRatioMode.SIXTEEN_NINE, com.zuekotv.app.data.model.AspectRatioMode.ZOOM.next())
+        assertEquals(com.zuekotv.app.data.model.AspectRatioMode.FILL, com.zuekotv.app.data.model.AspectRatioMode.SIXTEEN_NINE.next())
         assertEquals(com.zuekotv.app.data.model.AspectRatioMode.FIT, com.zuekotv.app.data.model.AspectRatioMode.FILL.next())
     }
 
@@ -1345,7 +1346,7 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(13, BuildConfig.VERSION_CODE)
+        assertEquals(14, BuildConfig.VERSION_CODE)
         assertEquals("1.2.3", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
@@ -1384,7 +1385,7 @@ class ZuekoEngineUnitTest {
         assertEquals(394, spec.heightOfThreeCompleteGridRowsDp())
         assertTrue(spec.heightOfThreeCompleteGridRowsDp() <= 410)
 
-        // Standalone screens (Películas PRO clean grid, AddonHub, TV en Vivo Grid, Smart Folders): >= 3 complete rows
+        // Standalone screens (Películas PRO clean grid, AddonHub, Listas M3U Grid, Smart Folders): >= 3 complete rows
         assertTrue(spec.visibleCompleteGridRowsOnTv(extraHeaderHeightDp = 0) >= 3)
 
         // Nested Cine PRO sub-tabs (Series, Rankings, Ranking Detallado, Remakes, Estrenos, Por Estrenar) below 38 dp sub-tab bar: >= 3 complete rows
@@ -1447,6 +1448,263 @@ class ZuekoEngineUnitTest {
         )
         assertEquals(280, mobW)
         assertEquals(420, mobH)
+    }
+
+    @Test
+    fun strictStremioVsM3uSeparation_blocksAllM3uLeakageAcrossStremioCatalogsHeroAndTodayAi() {
+        val guard = com.zuekotv.app.util.StremioM3uSeparationGuard
+
+        val pureStremioMovie = com.zuekotv.app.data.model.VodCatalogCardItem(
+            id = "tt15239678",
+            imdbId = "tt15239678",
+            rawCatalogType = "movie",
+            mediaType = MediaType.MOVIE,
+            title = "Dune: Parte Dos",
+            posterUrl = "https://img.example.org/dune2.jpg",
+            sourceAddonName = "Cinemeta"
+        )
+        val pureAnimeAddonSeries = com.zuekotv.app.data.model.VodCatalogCardItem(
+            id = "kitsu:43806",
+            imdbId = "",
+            rawCatalogType = "anime",
+            mediaType = MediaType.SERIES,
+            title = "Solo Leveling",
+            posterUrl = "https://img.example.org/solo.jpg",
+            sourceAddonId = 4L,
+            sourceAddonName = "Kitsu Anime"
+        )
+        val leakedM3uVodMovie = com.zuekotv.app.data.model.VodCatalogCardItem(
+            id = "m3u_stream_99",
+            imdbId = "",
+            rawCatalogType = "m3u_movie",
+            mediaType = MediaType.MOVIE,
+            title = "Película Filtrada M3U",
+            posterUrl = "https://iptv.example.org/p.jpg",
+            sourceAddonName = "M3U"
+        )
+        val leakedLiveChannelCard = com.zuekotv.app.data.model.VodCatalogCardItem(
+            id = "iptv_ch_1",
+            imdbId = "",
+            rawCatalogType = "iptv",
+            mediaType = MediaType.LIVE,
+            title = "Canal Deportes Live",
+            posterUrl = "https://iptv.example.org/ch1.png",
+            sourceAddonName = "Lista IPTV.m3u8"
+        )
+
+        val cleanedCards = guard.enforcePureStremioCards(
+            listOf(pureStremioMovie, leakedM3uVodMovie, pureAnimeAddonSeries, leakedLiveChannelCard)
+        )
+        assertEquals(listOf("tt15239678", "kitsu:43806"), cleanedCards.map { it.id })
+
+        val mixedRows = listOf(
+            com.zuekotv.app.data.model.VodCatalogRow(
+                rowId = "stremio_top",
+                title = "Tendencias Stremio",
+                items = listOf(pureStremioMovie, leakedM3uVodMovie)
+            ),
+            com.zuekotv.app.data.model.VodCatalogRow(
+                rowId = "m3u_leaked_row",
+                title = "Mis M3U Películas",
+                items = listOf(leakedM3uVodMovie)
+            )
+        )
+        val pureRows = guard.enforcePureStremioRows(mixedRows)
+        assertEquals(1, pureRows.size)
+        assertEquals("stremio_top", pureRows.first().rowId)
+        assertEquals(listOf("tt15239678"), pureRows.first().items.map { it.id })
+
+        val mixedHero = listOf(
+            com.zuekotv.app.data.model.HeroShowcaseItem(
+                key = "hero_vod_tt15239678",
+                title = "Dune: Parte Dos",
+                synopsis = "Sci-Fi",
+                backdropUrl = "b1",
+                posterUrl = "p1",
+                mediaType = MediaType.MOVIE,
+                qualityBadge = "4K",
+                languageBadge = "LATINO",
+                vodCard = pureStremioMovie
+            ),
+            com.zuekotv.app.data.model.HeroShowcaseItem(
+                key = "hero_live_espn",
+                title = "ESPN En Vivo",
+                synopsis = "Canal M3U",
+                backdropUrl = "b2",
+                posterUrl = "p2",
+                mediaType = MediaType.LIVE,
+                qualityBadge = "FHD",
+                languageBadge = "EN VIVO",
+                m3uStreamKey = "espn_stream_1"
+            )
+        )
+        val pureHero = guard.enforcePureStremioHeroItems(mixedHero)
+        assertEquals(1, pureHero.size)
+        assertEquals("hero_vod_tt15239678", pureHero.first().key)
+
+        // Pure Stremio Today 5 Picks + daily JSON cache roundtrip
+        val stremioPool = (1..7).map { idx ->
+            com.zuekotv.app.data.model.VodCatalogCardItem(
+                id = "tt910000$idx",
+                imdbId = "tt910000$idx",
+                mediaType = if (idx % 3 == 0) MediaType.SERIES else MediaType.MOVIE,
+                title = "Estreno Stremio $idx",
+                posterUrl = "https://img.example.org/s$idx.jpg",
+                year = "2026",
+                rating = "8.$idx",
+                genre = "Acción, Ciencia Ficción",
+                sourceAddonName = "Cinemeta"
+            )
+        }
+        val pureFiveToday = guard.enforcePureStremioTodayPicks(
+            com.zuekotv.app.util.ZuekoTasteEngine.buildLocalTodayFivePicks(
+                vodCandidates = stremioPool,
+                m3uCandidates = emptyList(),
+                snapshot = com.zuekotv.app.data.model.UserTasteSnapshot(),
+                mood = com.zuekotv.app.data.model.TodayForYouMood.ACTION,
+                hourOfDay = 21,
+                isWeekend = false
+            )
+        )
+        assertEquals(5, pureFiveToday.size)
+        assertTrue(pureFiveToday.all { it.m3uStreamKey.isBlank() && it.vodCard != null })
+    }
+
+    @Test
+    fun portableBackupZuekoJson_exportsAndRestoresM3uEpgStremioAddonsFavoritesWeeklyPlanAndAutoPlayAi() {
+        val originalSnapshot = com.zuekotv.app.data.backup.PortableBackupSnapshot(
+            settings = com.zuekotv.app.data.prefs.AppSettingsState(
+                deviceUiMode = com.zuekotv.app.data.model.DeviceUiMode.TV,
+                autoPlayBestUrlAi = true,
+                bufferProfile = com.zuekotv.app.data.model.BufferProfile.TURBO_INSTANT,
+                randomWallpaperEnabled = false,
+                groqEnabled = true,
+                groqApiKey = "gsk_secret_portable_test",
+                groqModel = "openai/gpt-oss-120b"
+            ),
+            includeGroqKey = false,
+            sources = listOf(
+                com.zuekotv.app.data.local.PlaylistSourceEntity(
+                    id = 1L,
+                    name = "TV Abierta & Deportes",
+                    type = SourceType.M3U_URL,
+                    url = "https://iptv.example.org/latam.m3u8",
+                    epgUrl = "https://epg.example.org/guide.xml.gz",
+                    isEnabled = true,
+                    autoUpdateHours = 12
+                )
+            ),
+            vodAddons = listOf(
+                com.zuekotv.app.data.local.VodAddonEntity(
+                    id = 2L,
+                    addonId = "com.latadd.stremio",
+                    name = "LAT-ADD Directo",
+                    manifestUrl = "https://latadd.example.org/manifest.json",
+                    baseUrl = "https://latadd.example.org",
+                    isEnabled = true,
+                    supportsCatalog = true,
+                    supportsMeta = true,
+                    supportsStream = true,
+                    sortOrder = 0
+                )
+            ),
+            vodWatchlist = listOf(
+                com.zuekotv.app.data.local.VodWatchlistEntity(
+                    imdbId = "tt15239678",
+                    mediaType = MediaType.MOVIE,
+                    title = "Dune: Parte Dos",
+                    posterUrl = "https://img.example.org/dune2.jpg",
+                    year = "2024",
+                    rating = "8.6"
+                )
+            ),
+            weeklyPlanItems = listOf(
+                com.zuekotv.app.data.local.WeeklyPlanItemEntity(
+                    itemKey = "tt11280740",
+                    imdbId = "tt11280740",
+                    title = "Severance",
+                    mediaType = MediaType.SERIES,
+                    posterUrl = "https://img.example.org/sev.jpg",
+                    priorityTier = "WATCH_TODAY"
+                )
+            ),
+            favoriteStreamKeys = listOf("m3u_fav_espn_hd", "m3u_fav_caracol_hd")
+        )
+
+        val backupJson = com.zuekotv.app.data.backup.BackupManager.encodePortableSnapshotJson(originalSnapshot)
+        // Security check: includeGroqKey = false must NEVER leak groqApiKey into JSON
+        assertFalse(backupJson.contains("gsk_secret_portable_test"))
+
+        val restored = com.zuekotv.app.data.backup.BackupManager.parsePortableSnapshotJson(backupJson)
+        assertTrue(restored.settings.autoPlayBestUrlAi)
+        assertEquals(com.zuekotv.app.data.model.DeviceUiMode.TV, restored.settings.deviceUiMode)
+        assertEquals(1, restored.sources.size)
+        assertEquals("https://iptv.example.org/latam.m3u8", restored.sources.first().url)
+        assertEquals("https://epg.example.org/guide.xml.gz", restored.sources.first().epgUrl)
+        assertEquals(1, restored.vodAddons.size)
+        assertEquals("https://latadd.example.org/manifest.json", restored.vodAddons.first().manifestUrl)
+        assertEquals(listOf("tt15239678"), restored.vodWatchlist.map { it.imdbId })
+        assertEquals(listOf("tt11280740"), restored.weeklyPlanItems.map { it.itemKey })
+        assertEquals(listOf("m3u_fav_espn_hd", "m3u_fav_caracol_hd"), restored.favoriteStreamKeys)
+    }
+
+    @Test
+    fun m3uTiviMateZappingAndConcurrentDeadChannelBatchCleaner_identifiesDeadStreamsWithoutBlocking() = runBlocking {
+        val cleaner = com.zuekotv.app.util.M3uDeadChannelCleaner
+
+        // 1. Circular TiviMate Up/Down Zapping index math
+        assertEquals(4, cleaner.computeZappedIndex(currentIndex = 0, delta = -1, queueSize = 5))
+        assertEquals(1, cleaner.computeZappedIndex(currentIndex = 0, delta = +1, queueSize = 5))
+        assertEquals(0, cleaner.computeZappedIndex(currentIndex = 4, delta = +1, queueSize = 5))
+        assertEquals(-1, cleaner.computeZappedIndex(currentIndex = 0, delta = +1, queueSize = 0))
+
+        // 2. Concurrent Dead Channel Batch Cleaner (3s timeout, marks HTTP 404/503/unreachable as dead, keeps 200/206/403 alive)
+        val mockIptvClient = okhttp3.OkHttpClient.Builder()
+            .addInterceptor { chain ->
+                val req = chain.request()
+                val url = req.url.toString()
+                val code = when {
+                    url.contains("/alive_hls") -> 200
+                    url.contains("/alive_partial") -> 206
+                    url.contains("/head_blocked") -> if (req.method == "HEAD") 405 else 200
+                    url.contains("/dead_404") -> 404
+                    url.contains("/dead_502") -> 502
+                    else -> throw java.net.SocketTimeoutException("Simulated 3s stream timeout")
+                }
+                okhttp3.Response.Builder()
+                    .request(req)
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(code)
+                    .message("Mock")
+                    .body("#EXTM3U".toResponseBody("application/vnd.apple.mpegurl".toMediaType()))
+                    .build()
+            }
+            .build()
+
+        val testChannels = listOf(
+            MediaItemEntity(streamKey = "ch_alive_1", sourceId = 1L, title = "ESPN", cleanTitle = "ESPN", mediaType = MediaType.LIVE, category = "Deportes", streamUrl = "http://iptv.test/alive_hls.m3u8"),
+            MediaItemEntity(streamKey = "ch_alive_2", sourceId = 1L, title = "FOX", cleanTitle = "FOX", mediaType = MediaType.LIVE, category = "Cine", streamUrl = "http://iptv.test/alive_partial.ts"),
+            MediaItemEntity(streamKey = "ch_alive_3", sourceId = 1L, title = "CNN", cleanTitle = "CNN", mediaType = MediaType.LIVE, category = "Noticias", streamUrl = "http://iptv.test/head_blocked.m3u8"),
+            MediaItemEntity(streamKey = "ch_dead_1", sourceId = 1L, title = "Caído 404", cleanTitle = "Caído 404", mediaType = MediaType.LIVE, category = "Otros", streamUrl = "http://iptv.test/dead_404.m3u8"),
+            MediaItemEntity(streamKey = "ch_dead_2", sourceId = 1L, title = "Caído 502", cleanTitle = "Caído 502", mediaType = MediaType.LIVE, category = "Otros", streamUrl = "http://iptv.test/dead_502.ts"),
+            MediaItemEntity(streamKey = "ch_dead_timeout", sourceId = 1L, title = "Sin Respuesta", cleanTitle = "Sin Respuesta", mediaType = MediaType.LIVE, category = "Otros", streamUrl = "http://iptv.test/timeout.m3u8")
+        )
+
+        var lastProgressTotal = 0
+        val summary = cleaner.scanDeadChannelsInBatches(
+            client = mockIptvClient,
+            channels = testChannels,
+            maxConcurrency = 4,
+            timeoutMs = 3_000L,
+            onBatchProgress = { checked, total, _ ->
+                if (checked == total) lastProgressTotal = total
+            }
+        )
+
+        assertEquals(6, summary.totalChecked)
+        assertEquals(6, lastProgressTotal)
+        assertEquals(3, summary.aliveCount)
+        assertEquals(setOf("ch_dead_1", "ch_dead_2", "ch_dead_timeout"), summary.deadStreamKeys.toSet())
     }
 }
 

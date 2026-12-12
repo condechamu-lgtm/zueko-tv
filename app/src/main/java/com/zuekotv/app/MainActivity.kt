@@ -562,7 +562,11 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                             onSelectSubItem = { subItem ->
                                 if (showVodDetailModal) viewModel.closeVodDetail()
                                 if (activeHubAddon != null) viewModel.closeAddonHub()
+                                subItem.m3uSubFilter?.let { m3uSub ->
+                                    viewModel.selectM3uExclusiveSubFilter(m3uSub)
+                                }
                                 subItem.liveFolder?.let { folder ->
+                                    viewModel.selectM3uExclusiveSubFilter(com.zuekotv.app.data.model.M3uExclusiveSubFilter.LIVE_TV)
                                     viewModel.selectLiveSmartFolder(
                                         if (folder == SmartFolderKind.ALL_LISTS) null else folder
                                     )
@@ -922,8 +926,6 @@ private fun HomeDestinationPane(
 
     val heroShowcaseItems by viewModel.heroShowcaseItems.collectAsStateWithLifecycle()
     val forYouTodayRow by viewModel.forYouTodayRow.collectAsStateWithLifecycle()
-    val globalSmartFolders by viewModel.globalSmartFolderSummaries.collectAsStateWithLifecycle()
-    val allActiveMediaItems by viewModel.allActiveMediaItems.collectAsStateWithLifecycle()
     val movieCatalogRows by viewModel.movieCatalogRows.collectAsStateWithLifecycle()
 
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
@@ -937,13 +939,12 @@ private fun HomeDestinationPane(
     val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
     val vodWatchlist by viewModel.vodWatchlist.collectAsStateWithLifecycle()
     val weeklyPlanItems by viewModel.weeklyPlanItems.collectAsStateWithLifecycle()
-    val favorites by viewModel.favorites.collectAsStateWithLifecycle()
 
     val todayForYouMood by viewModel.todayForYouMood.collectAsStateWithLifecycle()
     val todayForYouPicks by viewModel.todayForYouPicks.collectAsStateWithLifecycle()
     val isLoadingTodayForYou by viewModel.isLoadingTodayForYou.collectAsStateWithLifecycle()
 
-    LaunchedEffect(movieCatalogRows.size, homeAddonRows.size, allActiveMediaItems.size, settings.isLoaded) {
+    LaunchedEffect(movieCatalogRows.size, homeAddonRows.size, settings.isLoaded) {
         if (settings.isLoaded) {
             viewModel.ensureTodayForYouLoaded()
         }
@@ -968,7 +969,7 @@ private fun HomeDestinationPane(
         onSelectTodayForYouMood = { viewModel.selectTodayForYouMood(it) },
         onRefreshTodayForYou = { viewModel.refreshTodayForYouPicks(forceNewRotation = true) },
         onOpenTodayForYouPick = { viewModel.openTodayForYouPick(it) },
-        smartFolders = globalSmartFolders,
+        smartFolders = emptyList(),
         onPlayHero = { viewModel.playHeroShowcaseItem(it) },
         onHeroDetailOrAi = { viewModel.openHeroDetailOrAiSummary(it) },
         onOpenSmartFolder = { viewModel.openSmartFolderFromHome(it) },
@@ -978,7 +979,7 @@ private fun HomeDestinationPane(
         continueWatching = continueWatching,
         vodWatchlist = vodWatchlist,
         weeklyPlanItems = weeklyPlanItems,
-        favorites = favorites,
+        favorites = emptyList(),
         liveCount = liveCount,
         movieCount = movieCount,
         seriesCount = seriesCount,
@@ -1006,6 +1007,9 @@ private fun LiveTvDestinationPane(viewModel: MainViewModel) {
     val settings by uiSettingsFlow.collectAsStateWithLifecycle(
         initialValue = viewModel.settings.value.withoutWallpaperTickFields()
     )
+    val m3uSubFilter by viewModel.m3uExclusiveSubFilter.collectAsStateWithLifecycle()
+    val sources by viewModel.sources.collectAsStateWithLifecycle()
+    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val liveSmartFolders by viewModel.liveSmartFolderSummaries.collectAsStateWithLifecycle()
     val selectedLiveSmartFolder by viewModel.selectedLiveSmartFolder.collectAsStateWithLifecycle()
     val recentStreamKeys by viewModel.recentStreamKeys.collectAsStateWithLifecycle()
@@ -1015,6 +1019,14 @@ private fun LiveTvDestinationPane(viewModel: MainViewModel) {
     val deadCount by viewModel.deadChannelCount.collectAsStateWithLifecycle()
     val liveChannels by viewModel.liveChannels.collectAsStateWithLifecycle()
     val epgMap by viewModel.epgMap.collectAsStateWithLifecycle()
+    val m3uMovies by viewModel.movies.collectAsStateWithLifecycle()
+    val m3uSeriesGroups by viewModel.seriesGroups.collectAsStateWithLifecycle()
+    val activeM3uSeriesGroup by viewModel.activeSeriesGroup.collectAsStateWithLifecycle()
+    val activeM3uSeriesEpisodes by viewModel.activeSeriesEpisodes.collectAsStateWithLifecycle()
+    val watchProgressMap by viewModel.watchProgressMap.collectAsStateWithLifecycle()
+    val m3uFavorites by viewModel.favorites.collectAsStateWithLifecycle()
+    val isCheckingDeadChannels by viewModel.isCheckingDeadChannels.collectAsStateWithLifecycle()
+    val deadCheckProgressText by viewModel.deadCheckProgressText.collectAsStateWithLifecycle()
 
     LiveTvScreen(
         smartFolders = liveSmartFolders,
@@ -1040,7 +1052,27 @@ private fun LiveTvDestinationPane(viewModel: MainViewModel) {
         onSetDeadSignal = { key, dead -> viewModel.markChannelDeadSignal(key, dead) },
         isCategoryLocked = { viewModel.isCategoryLocked(MediaType.LIVE, it) },
         onOpenAddM3uDialog = { viewModel.openAddM3uQuickDialog() },
-        onSelectBestLiveUrlForTv = { ch -> viewModel.selectBestLiveM3uUrlForTv(ch) }
+        onSelectBestLiveUrlForTv = { ch -> viewModel.selectBestLiveM3uUrlForTv(ch) },
+        m3uSubFilter = m3uSubFilter,
+        onSelectM3uSubFilter = { viewModel.selectM3uExclusiveSubFilter(it) },
+        m3uSources = sources,
+        isSyncingSources = isSyncing,
+        onToggleSourceEnabled = { viewModel.toggleSourceEnabled(it) },
+        onRefreshSource = { viewModel.syncSingleSource(it) },
+        onDeleteSource = { viewModel.deleteSource(it.id) },
+        m3uMovies = m3uMovies,
+        onOpenM3uMovieDetail = { viewModel.openItemDetail(it) },
+        m3uSeriesGroups = m3uSeriesGroups,
+        activeM3uSeriesGroup = activeM3uSeriesGroup,
+        activeM3uSeriesEpisodes = activeM3uSeriesEpisodes,
+        watchProgressMap = watchProgressMap,
+        onOpenM3uSeriesGroup = { viewModel.openSeriesGroup(it) },
+        onCloseM3uSeriesGroup = { viewModel.closeSeriesGroup() },
+        onToggleM3uEpisodeWatched = { ep, w -> viewModel.toggleEpisodeWatched(ep, w) },
+        m3uFavorites = m3uFavorites,
+        isCheckingDeadChannels = isCheckingDeadChannels,
+        deadCheckProgressText = deadCheckProgressText,
+        onCheckAndHideDeadChannels = { viewModel.verifyAndHideDeadChannels() }
     )
 }
 
@@ -1052,7 +1084,6 @@ private fun MoviesDestinationPane(viewModel: MainViewModel) {
     val topMonthMovies by viewModel.topMonthMovies.collectAsStateWithLifecycle()
     val bestRemakes by viewModel.bestRemakes.collectAsStateWithLifecycle()
     val upcomingReleases by viewModel.upcomingReleases.collectAsStateWithLifecycle()
-    val movies by viewModel.movies.collectAsStateWithLifecycle()
     val isLoadingMovieCatalog by viewModel.isLoadingMovieCatalog.collectAsStateWithLifecycle()
 
     MoviesCleanGridScreen(
@@ -1061,17 +1092,10 @@ private fun MoviesDestinationPane(viewModel: MainViewModel) {
         topMonthMovies = topMonthMovies,
         bestRemakes = bestRemakes,
         upcomingReleases = upcomingReleases,
-        m3uMovies = movies,
+        m3uMovies = emptyList(),
         isLoadingCatalog = isLoadingMovieCatalog,
         onRefreshCatalog = { viewModel.refreshCatalog(MediaType.MOVIE, force = true) },
-        onOpenVodCard = { card ->
-            if (card.id.startsWith("m3u_")) {
-                val m3uKey = card.id.removePrefix("m3u_")
-                movies.firstOrNull { it.streamKey == m3uKey }?.let { viewModel.openItemDetail(it) }
-            } else {
-                viewModel.openVodCatalogItem(card)
-            }
-        },
+        onOpenVodCard = { card -> viewModel.openVodCatalogItem(card) },
         onOpenUpcomingTrailerOrSheet = { upcoming ->
             val card = upcoming.vodCard
             if (card != null) {
@@ -1111,7 +1135,6 @@ private fun CineProDestinationPane(
     val upcomingReleases by viewModel.upcomingReleases.collectAsStateWithLifecycle()
     val globalSmartFolders by viewModel.globalSmartFolderSummaries.collectAsStateWithLifecycle()
     val openedExploreFolder by viewModel.openedExploreFolder.collectAsStateWithLifecycle()
-    val allActiveMediaItems by viewModel.allActiveMediaItems.collectAsStateWithLifecycle()
     val recentStreamKeys by viewModel.recentStreamKeys.collectAsStateWithLifecycle()
     val enabledCatalogAddons by viewModel.enabledCatalogAddons.collectAsStateWithLifecycle()
 
@@ -1121,9 +1144,6 @@ private fun CineProDestinationPane(
     val movieCatalogSearch by viewModel.movieCatalogSearch.collectAsStateWithLifecycle()
     val movieCatalogSearchResults by viewModel.movieCatalogSearchResults.collectAsStateWithLifecycle()
     val movieWatchlist by viewModel.movieWatchlist.collectAsStateWithLifecycle()
-    val movieCategories by viewModel.movieCategories.collectAsStateWithLifecycle()
-    val selectedMovieCat by viewModel.selectedMovieCategory.collectAsStateWithLifecycle()
-    val movies by viewModel.movies.collectAsStateWithLifecycle()
 
     val seriesSectionFilter by viewModel.seriesSectionFilter.collectAsStateWithLifecycle()
     val seriesCatalogRows by viewModel.seriesCatalogRows.collectAsStateWithLifecycle()
@@ -1131,11 +1151,6 @@ private fun CineProDestinationPane(
     val seriesCatalogSearch by viewModel.seriesCatalogSearch.collectAsStateWithLifecycle()
     val seriesCatalogSearchResults by viewModel.seriesCatalogSearchResults.collectAsStateWithLifecycle()
     val seriesWatchlist by viewModel.seriesWatchlist.collectAsStateWithLifecycle()
-    val seriesCategories by viewModel.seriesCategories.collectAsStateWithLifecycle()
-    val selectedSeriesCat by viewModel.selectedSeriesCategory.collectAsStateWithLifecycle()
-    val seriesGroups by viewModel.seriesGroups.collectAsStateWithLifecycle()
-    val activeSeriesGroup by viewModel.activeSeriesGroup.collectAsStateWithLifecycle()
-    val activeSeriesEpisodes by viewModel.activeSeriesEpisodes.collectAsStateWithLifecycle()
     val watchProgressMap by viewModel.watchProgressMap.collectAsStateWithLifecycle()
 
     LaunchedEffect(cineProSubTab) {
@@ -1159,7 +1174,7 @@ private fun CineProDestinationPane(
         onOpenFolder = { viewModel.openExploreSmartFolder(it) },
         viewMode = settings.channelViewMode,
         onSelectViewMode = { viewModel.setChannelViewMode(it) },
-        allActiveM3uItems = allActiveMediaItems,
+        allActiveM3uItems = emptyList(),
         recentStreamKeys = recentStreamKeys,
         catalogAddons = enabledCatalogAddons,
         onOpenAddonHub = { viewModel.openAddonHub(it) },
@@ -1183,9 +1198,9 @@ private fun CineProDestinationPane(
         movieCatalogSearchResults = movieCatalogSearchResults,
         onRefreshMovieCatalog = { viewModel.refreshCatalog(MediaType.MOVIE, force = true) },
         movieWatchlist = movieWatchlist,
-        movieCategories = movieCategories,
-        selectedMovieCategory = selectedMovieCat,
-        movies = movies,
+        movieCategories = emptyList(),
+        selectedMovieCategory = "",
+        movies = emptyList(),
         onSelectMovieCategory = { viewModel.selectMovieCategory(it) },
         seriesSectionFilter = seriesSectionFilter,
         onSelectSeriesSectionFilter = { viewModel.selectSeriesSectionFilter(it) },
@@ -1196,11 +1211,11 @@ private fun CineProDestinationPane(
         seriesCatalogSearchResults = seriesCatalogSearchResults,
         onRefreshSeriesCatalog = { viewModel.refreshCatalog(MediaType.SERIES, force = true) },
         seriesWatchlist = seriesWatchlist,
-        seriesCategories = seriesCategories,
-        selectedSeriesCategory = selectedSeriesCat,
-        seriesGroups = seriesGroups,
-        activeSeriesGroup = activeSeriesGroup,
-        activeSeriesEpisodes = activeSeriesEpisodes,
+        seriesCategories = emptyList(),
+        selectedSeriesCategory = "",
+        seriesGroups = emptyList(),
+        activeSeriesGroup = null,
+        activeSeriesEpisodes = emptyList(),
         watchProgressMap = watchProgressMap,
         onSelectSeriesCategory = { viewModel.selectSeriesCategory(it) },
         onOpenSeriesGroup = { viewModel.openSeriesGroup(it) },
@@ -1354,13 +1369,14 @@ private fun SettingsDestinationPane(viewModel: MainViewModel) {
         },
         onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
         onCheckUpdatesNow = { viewModel.checkUpdatesManually() },
+        onToggleAutoPlayBestUrlAi = { viewModel.setAutoPlayBestUrlAi(it) },
         onShowToast = { viewModel.emitToast(it) }
     )
 }
 
 private fun iconForDestination(dest: AppDestination): ImageVector = when (dest) {
     AppDestination.HOME -> Icons.Default.Home
-    AppDestination.LIVE_TV -> ZuekoIcons.LiveTv
+    AppDestination.LIVE_TV -> ZuekoIcons.Playlists
     AppDestination.CINE_PRO -> ZuekoIcons.CompassExplore
     AppDestination.PROFILE_AI -> ZuekoIcons.ProfileDna
     AppDestination.SETTINGS -> Icons.Default.Settings
@@ -1372,7 +1388,7 @@ private fun iconForDestination(dest: AppDestination): ImageVector = when (dest) 
 
 private fun compactDockLabel(dest: AppDestination): String = when (dest) {
     AppDestination.HOME -> "Inicio"
-    AppDestination.LIVE_TV -> "TV Vivo"
+    AppDestination.LIVE_TV -> "Listas M3U"
     AppDestination.MOVIES -> "Películas"
     AppDestination.CINE_PRO -> "Cine PRO"
     AppDestination.PROFILE_AI -> "Perfil IA"
@@ -1384,6 +1400,7 @@ data class SideRailSubItem(
     val key: String,
     val label: String,
     val parent: AppDestination,
+    val m3uSubFilter: com.zuekotv.app.data.model.M3uExclusiveSubFilter? = null,
     val liveFolder: SmartFolderKind? = null,
     val cineSubTab: CineProSubTab? = null,
     val settingsTab: SettingsHubSubTab? = null
@@ -1412,12 +1429,13 @@ object SideRailAccordionController {
 
     fun subItemsFor(dest: AppDestination): List<SideRailSubItem> = when (dest) {
         AppDestination.LIVE_TV -> listOf(
-            SideRailSubItem("live_all", "Todas las Listas", AppDestination.LIVE_TV, liveFolder = SmartFolderKind.ALL_LISTS),
-            SideRailSubItem("live_fav", "Favoritos", AppDestination.LIVE_TV, liveFolder = SmartFolderKind.FAVORITES),
-            SideRailSubItem("live_sports", "Deportes", AppDestination.LIVE_TV, liveFolder = SmartFolderKind.SPORTS),
-            SideRailSubItem("live_movies", "Cine y Series", AppDestination.LIVE_TV, liveFolder = SmartFolderKind.MOVIES_SERIES),
-            SideRailSubItem("live_news", "Noticias", AppDestination.LIVE_TV, liveFolder = SmartFolderKind.NEWS),
-            SideRailSubItem("live_kids", "Infantil", AppDestination.LIVE_TV, liveFolder = SmartFolderKind.KIDS)
+            SideRailSubItem("m3u_live", "TV en Vivo", AppDestination.LIVE_TV, m3uSubFilter = com.zuekotv.app.data.model.M3uExclusiveSubFilter.LIVE_TV, liveFolder = SmartFolderKind.ALL_LISTS),
+            SideRailSubItem("m3u_movies", "Películas M3U", AppDestination.LIVE_TV, m3uSubFilter = com.zuekotv.app.data.model.M3uExclusiveSubFilter.MOVIES_M3U),
+            SideRailSubItem("m3u_series", "Series M3U", AppDestination.LIVE_TV, m3uSubFilter = com.zuekotv.app.data.model.M3uExclusiveSubFilter.SERIES_M3U),
+            SideRailSubItem("m3u_favs", "Favoritos M3U", AppDestination.LIVE_TV, m3uSubFilter = com.zuekotv.app.data.model.M3uExclusiveSubFilter.FAVORITES_M3U),
+            SideRailSubItem("m3u_sports", "Deportes", AppDestination.LIVE_TV, liveFolder = SmartFolderKind.SPORTS),
+            SideRailSubItem("m3u_news", "Noticias", AppDestination.LIVE_TV, liveFolder = SmartFolderKind.NEWS),
+            SideRailSubItem("m3u_kids", "Infantil", AppDestination.LIVE_TV, liveFolder = SmartFolderKind.KIDS)
         )
         AppDestination.CINE_PRO -> listOf(
             SideRailSubItem("cine_semana", "Semana Zueko", AppDestination.CINE_PRO, cineSubTab = CineProSubTab.SEMANA_ZUEKO),

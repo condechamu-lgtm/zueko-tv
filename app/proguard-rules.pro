@@ -23,6 +23,7 @@
 -keep class com.zuekotv.app.data.qrserver.** { *; }
 -keep class com.zuekotv.app.data.parser.** { *; }
 -keep class com.zuekotv.app.data.torrent.** { *; }
+-keep class com.zuekotv.app.util.** { *; }
 -keep class com.zuekotv.app.BuildConfig { *; }
 
 # 2. Room Database, @Entity, @Dao & KSP Generated Implementations

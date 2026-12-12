@@ -82,6 +82,21 @@ fun QrMagicDialog(
     onDismiss: () -> Unit
 ) {
     val dynAccent = LocalDynamicAccentColor.current
+    var showDirectBackupQr by remember { mutableStateOf(false) }
+    val directBackupUrl = remember(serverUrl) {
+        if (serverUrl.isNotBlank()) "${serverUrl.trimEnd('/')}/api/backup/export" else ""
+    }
+    var backupQrBitmap by remember(directBackupUrl) { mutableStateOf<Bitmap?>(null) }
+
+    LaunchedEffect(showDirectBackupQr, directBackupUrl) {
+        if (showDirectBackupQr && directBackupUrl.isNotBlank() && backupQrBitmap == null) {
+            backupQrBitmap = com.zuekotv.app.util.QrCodeGenerator.generateQrBitmap(directBackupUrl, 512)
+        }
+    }
+
+    val displayedQr = if (showDirectBackupQr) (backupQrBitmap ?: qrBitmap) else qrBitmap
+    val displayedUrl = if (showDirectBackupQr) directBackupUrl else serverUrl
+
     Dialog(onDismissRequest = onDismiss) {
         GlassPanel(extraOpacityBoost = 0.58f, modifier = Modifier.fillMaxWidth()) {
             Column(
@@ -89,31 +104,50 @@ fun QrMagicDialog(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Text(
-                    text = "🪐 Puente QR Celular ↔ Android TV",
+                    text = "🪐 Puente QR & Backup Zueko (Celular ↔ TV)",
                     fontSize = 20.sp,
                     fontWeight = FontWeight.ExtraBold,
                     color = Color.White
                 )
                 Spacer(Modifier.height(6.dp))
                 Text(
-                    text = "Escanea este QR desde tu celular (misma red Wi-Fi) para subir fotos de fondo al TV (rotación 1 min), enviar listas M3U, complementos Stremio (manifest.json), búsquedas rápidas o API Key de Groq.",
+                    text = if (showDirectBackupQr) {
+                        "Escanea en 1 toque para clonar/descargar tu Configuración Zueko (.json: Listas M3U + EPG, Addons Stremio, Favoritos y Plan Semanal). Para importar un backup al TV, usa 'Portal Completo'."
+                    } else {
+                        "Escanea desde tu celular (misma red Wi-Fi) para enviar listas M3U, complementos Stremio (manifest.json), fotos de fondo o Exportar / Importar Configuración Zueko."
+                    },
                     color = ZuekoTextSecondary,
-                    fontSize = 13.sp,
+                    fontSize = 12.5.sp,
                     textAlign = TextAlign.Center
                 )
-                Spacer(Modifier.height(16.dp))
 
-                if (qrBitmap != null) {
+                Spacer(Modifier.height(10.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    GlassFilterChip(
+                        label = "🌐 Portal Completo",
+                        selected = !showDirectBackupQr,
+                        onClick = { showDirectBackupQr = false }
+                    )
+                    GlassFilterChip(
+                        label = "📦 Exportar Backup Zueko (1 Escaneo)",
+                        selected = showDirectBackupQr,
+                        onClick = { showDirectBackupQr = true }
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                if (displayedQr != null) {
                     Box(
                         modifier = Modifier
-                            .size(210.dp)
+                            .size(204.dp)
                             .clip(RoundedCornerShape(16.dp))
                             .background(Color.White)
                             .padding(10.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Image(
-                            bitmap = qrBitmap.asImageBitmap(),
+                            bitmap = displayedQr.asImageBitmap(),
                             contentDescription = "Código QR ZUEKO TV",
                             modifier = Modifier.fillMaxWidth()
                         )
@@ -122,16 +156,18 @@ fun QrMagicDialog(
                     CircularProgressIndicator(color = dynAccent)
                 }
 
-                Spacer(Modifier.height(12.dp))
+                Spacer(Modifier.height(10.dp))
                 Text(
-                    text = serverUrl.ifBlank { "Iniciando servidor local..." },
+                    text = displayedUrl.ifBlank { "Iniciando servidor local..." },
                     color = dynAccent,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 16.sp
+                    fontSize = 14.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
 
                 if (recentLogs.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
+                    Spacer(Modifier.height(10.dp))
                     Column(modifier = Modifier.fillMaxWidth()) {
                         recentLogs.take(4).forEach { log ->
                             Text("✓ $log", color = ZuekoEmerald, fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
@@ -139,7 +175,7 @@ fun QrMagicDialog(
                     }
                 }
 
-                Spacer(Modifier.height(16.dp))
+                Spacer(Modifier.height(14.dp))
                 GlassButton(text = "Cerrar", onClick = onDismiss)
             }
         }

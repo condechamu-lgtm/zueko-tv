@@ -271,13 +271,16 @@ class VodCatalogAddonEngine(
 
             val addonRows = addonRowDeferreds.awaitAll().filterNotNull().filter { it.items.isNotEmpty() }
             val baseRows = baseDeferred.await()
-            addonRows + baseRows
+            com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioRows(addonRows + baseRows)
         }
 
         if (fetchedRows.isNotEmpty()) {
             runCatching { writeCachedRows(cacheFile, fetchedRows, nowMs) }
         } else if (!forceRefresh && cacheFile.exists()) {
-            readCachedRows(cacheFile, nowMs, ignoreExpiry = true)?.let { return@withContext it }
+            readCachedRows(cacheFile, nowMs, ignoreExpiry = true)
+                ?.let { com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioRows(it) }
+                ?.takeIf { it.isNotEmpty() }
+                ?.let { return@withContext it }
         }
 
         fetchedRows
@@ -453,7 +456,7 @@ class VodCatalogAddonEngine(
             addonItems + baseItems
         }
 
-        deduplicateCatalogCards(allHits)
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(deduplicateCatalogCards(allHits))
     }
 
     // --- 3. Universal Metadata Resolution (Source Add-on + Compatible idPrefixes + TMDB/Cinemeta + Basic Fallback) ---

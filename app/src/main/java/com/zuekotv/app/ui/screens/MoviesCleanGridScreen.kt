@@ -93,36 +93,20 @@ fun MoviesCleanGridScreen(
         onFilterSelected(activeFilter)
     }
 
-    val allCatalogCards = remember(movieCatalogRows, m3uMovies) {
+    val pureRows = remember(movieCatalogRows) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioRows(movieCatalogRows)
+    }
+
+    val allCatalogCards = remember(pureRows) {
         val out = LinkedHashMap<String, VodCatalogCardItem>()
-        for (row in movieCatalogRows) {
+        for (row in pureRows) {
             for (card in row.items) {
                 if (card.mediaType == MediaType.MOVIE || card.rawCatalogType != "series") {
                     out.putIfAbsent(card.effectiveId, card)
                 }
             }
         }
-        for (m in m3uMovies) {
-            val key = "m3u_${m.streamKey}"
-            out.putIfAbsent(
-                key,
-                VodCatalogCardItem(
-                    id = key,
-                    imdbId = "",
-                    rawCatalogType = "m3u_movie",
-                    mediaType = MediaType.MOVIE,
-                    title = m.cleanTitle.ifBlank { m.title },
-                    posterUrl = m.logoUrl,
-                    backdropUrl = m.backdropUrl,
-                    year = m.year,
-                    rating = m.rating,
-                    genre = m.genre.ifBlank { m.category },
-                    synopsis = m.synopsis,
-                    sourceAddonName = "M3U"
-                )
-            )
-        }
-        out.values.toList()
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(out.values.toList())
     }
 
     val filteredItems = remember(
@@ -133,10 +117,10 @@ fun MoviesCleanGridScreen(
         bestRemakes,
         upcomingReleases
     ) {
-        when (activeFilter) {
+        val rawList = when (activeFilter) {
             MoviesGridFilterChip.RECENT_RELEASES -> allCatalogCards
-            MoviesGridFilterChip.TOP_YEAR -> topYearMovies.ifEmpty { allCatalogCards }
-            MoviesGridFilterChip.TOP_MONTH -> topMonthMovies.ifEmpty { allCatalogCards }
+            MoviesGridFilterChip.TOP_YEAR -> com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(topYearMovies).ifEmpty { allCatalogCards }
+            MoviesGridFilterChip.TOP_MONTH -> com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(topMonthMovies).ifEmpty { allCatalogCards }
             MoviesGridFilterChip.REMAKES -> bestRemakes.map {
                 it.vodCard.copy(
                     year = "${it.originalYear} → ${it.remakeYear}",
@@ -168,6 +152,7 @@ fun MoviesCleanGridScreen(
                 }.ifEmpty { allCatalogCards }
             }
         }
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(rawList)
     }
 
     val upcomingById = remember(upcomingReleases) {

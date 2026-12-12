@@ -5,6 +5,7 @@ import com.zuekotv.app.data.local.PlaylistSourceEntity
 import com.zuekotv.app.data.local.VodAddonEntity
 import com.zuekotv.app.data.local.VodWatchlistEntity
 import com.zuekotv.app.data.local.WatchProgressEntity
+import com.zuekotv.app.data.local.WeeklyPlanItemEntity
 import com.zuekotv.app.data.local.ZuekoDao
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.SourceType
@@ -17,248 +18,394 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class PortableBackupSnapshot(
+    val settings: AppSettingsState,
+    val includeGroqKey: Boolean = false,
+    val sources: List<PlaylistSourceEntity> = emptyList(),
+    val vodAddons: List<VodAddonEntity> = emptyList(),
+    val vodWatchlist: List<VodWatchlistEntity> = emptyList(),
+    val weeklyPlanItems: List<WeeklyPlanItemEntity> = emptyList(),
+    val favoriteStreamKeys: List<String> = emptyList(),
+    val watchProgress: List<WatchProgressEntity> = emptyList(),
+    val categoryPrefs: List<CategoryPrefEntity> = emptyList()
+)
+
 class BackupManager(
     private val dao: ZuekoDao,
     private val settingsRepo: AppSettingsRepository
 ) {
 
     suspend fun exportBackupJson(includeGroqApiKey: Boolean = false): String = withContext(Dispatchers.IO) {
-        val settings: AppSettingsState = settingsRepo.settingsFlow.first()
-        val sources = dao.getAllSources()
-        val vodAddons = dao.getAllVodAddons()
-        val vodWatchlist = dao.getAllVodWatchlist()
-        val favorites = dao.getFavoriteStreamKeys()
-        val watchProgress = dao.getAllWatchProgress()
-        val categoryPrefs = dao.getAllCategoryPrefs()
-
-        val root = JSONObject()
-        root.put("app", "ZUEKO TV")
-        root.put("backupVersion", 5)
-        root.put("exportedAt", System.currentTimeMillis())
-
-        val settingsJson = JSONObject()
-            .put("deviceUiMode", settings.deviceUiMode.name)
-            .put("cineOnlyMode", settings.cineOnlyMode)
-            .put("hideBaseCatalog", settings.hideBaseCatalog)
-            .put("bufferProfile", settings.bufferProfile.name)
-            .put("torrentMaxPeers", settings.torrentMaxPeers)
-            .put("voiceBoostEnabled", settings.voiceBoostEnabled)
-            .put("preferredAudioLang", settings.preferredAudioLang.name)
-            .put("preferredSubtitleLang", settings.preferredSubtitleLang.name)
-            .put("subtitleSize", settings.subtitleSize.name)
-            .put("subtitleColor", settings.subtitleColor.name)
-            .put("subtitleBg", settings.subtitleBg.name)
-            .put("tmdbApiKey", settings.tmdbApiKey)
-            .put("glassOpacity", settings.glassOpacity.toDouble())
-            .put("backgroundDim", settings.backgroundDim.toDouble())
-            .put("backgroundBlur", settings.backgroundBlur.toDouble())
-            .put("presetWallpaper", settings.presetWallpaper.name)
-            .put("bundledWallpaper", settings.bundledWallpaper.name)
-            .put("randomWallpaperEnabled", settings.randomWallpaperEnabled)
-            .put("randomWallpaperInterval", settings.randomWallpaperInterval.name)
-            .put("dynamicAccentEnabled", settings.dynamicAccentEnabled)
-            .put("enableRealBlurAndroid12", settings.enableRealBlurAndroid12)
-            .put("parentalPinHash", settings.parentalPinHash)
-            .put("groqEnabled", settings.groqEnabled)
-            .put("groqModel", settings.groqModel)
-            .put("groqVoiceWhisperEnabled", settings.groqVoiceWhisperEnabled)
-            .put("groqAutoTranslateSynopsis", settings.groqAutoTranslateSynopsis)
-            .put("groqSmartSearchEnabled", settings.groqSmartSearchEnabled)
-            .put("groqStreamAssistantEnabled", settings.groqStreamAssistantEnabled)
-            .put("autoSyncHours", settings.autoSyncHours)
-        if (includeGroqApiKey && settings.groqApiKey.isNotBlank()) {
-            settingsJson.put("groqApiKey", settings.groqApiKey)
-        }
-        root.put("settings", settingsJson)
-
-        val sourcesArr = JSONArray()
-        for (s in sources) {
-            sourcesArr.put(
-                JSONObject()
-                    .put("name", s.name)
-                    .put("type", s.type.name)
-                    .put("url", s.url)
-                    .put("epgUrl", s.epgUrl)
-                    .put("userAgentPreset", s.userAgentPreset.name)
-                    .put("customUserAgent", s.customUserAgent)
-                    .put("autoUpdateHours", s.autoUpdateHours)
-                    .put("isParentalLocked", s.isParentalLocked)
-                    .put("isEnabled", s.isEnabled)
-            )
-        }
-        root.put("sources", sourcesArr)
-
-        val addonsArr = JSONArray()
-        for (a in vodAddons) {
-            addonsArr.put(
-                JSONObject()
-                    .put("addonId", a.addonId)
-                    .put("name", a.name)
-                    .put("description", a.description)
-                    .put("logoUrl", a.logoUrl)
-                    .put("manifestUrl", a.manifestUrl)
-                    .put("baseUrl", a.baseUrl)
-                    .put("supportsStream", a.supportsStream)
-                    .put("supportsSubtitles", a.supportsSubtitles)
-                    .put("supportsCatalog", a.supportsCatalog)
-                    .put("supportsMeta", a.supportsMeta)
-                    .put("supportsConfigure", a.supportsConfigure)
-                    .put("configurationRequired", a.configurationRequired)
-                    .put("typesJson", a.typesJson)
-                    .put("idPrefixesJson", a.idPrefixesJson)
-                    .put("resourcesDetailJson", a.resourcesDetailJson)
-                    .put("catalogSpecsJson", a.catalogSpecsJson)
-                    .put("sortOrder", a.sortOrder)
-                    .put("isEnabled", a.isEnabled)
-            )
-        }
-        root.put("vodAddons", addonsArr)
-
-        val wlArr = JSONArray()
-        for (wl in vodWatchlist) {
-            wlArr.put(
-                JSONObject()
-                    .put("imdbId", wl.imdbId)
-                    .put("rawType", wl.rawType)
-                    .put("sourceAddonId", wl.sourceAddonId)
-                    .put("mediaType", wl.mediaType.name)
-                    .put("title", wl.title)
-                    .put("posterUrl", wl.posterUrl)
-                    .put("backdropUrl", wl.backdropUrl)
-                    .put("year", wl.year)
-                    .put("rating", wl.rating)
-                    .put("genre", wl.genre)
-                    .put("synopsis", wl.synopsis)
-                    .put("addedAt", wl.addedAt)
-            )
-        }
-        root.put("vodWatchlist", wlArr)
-
-        val favArr = JSONArray()
-        favorites.forEach { favArr.put(it) }
-        root.put("favoriteStreamKeys", favArr)
-
-        val wpArr = JSONArray()
-        for (wp in watchProgress) {
-            wpArr.put(
-                JSONObject()
-                    .put("streamKey", wp.streamKey)
-                    .put("imdbId", wp.imdbId)
-                    .put("rawType", wp.rawType)
-                    .put("sourceAddonId", wp.sourceAddonId)
-                    .put("title", wp.title)
-                    .put("subtitle", wp.subtitle)
-                    .put("seriesName", wp.seriesName)
-                    .put("seasonNumber", wp.seasonNumber)
-                    .put("episodeNumber", wp.episodeNumber)
-                    .put("mediaType", wp.mediaType.name)
-                    .put("streamUrl", wp.streamUrl)
-                    .put("logoUrl", wp.logoUrl)
-                    .put("backdropUrl", wp.backdropUrl)
-                    .put("addonName", wp.addonName)
-                    .put("headersJson", wp.headersJson)
-                    .put("userAgent", wp.userAgent)
-                    .put("positionMs", wp.positionMs)
-                    .put("durationMs", wp.durationMs)
-                    .put("isCompleted", wp.isCompleted)
-                    .put("isNextUp", wp.isNextUp)
-                    .put("updatedAt", wp.updatedAt)
-            )
-        }
-        root.put("watchProgress", wpArr)
-
-        val catArr = JSONArray()
-        for (cp in categoryPrefs) {
-            catArr.put(
-                JSONObject()
-                    .put("categoryKey", cp.categoryKey)
-                    .put("mediaType", cp.mediaType.name)
-                    .put("categoryName", cp.categoryName)
-                    .put("isVisible", cp.isVisible)
-                    .put("sortOrder", cp.sortOrder)
-                    .put("isParentalLocked", cp.isParentalLocked)
-            )
-        }
-        root.put("categoryPrefs", catArr)
-
-        root.toString(2)
+        val snapshot = PortableBackupSnapshot(
+            settings = settingsRepo.settingsFlow.first(),
+            includeGroqKey = includeGroqApiKey,
+            sources = dao.getAllSources(),
+            vodAddons = dao.getAllVodAddons(),
+            vodWatchlist = dao.getAllVodWatchlist(),
+            weeklyPlanItems = dao.getAllWeeklyPlanItems(),
+            favoriteStreamKeys = dao.getFavoriteStreamKeys(),
+            watchProgress = dao.getAllWatchProgress(),
+            categoryPrefs = dao.getAllCategoryPrefs()
+        )
+        encodePortableSnapshotJson(snapshot)
     }
 
     suspend fun importBackupJson(rawJson: String): Result<List<Long>> = withContext(Dispatchers.IO) {
         runCatching {
+            val parsed = parsePortableSnapshotJson(rawJson)
+            val s = parsed.settings
             val root = JSONObject(rawJson)
+            val settingsObj = root.optJSONObject("settings")
+            val importedGroqKey = if (settingsObj != null && settingsObj.has("groqApiKey")) {
+                settingsObj.optString("groqApiKey").trim()
+            } else null
 
-            root.optJSONObject("settings")?.let { s ->
-                val importedGroqKey = if (s.has("groqApiKey")) s.optString("groqApiKey").trim() else null
+            if (settingsObj != null) {
                 settingsRepo.restoreFromBackup(
-                    deviceUiMode = s.optString("deviceUiMode", ""),
-                    cineOnlyMode = s.optBoolean("cineOnlyMode", false),
-                    hideBaseCatalog = s.optBoolean("hideBaseCatalog", false),
-                    bufferProfile = s.optString("bufferProfile", ""),
-                    torrentMaxPeers = s.optInt("torrentMaxPeers", 50),
-                    voiceBoostEnabled = s.optBoolean("voiceBoostEnabled", false),
-                    preferredAudioLang = s.optString("preferredAudioLang", ""),
-                    preferredSubtitleLang = s.optString("preferredSubtitleLang", ""),
-                    subtitleSize = s.optString("subtitleSize", ""),
-                    subtitleColor = s.optString("subtitleColor", ""),
-                    subtitleBg = s.optString("subtitleBg", ""),
-                    tmdbApiKey = s.optString("tmdbApiKey", ""),
-                    glassOpacity = s.optDouble("glassOpacity", 0.18).toFloat(),
-                    backgroundDim = s.optDouble("backgroundDim", 0.56).toFloat(),
-                    backgroundBlur = s.optDouble("backgroundBlur", 0.0).toFloat(),
-                    presetWallpaper = s.optString("presetWallpaper", "COSMIC_NEBULA"),
-                    bundledWallpaper = s.optString("bundledWallpaper", "WALLPAPER_01"),
-                    randomWallpaperEnabled = s.optBoolean("randomWallpaperEnabled", false),
-                    randomWallpaperInterval = s.optString("randomWallpaperInterval", ""),
-                    dynamicAccentEnabled = s.optBoolean("dynamicAccentEnabled", true),
-                    enableRealBlur = s.optBoolean("enableRealBlurAndroid12", true),
-                    parentalPinHash = s.optString("parentalPinHash", ""),
-                    groqEnabled = s.optBoolean("groqEnabled", true),
+                    deviceUiMode = settingsObj.optString("deviceUiMode", s.deviceUiMode.name),
+                    cineOnlyMode = s.cineOnlyMode,
+                    hideBaseCatalog = s.hideBaseCatalog,
+                    bufferProfile = s.bufferProfile.name,
+                    torrentMaxPeers = s.torrentMaxPeers,
+                    voiceBoostEnabled = s.voiceBoostEnabled,
+                    preferredAudioLang = s.preferredAudioLang.name,
+                    preferredSubtitleLang = s.preferredSubtitleLang.name,
+                    subtitleSize = s.subtitleSize.name,
+                    subtitleColor = s.subtitleColor.name,
+                    subtitleBg = s.subtitleBg.name,
+                    tmdbApiKey = s.tmdbApiKey,
+                    glassOpacity = s.glassOpacity,
+                    backgroundDim = s.backgroundDim,
+                    backgroundBlur = s.backgroundBlur,
+                    presetWallpaper = s.presetWallpaper.name,
+                    bundledWallpaper = s.bundledWallpaper.name,
+                    randomWallpaperEnabled = s.randomWallpaperEnabled,
+                    randomWallpaperInterval = s.randomWallpaperInterval.name,
+                    dynamicAccentEnabled = s.dynamicAccentEnabled,
+                    enableRealBlur = s.enableRealBlurAndroid12,
+                    parentalPinHash = s.parentalPinHash,
+                    groqEnabled = s.groqEnabled,
                     groqApiKey = importedGroqKey,
-                    groqModel = s.optString("groqModel", ""),
-                    groqVoiceWhisperEnabled = s.optBoolean("groqVoiceWhisperEnabled", true),
-                    groqAutoTranslateSynopsis = s.optBoolean("groqAutoTranslateSynopsis", true),
-                    groqSmartSearchEnabled = s.optBoolean("groqSmartSearchEnabled", true),
-                    groqStreamAssistantEnabled = s.optBoolean("groqStreamAssistantEnabled", true),
-                    autoSyncHours = s.optInt("autoSyncHours", 12)
+                    groqModel = s.groqModel,
+                    groqVoiceWhisperEnabled = s.groqVoiceWhisperEnabled,
+                    groqAutoTranslateSynopsis = s.groqAutoTranslateSynopsis,
+                    groqSmartSearchEnabled = s.groqSmartSearchEnabled,
+                    groqStreamAssistantEnabled = s.groqStreamAssistantEnabled,
+                    autoPlayBestUrlAi = s.autoPlayBestUrlAi,
+                    autoSyncHours = s.autoSyncHours
                 )
             }
 
             val existingUrls = dao.getAllSources().map { "${it.type.name}|${it.url}" }.toHashSet()
             val newlyInsertedIds = ArrayList<Long>()
 
-            val sourcesArr = root.optJSONArray("sources") ?: JSONArray()
-            for (i in 0 until sourcesArr.length()) {
-                val s = sourcesArr.optJSONObject(i) ?: continue
-                val typeStr = s.optString("type")
-                val type = SourceType.entries.firstOrNull { it.name == typeStr } ?: continue
-                val url = s.optString("url")
-                val sig = "${type.name}|$url"
-                if (url.isNotBlank() && !existingUrls.contains(sig)) {
-                    val id = dao.insertSource(
-                        PlaylistSourceEntity(
-                            name = s.optString("name", "Lista M3U Restaurada"),
-                            type = type,
-                            url = url,
-                            epgUrl = s.optString("epgUrl"),
-                            userAgentPreset = runCatching { UserAgentPreset.valueOf(s.optString("userAgentPreset")) }
-                                .getOrDefault(UserAgentPreset.DEFAULT),
-                            customUserAgent = s.optString("customUserAgent"),
-                            autoUpdateHours = s.optInt("autoUpdateHours", 12),
-                            isParentalLocked = s.optBoolean("isParentalLocked", false),
-                            isEnabled = s.optBoolean("isEnabled", true)
-                        )
-                    )
+            for (src in parsed.sources) {
+                val sig = "${src.type.name}|${src.url}"
+                if (src.url.isNotBlank() && !existingUrls.contains(sig)) {
+                    val id = dao.insertSource(src.copy(id = 0L))
                     newlyInsertedIds.add(id)
+                    existingUrls.add(sig)
                 }
             }
 
+            for (addon in parsed.vodAddons) {
+                if (addon.manifestUrl.isNotBlank()) {
+                    dao.upsertVodAddon(addon.copy(id = 0L))
+                }
+            }
+
+            if (parsed.vodWatchlist.isNotEmpty()) {
+                dao.upsertVodWatchlistList(parsed.vodWatchlist)
+            }
+
+            for (weekly in parsed.weeklyPlanItems) {
+                if (weekly.itemKey.isNotBlank()) {
+                    dao.upsertWeeklyPlanItem(weekly)
+                }
+            }
+
+            for (favKey in parsed.favoriteStreamKeys) {
+                if (favKey.isNotBlank()) {
+                    runCatching { dao.setFavorite(favKey, true) }
+                }
+            }
+
+            if (parsed.watchProgress.isNotEmpty()) {
+                dao.upsertWatchProgressList(parsed.watchProgress)
+            }
+
+            if (parsed.categoryPrefs.isNotEmpty()) {
+                dao.upsertCategoryPrefs(parsed.categoryPrefs)
+            }
+
+            newlyInsertedIds
+        }
+    }
+
+    companion object {
+        fun encodePortableSnapshotJson(snapshot: PortableBackupSnapshot): String {
+            val settings = snapshot.settings
+            val root = JSONObject()
+            root.put("app", "ZUEKO TV")
+            root.put("backupName", "Backup Zueko")
+            root.put("backupVersion", 6)
+            root.put("exportedAt", System.currentTimeMillis())
+
+            val settingsJson = JSONObject()
+                .put("deviceUiMode", settings.deviceUiMode.name)
+                .put("cineOnlyMode", settings.cineOnlyMode)
+                .put("hideBaseCatalog", settings.hideBaseCatalog)
+                .put("bufferProfile", settings.bufferProfile.name)
+                .put("torrentMaxPeers", settings.torrentMaxPeers)
+                .put("voiceBoostEnabled", settings.voiceBoostEnabled)
+                .put("preferredAudioLang", settings.preferredAudioLang.name)
+                .put("preferredSubtitleLang", settings.preferredSubtitleLang.name)
+                .put("subtitleSize", settings.subtitleSize.name)
+                .put("subtitleColor", settings.subtitleColor.name)
+                .put("subtitleBg", settings.subtitleBg.name)
+                .put("tmdbApiKey", settings.tmdbApiKey)
+                .put("glassOpacity", settings.glassOpacity.toDouble())
+                .put("backgroundDim", settings.backgroundDim.toDouble())
+                .put("backgroundBlur", settings.backgroundBlur.toDouble())
+                .put("presetWallpaper", settings.presetWallpaper.name)
+                .put("bundledWallpaper", settings.bundledWallpaper.name)
+                .put("randomWallpaperEnabled", settings.randomWallpaperEnabled)
+                .put("randomWallpaperInterval", settings.randomWallpaperInterval.name)
+                .put("dynamicAccentEnabled", settings.dynamicAccentEnabled)
+                .put("enableRealBlurAndroid12", settings.enableRealBlurAndroid12)
+                .put("parentalPinHash", settings.parentalPinHash)
+                .put("groqEnabled", settings.groqEnabled)
+                .put("groqModel", settings.groqModel)
+                .put("groqVoiceWhisperEnabled", settings.groqVoiceWhisperEnabled)
+                .put("groqAutoTranslateSynopsis", settings.groqAutoTranslateSynopsis)
+                .put("groqSmartSearchEnabled", settings.groqSmartSearchEnabled)
+                .put("groqStreamAssistantEnabled", settings.groqStreamAssistantEnabled)
+                .put("autoPlayBestUrlAi", settings.autoPlayBestUrlAi)
+                .put("autoSyncHours", settings.autoSyncHours)
+            if (snapshot.includeGroqKey && settings.groqApiKey.isNotBlank()) {
+                settingsJson.put("groqApiKey", settings.groqApiKey)
+            }
+            root.put("settings", settingsJson)
+
+            val sourcesArr = JSONArray()
+            for (s in snapshot.sources) {
+                sourcesArr.put(
+                    JSONObject()
+                        .put("name", s.name)
+                        .put("type", s.type.name)
+                        .put("url", s.url)
+                        .put("epgUrl", s.epgUrl)
+                        .put("userAgentPreset", s.userAgentPreset.name)
+                        .put("customUserAgent", s.customUserAgent)
+                        .put("autoUpdateHours", s.autoUpdateHours)
+                        .put("isParentalLocked", s.isParentalLocked)
+                        .put("isEnabled", s.isEnabled)
+                )
+            }
+            root.put("sources", sourcesArr)
+
+            val addonsArr = JSONArray()
+            for (a in snapshot.vodAddons) {
+                addonsArr.put(
+                    JSONObject()
+                        .put("addonId", a.addonId)
+                        .put("name", a.name)
+                        .put("description", a.description)
+                        .put("logoUrl", a.logoUrl)
+                        .put("manifestUrl", a.manifestUrl)
+                        .put("baseUrl", a.baseUrl)
+                        .put("supportsStream", a.supportsStream)
+                        .put("supportsSubtitles", a.supportsSubtitles)
+                        .put("supportsCatalog", a.supportsCatalog)
+                        .put("supportsMeta", a.supportsMeta)
+                        .put("supportsConfigure", a.supportsConfigure)
+                        .put("configurationRequired", a.configurationRequired)
+                        .put("typesJson", a.typesJson)
+                        .put("idPrefixesJson", a.idPrefixesJson)
+                        .put("resourcesDetailJson", a.resourcesDetailJson)
+                        .put("catalogSpecsJson", a.catalogSpecsJson)
+                        .put("sortOrder", a.sortOrder)
+                        .put("isEnabled", a.isEnabled)
+                )
+            }
+            root.put("vodAddons", addonsArr)
+
+            val wlArr = JSONArray()
+            for (wl in snapshot.vodWatchlist) {
+                wlArr.put(
+                    JSONObject()
+                        .put("imdbId", wl.imdbId)
+                        .put("rawType", wl.rawType)
+                        .put("sourceAddonId", wl.sourceAddonId)
+                        .put("mediaType", wl.mediaType.name)
+                        .put("title", wl.title)
+                        .put("posterUrl", wl.posterUrl)
+                        .put("backdropUrl", wl.backdropUrl)
+                        .put("year", wl.year)
+                        .put("rating", wl.rating)
+                        .put("genre", wl.genre)
+                        .put("synopsis", wl.synopsis)
+                        .put("addedAt", wl.addedAt)
+                )
+            }
+            root.put("vodWatchlist", wlArr)
+
+            val weeklyArr = JSONArray()
+            for (wpItem in snapshot.weeklyPlanItems) {
+                weeklyArr.put(
+                    JSONObject()
+                        .put("itemKey", wpItem.itemKey)
+                        .put("imdbId", wpItem.imdbId)
+                        .put("rawType", wpItem.rawType)
+                        .put("sourceAddonId", wpItem.sourceAddonId)
+                        .put("mediaType", wpItem.mediaType.name)
+                        .put("title", wpItem.title)
+                        .put("posterUrl", wpItem.posterUrl)
+                        .put("backdropUrl", wpItem.backdropUrl)
+                        .put("year", wpItem.year)
+                        .put("rating", wpItem.rating)
+                        .put("genres", wpItem.genres)
+                        .put("priorityTier", wpItem.priorityTier)
+                        .put("knownEpisodeCount", wpItem.knownEpisodeCount)
+                        .put("hasNewEpisodeBadge", wpItem.hasNewEpisodeBadge)
+                        .put("addedAt", wpItem.addedAt)
+                )
+            }
+            root.put("weeklyPlanItems", weeklyArr)
+
+            val favArr = JSONArray()
+            snapshot.favoriteStreamKeys.forEach { favArr.put(it) }
+            root.put("favoriteStreamKeys", favArr)
+
+            val wpArr = JSONArray()
+            for (wp in snapshot.watchProgress) {
+                wpArr.put(
+                    JSONObject()
+                        .put("streamKey", wp.streamKey)
+                        .put("imdbId", wp.imdbId)
+                        .put("rawType", wp.rawType)
+                        .put("sourceAddonId", wp.sourceAddonId)
+                        .put("title", wp.title)
+                        .put("subtitle", wp.subtitle)
+                        .put("seriesName", wp.seriesName)
+                        .put("seasonNumber", wp.seasonNumber)
+                        .put("episodeNumber", wp.episodeNumber)
+                        .put("mediaType", wp.mediaType.name)
+                        .put("streamUrl", wp.streamUrl)
+                        .put("logoUrl", wp.logoUrl)
+                        .put("backdropUrl", wp.backdropUrl)
+                        .put("addonName", wp.addonName)
+                        .put("headersJson", wp.headersJson)
+                        .put("userAgent", wp.userAgent)
+                        .put("positionMs", wp.positionMs)
+                        .put("durationMs", wp.durationMs)
+                        .put("isCompleted", wp.isCompleted)
+                        .put("isNextUp", wp.isNextUp)
+                        .put("updatedAt", wp.updatedAt)
+                )
+            }
+            root.put("watchProgress", wpArr)
+
+            val catArr = JSONArray()
+            for (cp in snapshot.categoryPrefs) {
+                catArr.put(
+                    JSONObject()
+                        .put("categoryKey", cp.categoryKey)
+                        .put("mediaType", cp.mediaType.name)
+                        .put("categoryName", cp.categoryName)
+                        .put("isVisible", cp.isVisible)
+                        .put("sortOrder", cp.sortOrder)
+                        .put("isParentalLocked", cp.isParentalLocked)
+                )
+            }
+            root.put("categoryPrefs", catArr)
+
+            return root.toString(2)
+        }
+
+        fun parsePortableSnapshotJson(rawJson: String): PortableBackupSnapshot {
+            val root = JSONObject(rawJson)
+            val s = root.optJSONObject("settings")
+            val parsedSettings = if (s != null) {
+                AppSettingsState(
+                    isLoaded = true,
+                    deviceUiMode = runCatching { com.zuekotv.app.data.model.DeviceUiMode.valueOf(s.optString("deviceUiMode")) }
+                        .getOrDefault(com.zuekotv.app.data.model.DeviceUiMode.UNSET),
+                    cineOnlyMode = s.optBoolean("cineOnlyMode", false),
+                    hideBaseCatalog = s.optBoolean("hideBaseCatalog", false),
+                    bufferProfile = runCatching { com.zuekotv.app.data.model.BufferProfile.valueOf(s.optString("bufferProfile")) }
+                        .getOrDefault(com.zuekotv.app.data.model.BufferProfile.TURBO_INSTANT),
+                    torrentMaxPeers = s.optInt("torrentMaxPeers", 45),
+                    voiceBoostEnabled = s.optBoolean("voiceBoostEnabled", false),
+                    preferredAudioLang = runCatching { com.zuekotv.app.data.model.PreferredAudioLang.valueOf(s.optString("preferredAudioLang")) }
+                        .getOrDefault(com.zuekotv.app.data.model.PreferredAudioLang.LATINO_ES),
+                    preferredSubtitleLang = runCatching { com.zuekotv.app.data.model.PreferredSubtitleLang.valueOf(s.optString("preferredSubtitleLang")) }
+                        .getOrDefault(com.zuekotv.app.data.model.PreferredSubtitleLang.SPANISH),
+                    subtitleSize = runCatching { com.zuekotv.app.data.model.SubtitleSizeOption.valueOf(s.optString("subtitleSize")) }
+                        .getOrDefault(com.zuekotv.app.data.model.SubtitleSizeOption.NORMAL),
+                    subtitleColor = runCatching { com.zuekotv.app.data.model.SubtitleColorOption.valueOf(s.optString("subtitleColor")) }
+                        .getOrDefault(com.zuekotv.app.data.model.SubtitleColorOption.WHITE),
+                    subtitleBg = runCatching { com.zuekotv.app.data.model.SubtitleBgOption.valueOf(s.optString("subtitleBg")) }
+                        .getOrDefault(com.zuekotv.app.data.model.SubtitleBgOption.DARK),
+                    tmdbApiKey = s.optString("tmdbApiKey", ""),
+                    glassOpacity = s.optDouble("glassOpacity", 0.22).toFloat(),
+                    backgroundDim = s.optDouble("backgroundDim", 0.56).toFloat(),
+                    backgroundBlur = s.optDouble("backgroundBlur", 0.0).toFloat(),
+                    presetWallpaper = runCatching { com.zuekotv.app.data.model.PresetWallpaper.valueOf(s.optString("presetWallpaper")) }
+                        .getOrDefault(com.zuekotv.app.data.model.PresetWallpaper.COSMIC_NEBULA),
+                    bundledWallpaper = runCatching { com.zuekotv.app.data.model.BundledWallpaper.valueOf(s.optString("bundledWallpaper")) }
+                        .getOrDefault(com.zuekotv.app.data.model.BundledWallpaper.PACK_01),
+                    randomWallpaperEnabled = s.optBoolean("randomWallpaperEnabled", false),
+                    randomWallpaperInterval = runCatching { com.zuekotv.app.data.model.RandomWallpaperInterval.valueOf(s.optString("randomWallpaperInterval")) }
+                        .getOrDefault(com.zuekotv.app.data.model.RandomWallpaperInterval.EVERY_1_MIN),
+                    dynamicAccentEnabled = s.optBoolean("dynamicAccentEnabled", true),
+                    enableRealBlurAndroid12 = s.optBoolean("enableRealBlurAndroid12", true),
+                    parentalPinHash = s.optString("parentalPinHash", ""),
+                    groqEnabled = s.optBoolean("groqEnabled", true),
+                    groqApiKey = s.optString("groqApiKey", ""),
+                    groqModel = s.optString("groqModel", AppSettingsState.DEFAULT_GROQ_MODEL).ifBlank { AppSettingsState.DEFAULT_GROQ_MODEL },
+                    groqVoiceWhisperEnabled = s.optBoolean("groqVoiceWhisperEnabled", true),
+                    groqAutoTranslateSynopsis = s.optBoolean("groqAutoTranslateSynopsis", true),
+                    groqSmartSearchEnabled = s.optBoolean("groqSmartSearchEnabled", true),
+                    groqStreamAssistantEnabled = s.optBoolean("groqStreamAssistantEnabled", true),
+                    autoPlayBestUrlAi = s.optBoolean("autoPlayBestUrlAi", false),
+                    autoSyncHours = s.optInt("autoSyncHours", 12)
+                )
+            } else {
+                AppSettingsState()
+            }
+
+            val sourcesArr = root.optJSONArray("sources") ?: JSONArray()
+            val sourcesList = ArrayList<PlaylistSourceEntity>(sourcesArr.length())
+            for (i in 0 until sourcesArr.length()) {
+                val src = sourcesArr.optJSONObject(i) ?: continue
+                val typeStr = src.optString("type")
+                val type = SourceType.entries.firstOrNull { it.name == typeStr } ?: SourceType.M3U_URL
+                val url = src.optString("url")
+                if (url.isBlank()) continue
+                sourcesList.add(
+                    PlaylistSourceEntity(
+                        name = src.optString("name", "Lista M3U Restaurada"),
+                        type = type,
+                        url = url,
+                        epgUrl = src.optString("epgUrl"),
+                        userAgentPreset = runCatching { UserAgentPreset.valueOf(src.optString("userAgentPreset")) }
+                            .getOrDefault(UserAgentPreset.DEFAULT),
+                        customUserAgent = src.optString("customUserAgent"),
+                        autoUpdateHours = src.optInt("autoUpdateHours", 12),
+                        isParentalLocked = src.optBoolean("isParentalLocked", false),
+                        isEnabled = src.optBoolean("isEnabled", true)
+                    )
+                )
+            }
+
             val addonsArr = root.optJSONArray("vodAddons") ?: JSONArray()
+            val addonsList = ArrayList<VodAddonEntity>(addonsArr.length())
             for (i in 0 until addonsArr.length()) {
                 val a = addonsArr.optJSONObject(i) ?: continue
                 val manifestUrl = a.optString("manifestUrl")
                 if (manifestUrl.isBlank()) continue
-                dao.upsertVodAddon(
+                addonsList.add(
                     VodAddonEntity(
                         addonId = a.optString("addonId", manifestUrl),
                         name = a.optString("name", "Add-on VOD"),
@@ -306,7 +453,41 @@ class BackupManager(
                     )
                 )
             }
-            if (wlList.isNotEmpty()) dao.upsertVodWatchlistList(wlList)
+
+            val weeklyArr = root.optJSONArray("weeklyPlanItems") ?: JSONArray()
+            val weeklyList = ArrayList<WeeklyPlanItemEntity>(weeklyArr.length())
+            for (i in 0 until weeklyArr.length()) {
+                val wk = weeklyArr.optJSONObject(i) ?: continue
+                val itemKey = wk.optString("itemKey").ifBlank { wk.optString("imdbId") }
+                if (itemKey.isBlank()) continue
+                weeklyList.add(
+                    WeeklyPlanItemEntity(
+                        itemKey = itemKey,
+                        imdbId = wk.optString("imdbId"),
+                        rawType = wk.optString("rawType"),
+                        sourceAddonId = wk.optLong("sourceAddonId", 0L),
+                        mediaType = runCatching { MediaType.valueOf(wk.optString("mediaType")) }
+                            .getOrDefault(MediaType.MOVIE),
+                        title = wk.optString("title"),
+                        posterUrl = wk.optString("posterUrl"),
+                        backdropUrl = wk.optString("backdropUrl"),
+                        year = wk.optString("year"),
+                        rating = wk.optString("rating"),
+                        genres = wk.optString("genres"),
+                        priorityTier = wk.optString("priorityTier", "THIS_WEEK"),
+                        knownEpisodeCount = wk.optInt("knownEpisodeCount", 0),
+                        hasNewEpisodeBadge = wk.optBoolean("hasNewEpisodeBadge", false),
+                        addedAt = wk.optLong("addedAt", System.currentTimeMillis())
+                    )
+                )
+            }
+
+            val favArr = root.optJSONArray("favoriteStreamKeys") ?: JSONArray()
+            val favKeys = ArrayList<String>(favArr.length())
+            for (i in 0 until favArr.length()) {
+                val k = favArr.optString(i).trim()
+                if (k.isNotBlank()) favKeys.add(k)
+            }
 
             val wpArr = root.optJSONArray("watchProgress") ?: JSONArray()
             val wpList = ArrayList<WatchProgressEntity>(wpArr.length())
@@ -341,7 +522,6 @@ class BackupManager(
                     )
                 )
             }
-            if (wpList.isNotEmpty()) dao.upsertWatchProgressList(wpList)
 
             val catArr = root.optJSONArray("categoryPrefs") ?: JSONArray()
             val catList = ArrayList<CategoryPrefEntity>(catArr.length())
@@ -361,9 +541,18 @@ class BackupManager(
                     )
                 )
             }
-            if (catList.isNotEmpty()) dao.upsertCategoryPrefs(catList)
 
-            newlyInsertedIds
+            return PortableBackupSnapshot(
+                settings = parsedSettings,
+                includeGroqKey = s?.has("groqApiKey") == true,
+                sources = sourcesList,
+                vodAddons = addonsList,
+                vodWatchlist = wlList,
+                weeklyPlanItems = weeklyList,
+                favoriteStreamKeys = favKeys,
+                watchProgress = wpList,
+                categoryPrefs = catList
+            )
         }
     }
 }

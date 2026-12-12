@@ -218,8 +218,9 @@ enum class UserAgentPreset(val label: String, val agentString: String) {
 }
 
 enum class AspectRatioMode(val label: String) {
-    FIT("Original"),
-    ZOOM("Llenar sin barras"),
+    FIT("Ajustar"),
+    ZOOM("Zoom sin barras"),
+    SIXTEEN_NINE("16:9"),
     FILL("Estirar");
 
     fun next(): AspectRatioMode {
@@ -803,6 +804,18 @@ sealed class QrUploadEvent {
     data class RemoteSearchSent(val query: String) : QrUploadEvent()
 }
 
+enum class GlobalSearchSourceTab(val label: String) {
+    STREMIO_CINE_SERIES("Stremio Cine/Series"),
+    M3U_LISTS("Listas M3U")
+}
+
+enum class M3uExclusiveSubFilter(val label: String) {
+    LIVE_TV("TV en Vivo"),
+    MOVIES_M3U("Películas M3U"),
+    SERIES_M3U("Series M3U"),
+    FAVORITES_M3U("Favoritos M3U")
+}
+
 @Immutable
 data class PlaybackRequest(
     val streamKey: String,
@@ -811,6 +824,8 @@ data class PlaybackRequest(
     val sourceAddonId: Long = 0L,
     val title: String,
     val subtitle: String = "",
+    val channelNumber: Int = 0,
+    val currentEpgTitle: String = "",
     val streamUrl: String,
     val isTorrentStream: Boolean = false,
     val torrentMagnetOrHash: String = "",

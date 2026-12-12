@@ -163,9 +163,27 @@ fun CineProScreen(
     val canSplit = isTv || config.screenWidthDp >= 640
     val currentYear = remember { Calendar.getInstance().get(Calendar.YEAR) }
 
-    val allCatalogPool = remember(movieCatalogRows, seriesCatalogRows) {
-        (movieCatalogRows.flatMap { it.items } + seriesCatalogRows.flatMap { it.items })
-            .distinctBy { it.effectiveId }
+    val pureMovieRows = remember(movieCatalogRows) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioRows(movieCatalogRows)
+    }
+    val pureSeriesRows = remember(seriesCatalogRows) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioRows(seriesCatalogRows)
+    }
+    val pureSemanaRows = remember(semanaZuekoRows) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioRows(semanaZuekoRows)
+    }
+    val pureTopYear = remember(topYearMovies) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(topYearMovies)
+    }
+    val pureTopMonth = remember(topMonthMovies) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(topMonthMovies)
+    }
+
+    val allCatalogPool = remember(pureMovieRows, pureSeriesRows) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(
+            (pureMovieRows.flatMap { it.items } + pureSeriesRows.flatMap { it.items })
+                .distinctBy { it.effectiveId }
+        )
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -211,7 +229,7 @@ fun CineProScreen(
             when (activeSubTab) {
                 CineProSubTab.SEMANA_ZUEKO -> {
                     SemanaZuekoSection(
-                        semanaRows = semanaZuekoRows,
+                        semanaRows = pureSemanaRows,
                         weeklyPlanItems = weeklyPlanItems,
                         isTv = isTv,
                         onRefreshWeekly = onRefreshWeeklyCurated,
@@ -224,8 +242,8 @@ fun CineProScreen(
                 CineProSubTab.TOP_RANKINGS -> {
                     TopYearAndMonthSection(
                         currentYear = currentYear,
-                        topYearMovies = topYearMovies,
-                        topMonthMovies = topMonthMovies,
+                        topYearMovies = pureTopYear,
+                        topMonthMovies = pureTopMonth,
                         fallbackPool = allCatalogPool,
                         isTv = isTv,
                         onOpenVodItem = onOpenVodCatalogItem,
@@ -253,7 +271,7 @@ fun CineProScreen(
 
                 CineProSubTab.RELEASES_UPCOMING -> {
                     ReleasesAndUpcomingSection(
-                        recentReleases = topYearMovies.ifEmpty { allCatalogPool.take(28) },
+                        recentReleases = pureTopYear.ifEmpty { allCatalogPool.take(28) },
                         upcomingReleases = upcomingReleases,
                         isTv = isTv,
                         onOpenVodItem = onOpenVodCatalogItem,
@@ -277,7 +295,7 @@ fun CineProScreen(
                         catalogAddons = catalogAddons,
                         onOpenAddonHub = onOpenAddonHub,
                         onStartVoiceDictation = { onStartVoiceDictation(CineProSubTab.MOVIES_CATALOG) },
-                        catalogRows = movieCatalogRows,
+                        catalogRows = pureMovieRows,
                         isLoadingCatalog = isLoadingMovieCatalog,
                         catalogSearchQuery = movieCatalogSearch,
                         onCatalogSearchChange = onMovieCatalogSearchChange,
@@ -286,9 +304,9 @@ fun CineProScreen(
                         onOpenCatalogItem = onOpenVodCatalogItem,
                         onGoToAddonSettings = onGoToAddonSettings,
                         watchlistItems = movieWatchlist,
-                        categories = movieCategories,
-                        selectedCategory = selectedMovieCategory,
-                        movies = movies,
+                        categories = emptyList(),
+                        selectedCategory = "",
+                        movies = emptyList(),
                         onSelectCategory = onSelectMovieCategory,
                         onOpenMovieDetail = onOpenM3uDetail,
                         isCategoryLocked = { isCategoryLocked(MediaType.MOVIE, it) }
@@ -302,7 +320,7 @@ fun CineProScreen(
                         catalogAddons = catalogAddons,
                         onOpenAddonHub = onOpenAddonHub,
                         onStartVoiceDictation = { onStartVoiceDictation(CineProSubTab.SERIES_CATALOG) },
-                        catalogRows = seriesCatalogRows,
+                        catalogRows = pureSeriesRows,
                         isLoadingCatalog = isLoadingSeriesCatalog,
                         catalogSearchQuery = seriesCatalogSearch,
                         onCatalogSearchChange = onSeriesCatalogSearchChange,
@@ -311,11 +329,11 @@ fun CineProScreen(
                         onOpenCatalogItem = onOpenVodCatalogItem,
                         onGoToAddonSettings = onGoToAddonSettings,
                         watchlistItems = seriesWatchlist,
-                        categories = seriesCategories,
-                        selectedCategory = selectedSeriesCategory,
-                        seriesGroups = seriesGroups,
-                        activeGroup = activeSeriesGroup,
-                        episodes = activeSeriesEpisodes,
+                        categories = emptyList(),
+                        selectedCategory = "",
+                        seriesGroups = emptyList(),
+                        activeGroup = null,
+                        episodes = emptyList(),
                         watchProgressMap = watchProgressMap,
                         onSelectCategory = onSelectSeriesCategory,
                         onOpenSeriesGroup = onOpenSeriesGroup,
@@ -334,10 +352,10 @@ fun CineProScreen(
                             viewMode = viewMode,
                             canSplit = canSplit,
                             onSelectViewMode = onSelectViewMode,
-                            allActiveM3uItems = allActiveM3uItems,
+                            allActiveM3uItems = emptyList(),
                             recentStreamKeys = recentStreamKeys,
-                            movieCatalogRows = movieCatalogRows,
-                            seriesCatalogRows = seriesCatalogRows,
+                            movieCatalogRows = pureMovieRows,
+                            seriesCatalogRows = pureSeriesRows,
                             vodWatchlist = movieWatchlist + seriesWatchlist,
                             onBack = { onOpenFolder(null) },
                             onPlayM3u = onPlayM3uItem,

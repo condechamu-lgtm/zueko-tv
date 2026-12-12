@@ -70,6 +70,7 @@ data class AppSettingsState(
     val groqAutoTranslateSynopsis: Boolean = true,
     val groqSmartSearchEnabled: Boolean = true,
     val groqStreamAssistantEnabled: Boolean = true,
+    val autoPlayBestUrlAi: Boolean = false,
     val autoCheckUpdates: Boolean = true,
     val autoSyncHours: Int = 12,
     val lastLiveStreamKey: String = "",
@@ -149,6 +150,7 @@ class AppSettingsRepository(private val context: Context) {
         val GROQ_TRANSLATE_SYNOPSIS = booleanPreferencesKey("groq_translate_synopsis")
         val GROQ_SMART_SEARCH = booleanPreferencesKey("groq_smart_search")
         val GROQ_STREAM_ASSISTANT = booleanPreferencesKey("groq_stream_assistant")
+        val AUTO_PLAY_BEST_URL_AI = booleanPreferencesKey("auto_play_best_url_ai_v123")
         val AUTO_CHECK_UPDATES = booleanPreferencesKey("auto_check_updates")
         val AUTO_SYNC_HOURS = intPreferencesKey("auto_sync_hours")
         val LAST_LIVE_KEY = stringPreferencesKey("last_live_stream_key")
@@ -277,6 +279,7 @@ class AppSettingsRepository(private val context: Context) {
             groqAutoTranslateSynopsis = prefs[Keys.GROQ_TRANSLATE_SYNOPSIS] ?: true,
             groqSmartSearchEnabled = prefs[Keys.GROQ_SMART_SEARCH] ?: true,
             groqStreamAssistantEnabled = prefs[Keys.GROQ_STREAM_ASSISTANT] ?: true,
+            autoPlayBestUrlAi = prefs[Keys.AUTO_PLAY_BEST_URL_AI] ?: false,
             autoCheckUpdates = prefs[Keys.AUTO_CHECK_UPDATES] ?: true,
             autoSyncHours = prefs[Keys.AUTO_SYNC_HOURS] ?: 12,
             lastLiveStreamKey = prefs[Keys.LAST_LIVE_KEY] ?: "",
@@ -292,6 +295,10 @@ class AppSettingsRepository(private val context: Context) {
 
     suspend fun setDeviceUiMode(mode: DeviceUiMode) {
         context.dataStore.edit { it[Keys.DEVICE_UI_MODE] = mode.name }
+    }
+
+    suspend fun setAutoPlayBestUrlAi(enabled: Boolean) {
+        context.dataStore.edit { it[Keys.AUTO_PLAY_BEST_URL_AI] = enabled }
     }
 
     suspend fun setTurboTvModeEnabled(enabled: Boolean) {
@@ -566,6 +573,7 @@ class AppSettingsRepository(private val context: Context) {
         groqAutoTranslateSynopsis: Boolean = true,
         groqSmartSearchEnabled: Boolean = true,
         groqStreamAssistantEnabled: Boolean = true,
+        autoPlayBestUrlAi: Boolean = false,
         autoSyncHours: Int
     ) {
         context.dataStore.edit { prefs ->
@@ -644,6 +652,7 @@ class AppSettingsRepository(private val context: Context) {
             prefs[Keys.GROQ_TRANSLATE_SYNOPSIS] = groqAutoTranslateSynopsis
             prefs[Keys.GROQ_SMART_SEARCH] = groqSmartSearchEnabled
             prefs[Keys.GROQ_STREAM_ASSISTANT] = groqStreamAssistantEnabled
+            prefs[Keys.AUTO_PLAY_BEST_URL_AI] = autoPlayBestUrlAi
             prefs[Keys.AUTO_SYNC_HOURS] = autoSyncHours
         }
     }

@@ -153,18 +153,37 @@ fun HomeScreen(
 ) {
     val isTv = LocalIsTvDevice.current
     val dynAccent = LocalDynamicAccentColor.current
-    val headerSubtitle = if (cineOnlyMode) "Cine • Series • VOD" else "IPTV • VOD • Series (M3U)"
-    val vodFavoritesM3u = remember(favorites) { favorites.filter { it.mediaType != MediaType.LIVE } }
-    val liveFavorites = remember(favorites) { favorites.filter { it.mediaType == MediaType.LIVE } }
-    val totalMyListCount = vodWatchlist.size + vodFavoritesM3u.size
+    val headerSubtitle = "Cine • Series • Stremio PRO"
+    val pureHeroItems = remember(heroItems) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioHeroItems(heroItems)
+    }
+    val pureForYouTodayItems = remember(forYouTodayItems) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(forYouTodayItems)
+    }
+    val pureTodayPicks = remember(todayForYouPicks) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioTodayPicks(todayForYouPicks)
+    }
+    val pureHomeAddonRows = remember(homeAddonRows) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioRows(homeAddonRows)
+    }
+    val pureVodSearch = remember(vodCatalogSearchResults) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(vodCatalogSearchResults)
+    }
+    val pureAiSearch = remember(aiSemanticResults) {
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(aiSemanticResults)
+    }
+    val totalMyListCount = vodWatchlist.size
     val initialHomeFocus = remember { FocusRequester() }
+    var globalSearchTab by remember {
+        mutableStateOf(com.zuekotv.app.data.model.GlobalSearchSourceTab.STREMIO_CINE_SERIES)
+    }
 
     var selectedHeroIndex by remember { mutableIntStateOf(0) }
-    LaunchedEffect(heroItems.size) {
-        if (heroItems.size > 1) {
+    LaunchedEffect(pureHeroItems.size) {
+        if (pureHeroItems.size > 1) {
             while (true) {
                 delay(11_000L)
-                selectedHeroIndex = (selectedHeroIndex + 1) % heroItems.size
+                selectedHeroIndex = (selectedHeroIndex + 1) % pureHeroItems.size
             }
         }
     }
@@ -180,7 +199,7 @@ fun HomeScreen(
             hr in 19..23 -> "esta noche"
             else -> "esta trasnoche"
         }
-        "5 títulos sugeridos para $slot${if (weekend) " de fin de semana" else ""} cruzando tu ADN Cinéfilo y catálogos activos"
+        "5 títulos de Stremio sugeridos para $slot${if (weekend) " de fin de semana" else ""} cruzando tu ADN Cinéfilo"
     }
 
     var tvSearchExpanded by remember { mutableStateOf(false) }
@@ -227,24 +246,24 @@ fun HomeScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     GlassButton(
-                        text = "+ Añadir Lista M3U",
-                        icon = Icons.Default.Add,
-                        accent = true,
-                        contentPadding = btnPad,
-                        onClick = onOpenAddM3uDialog,
-                        modifier = Modifier.focusRequester(initialHomeFocus)
-                    )
-                    GlassButton(
                         text = "✨ ¿Qué ver hoy? (IA)",
                         icon = ZuekoIcons.Sparkles,
+                        accent = true,
                         contentPadding = btnPad,
-                        onClick = onRefreshTodayForYou
+                        onClick = onRefreshTodayForYou,
+                        modifier = Modifier.focusRequester(initialHomeFocus)
                     )
                     GlassButton(
                         text = "Ruleta Orbital IA",
                         icon = ZuekoIcons.SaturnOrb,
                         contentPadding = btnPad,
                         onClick = onOpenOrbitalRoulette
+                    )
+                    GlassButton(
+                        text = "Listas M3U",
+                        icon = ZuekoIcons.Playlists,
+                        contentPadding = btnPad,
+                        onClick = { onNavigate(AppDestination.LIVE_TV) }
                     )
                     GlassButton(
                         text = "QR Celular",
@@ -269,12 +288,12 @@ fun HomeScreen(
             }
         }
 
-        // 2. Dynamic Cinematic Cyber-Orbital Hero Banner (Compact 122.dp on TV)
-        if (heroItems.isNotEmpty() && searchQuery.trim().length < 2) {
+        // 2. Dynamic Cinematic Cyber-Orbital Hero Banner (100% Pure Stremio)
+        if (pureHeroItems.isNotEmpty() && searchQuery.trim().length < 2) {
             item(key = "home_cyber_hero_banner") {
                 CyberHeroBanner(
-                    items = heroItems,
-                    selectedIndex = selectedHeroIndex,
+                    items = pureHeroItems,
+                    selectedIndex = selectedHeroIndex.coerceIn(0, (pureHeroItems.size - 1).coerceAtLeast(0)),
                     onSelectIndex = { selectedHeroIndex = it },
                     onPlayHero = onPlayHero,
                     onOpenAiSummaryOrDetail = onHeroDetailOrAi
@@ -282,7 +301,7 @@ fun HomeScreen(
             }
         }
 
-        // 3. Global Search Bar (Always visible on Mobile; expandable on TV so it never wastes 64.dp of vertical rows)
+        // 3. Global Search Bar with Strict Two-Tab Split (Stremio Cine/Series vs. Listas M3U)
         if (!isTv || tvSearchExpanded || searchQuery.isNotBlank()) {
             item(key = "home_search_bar") {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -292,8 +311,7 @@ fun HomeScreen(
                             onValueChange = onSearchQueryChange,
                             placeholder = {
                                 Text(
-                                    if (cineOnlyMode) "Busca por título o habla con el micrófono..."
-                                    else "Buscar películas, series, canales o dicta por voz...",
+                                    "Buscar en Stremio Cine/Series o en Listas M3U...",
                                     color = ZuekoTextMuted,
                                     fontSize = 13.sp
                                 )
@@ -352,92 +370,111 @@ fun HomeScreen(
             }
         }
 
-        // 3A. Semantic AI Search Results Row
-        if (isAiSearching) {
-            item(key = "home_ai_searching") {
-                GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        CircularProgressIndicator(color = dynAccent, modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
-                        Text(
-                            text = "Buscando títulos exactos con IA y cruzándolos con tus catálogos...",
-                            color = Color.White,
-                            fontSize = 12.5.sp
-                        )
-                    }
-                }
-            }
-        } else if (aiSemanticResults.isNotEmpty() && searchQuery.trim().length >= 2) {
-            item(key = "home_ai_results_section") {
-                Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(vertical = 1.dp)
-                    ) {
-                        Icon(ZuekoIcons.Sparkles, contentDescription = null, tint = dynAccent, modifier = Modifier.size(15.dp))
-                        Text(
-                            text = "Sugerencias inteligentes IA (${aiSemanticResults.size})",
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (isTv) 13.sp else 16.sp,
-                            color = Color.White
-                        )
-                    }
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                    ) {
-                        items(aiSemanticResults, key = { "ai_${it.mediaType}_${it.primaryMetaId}" }) { card ->
-                            CompactVodCatalogCard(
-                                card = card,
-                                isTv = isTv,
-                                onClick = { onOpenVodCatalogItem(card) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 3B. Instant Search Results (VOD Catalog + M3U)
+        // 3B. Global Search Results Strictly Divided into Two Separate Tabs: Stremio Cine/Series | Listas M3U
         if (searchQuery.trim().length >= 2) {
             val filteredM3u = if (cineOnlyMode) {
                 searchResults.filter { it.mediaType != MediaType.LIVE }
             } else {
                 searchResults
             }
-            val totalHits = vodCatalogSearchResults.size + filteredM3u.size
+            val stremioTotal = pureVodSearch.size + pureAiSearch.size
+            val m3uTotal = filteredM3u.size
 
-            item(key = "home_search_hits_hdr") {
-                Text(
-                    text = "Resultados directos para \"$searchQuery\" ($totalHits)",
-                    fontWeight = FontWeight.Bold,
-                    fontSize = if (isTv) 13.sp else 16.sp,
-                    color = Color.White
-                )
-            }
-            if (totalHits == 0 && aiSemanticResults.isEmpty() && !isAiSearching) {
-                item(key = "home_search_empty") {
-                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "Sin coincidencias directas para \"$searchQuery\"${if (smartSearchReady) " — pulsa 'Preguntar a IA' arriba para buscar por descripción." else "."}",
-                            color = ZuekoTextSecondary,
-                            fontSize = 13.sp,
-                            modifier = Modifier.padding(14.dp)
+            item(key = "home_search_tabs_bar") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusGroup(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    GlassFilterChip(
+                        label = "🎬 Stremio Cine/Series ($stremioTotal)",
+                        selected = globalSearchTab == com.zuekotv.app.data.model.GlobalSearchSourceTab.STREMIO_CINE_SERIES,
+                        onClick = {
+                            globalSearchTab = com.zuekotv.app.data.model.GlobalSearchSourceTab.STREMIO_CINE_SERIES
+                        }
+                    )
+                    if (!cineOnlyMode) {
+                        GlassFilterChip(
+                            label = "📡 Listas M3U ($m3uTotal)",
+                            selected = globalSearchTab == com.zuekotv.app.data.model.GlobalSearchSourceTab.M3U_LISTS,
+                            onClick = {
+                                globalSearchTab = com.zuekotv.app.data.model.GlobalSearchSourceTab.M3U_LISTS
+                            }
                         )
                     }
                 }
-            } else {
-                if (vodCatalogSearchResults.isNotEmpty()) {
+            }
+
+            if (globalSearchTab == com.zuekotv.app.data.model.GlobalSearchSourceTab.STREMIO_CINE_SERIES || cineOnlyMode) {
+                if (isAiSearching) {
+                    item(key = "home_ai_searching") {
+                        GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                            Row(
+                                modifier = Modifier.padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                CircularProgressIndicator(color = dynAccent, modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
+                                Text(
+                                    text = "Buscando títulos exactos con IA en catálogos Stremio...",
+                                    color = Color.White,
+                                    fontSize = 12.5.sp
+                                )
+                            }
+                        }
+                    }
+                } else if (pureAiSearch.isNotEmpty()) {
+                    item(key = "home_ai_results_section") {
+                        Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.padding(vertical = 1.dp)
+                            ) {
+                                Icon(ZuekoIcons.Sparkles, contentDescription = null, tint = dynAccent, modifier = Modifier.size(15.dp))
+                                Text(
+                                    text = "Sugerencias inteligentes IA · Stremio (${pureAiSearch.size})",
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = if (isTv) 13.sp else 16.sp,
+                                    color = Color.White
+                                )
+                            }
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                            ) {
+                                items(pureAiSearch, key = { "ai_${it.mediaType}_${it.primaryMetaId}" }) { card ->
+                                    CompactVodCatalogCard(
+                                        card = card,
+                                        isTv = isTv,
+                                        onClick = { onOpenVodCatalogItem(card) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (pureVodSearch.isEmpty() && pureAiSearch.isEmpty() && !isAiSearching) {
+                    item(key = "home_search_stremio_empty") {
+                        GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "Sin resultados en Stremio Cine/Series para \"$searchQuery\". Cambia a la pestaña 'Listas M3U' o pulsa 'Preguntar a IA'.",
+                                color = ZuekoTextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+                } else if (pureVodSearch.isNotEmpty()) {
                     item(key = "home_search_vod_row") {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
                             contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                         ) {
-                            items(vodCatalogSearchResults, key = { "cat_${it.mediaType}_${it.primaryMetaId}" }) { card ->
+                            items(pureVodSearch, key = { "cat_${it.mediaType}_${it.primaryMetaId}" }) { card ->
                                 CompactVodCatalogCard(
                                     card = card,
                                     isTv = isTv,
@@ -447,7 +484,19 @@ fun HomeScreen(
                         }
                     }
                 }
-                if (filteredM3u.isNotEmpty()) {
+            } else {
+                if (filteredM3u.isEmpty()) {
+                    item(key = "home_search_m3u_empty") {
+                        GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "Sin coincidencias en tus Listas M3U para \"$searchQuery\".",
+                                color = ZuekoTextSecondary,
+                                fontSize = 13.sp,
+                                modifier = Modifier.padding(14.dp)
+                            )
+                        }
+                    }
+                } else {
                     item(key = "home_search_m3u_row") {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
@@ -620,7 +669,7 @@ fun HomeScreen(
                                 }
 
                                 GlassFilterChip(
-                                    label = "🔄 Dame otras opciones para hoy",
+                                    label = "🔄 Otras opciones",
                                     selected = false,
                                     onClick = onRefreshTodayForYou
                                 )
@@ -668,7 +717,7 @@ fun HomeScreen(
                                 Spacer(Modifier.width(8.dp))
 
                                 GlassButton(
-                                    text = "🔄 Dame otras opciones para hoy",
+                                    text = "🔄 Otras opciones",
                                     icon = Icons.Default.Refresh,
                                     accent = true,
                                     enabled = !isLoadingTodayForYou,
@@ -695,14 +744,14 @@ fun HomeScreen(
                             }
                         }
 
-                        if (todayForYouPicks.isNotEmpty()) {
+                        if (pureTodayPicks.isNotEmpty()) {
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
                                 contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
                                 modifier = Modifier.focusGroup()
                             ) {
                                 items(
-                                    items = todayForYouPicks,
+                                    items = pureTodayPicks,
                                     key = { "today_pick_${it.key}" },
                                     contentType = { "today_pick_card" }
                                 ) { pick ->
@@ -722,8 +771,8 @@ fun HomeScreen(
                                             MediaArtwork(
                                                 imageUrl = pick.posterUrl.ifBlank { pick.backdropUrl },
                                                 title = pick.title,
-                                                maxWidthPx = 200,
-                                                maxHeightPx = 300,
+                                                maxWidthPx = 180,
+                                                maxHeightPx = 270,
                                                 modifier = Modifier
                                                     .width(if (isTv) 64.dp else 72.dp)
                                                     .height(if (isTv) 94.dp else 106.dp)
@@ -871,8 +920,8 @@ fun HomeScreen(
             }
         }
 
-        // 5B. Smart Personalized Row "Para ti hoy" (13.sp header + <=105.dp posters on TV)
-        if (forYouTodayItems.isNotEmpty() && searchQuery.trim().length < 2) {
+        // 5B. Smart Personalized Row "Para ti hoy" (100% Pure Stremio)
+        if (pureForYouTodayItems.isNotEmpty() && searchQuery.trim().length < 2) {
             item(key = "home_for_you_today_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
                     Row(
@@ -897,7 +946,7 @@ fun HomeScreen(
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                     ) {
-                        items(forYouTodayItems, key = { "fyt_${it.mediaType}_${it.primaryMetaId}" }) { card ->
+                        items(pureForYouTodayItems, key = { "fyt_${it.mediaType}_${it.primaryMetaId}" }) { card ->
                             CompactVodCatalogCard(
                                 card = card,
                                 isTv = isTv,
@@ -909,52 +958,7 @@ fun HomeScreen(
             }
         }
 
-        // 6. Carpetas Holográficas 3D Quick Strip
-        if (smartFolders.isNotEmpty()) {
-            item(key = "home_holo_folders_section") {
-                Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Icon(ZuekoIcons.FolderHolo, contentDescription = null, tint = ZuekoViolet, modifier = Modifier.size(if (isTv) 15.dp else 18.dp))
-                            Text(
-                                text = "Carpetas Inteligentes",
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = if (isTv) 13.sp else 17.sp,
-                                color = Color.White
-                            )
-                        }
-                        GlassFilterChip(
-                            label = "Explorar todas",
-                            selected = false,
-                            onClick = { onNavigate(AppDestination.CINE_PRO) }
-                        )
-                    }
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                    ) {
-                        items(smartFolders, key = { "home_fld_${it.kind.name}" }) { summary ->
-                            HolographicFolderCard(
-                                summary = summary,
-                                selected = false,
-                                compact = true,
-                                onClick = { onOpenSmartFolder(summary.kind) },
-                                modifier = Modifier.width(if (isTv) 168.dp else 178.dp)
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 7. "Mi Lista" (13.sp header + <=105.dp posters on TV)
+        // 7. "Mi Lista" (100% Pure Stremio Watchlist)
         if (totalMyListCount > 0) {
             item(key = "home_mylist_section") {
                 Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
@@ -996,15 +1000,6 @@ fun HomeScreen(
                                             sourceAddonId = wl.sourceAddonId
                                         )
                                     )
-                                }
-                            )
-                        }
-                        items(vodFavoritesM3u, key = { "m3u_${it.streamKey}" }) { fav ->
-                            CompactMediaCard(
-                                item = fav,
-                                isTv = isTv,
-                                onClick = {
-                                    if (fav.streamUrl.isBlank()) onOpenDetail(fav) else onPlayItem(fav)
                                 }
                             )
                         }
@@ -1050,9 +1045,9 @@ fun HomeScreen(
             }
         }
 
-        // 9. Automatic Home Addon Catalog Rows (13.sp header + <=105.dp posters -> 3+ category rows visible at once!)
-        if (homeAddonRows.isNotEmpty()) {
-            items(homeAddonRows, key = { "home_row_${it.rowId}" }) { row ->
+        // 9. Automatic Pure Stremio Addon Catalog Rows (13.sp header + <=105.dp posters -> 3+ category rows visible at once!)
+        if (pureHomeAddonRows.isNotEmpty()) {
+            items(pureHomeAddonRows, key = { "home_row_${it.rowId}" }) { row ->
                 val matchingAddon = remember(row.addonId, catalogAddons) {
                     catalogAddons.firstOrNull { it.id == row.addonId }
                 }
@@ -1077,7 +1072,7 @@ fun HomeScreen(
                                     .padding(horizontal = 5.dp, vertical = 1.dp)
                             ) {
                                 Text(
-                                    text = "ADDON",
+                                    text = "STREMIO",
                                     color = Color.White,
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.ExtraBold
@@ -1117,7 +1112,7 @@ fun HomeScreen(
             }
         }
 
-        // 10. Quick Access Hero Cards
+        // 10. Quick Access Strip (Pure Stremio Sections + Single Dedicated Shortcut Card to Exclusive "Listas M3U")
         item(key = "home_quick_access_section") {
             Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 4.dp else 10.dp)) {
                 Text(
@@ -1127,25 +1122,15 @@ fun HomeScreen(
                     color = Color.White,
                     modifier = Modifier.padding(vertical = 1.dp)
                 )
-                val tileWidth = if (isTv) 196.dp else 210.dp
+                val tileWidth = if (isTv) 210.dp else 220.dp
                 FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
                     verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp)
                 ) {
-                    if (!cineOnlyMode) {
-                        QuickAccessGlassTile(
-                            title = "TV en Vivo",
-                            subtitle = "$liveCount canales activos",
-                            accentColor = ZuekoCyan,
-                            icon = ZuekoIcons.LiveTv,
-                            onClick = { onNavigate(AppDestination.LIVE_TV) },
-                            modifier = Modifier.width(tileWidth)
-                        )
-                    }
                     QuickAccessGlassTile(
-                        title = "Películas (VOD)",
-                        subtitle = if (movieCount > 0) "Catálogo + $movieCount M3U" else "Estrenos y Tendencias",
+                        title = "Películas PRO",
+                        subtitle = "Catálogos Stremio puros",
                         accentColor = ZuekoSky,
                         icon = ZuekoIcons.Movie,
                         onClick = { onNavigate(AppDestination.MOVIES) },
@@ -1153,52 +1138,21 @@ fun HomeScreen(
                     )
                     QuickAccessGlassTile(
                         title = "Series",
-                        subtitle = if (seriesCount > 0) "Catálogo + $seriesCount M3U" else "Temporadas y Estrenos",
+                        subtitle = "Temporadas y Estrenos Stremio",
                         accentColor = ZuekoViolet,
                         icon = ZuekoIcons.Series,
                         onClick = { onNavigate(AppDestination.SERIES) },
                         modifier = Modifier.width(tileWidth)
                     )
-                    QuickAccessGlassTile(
-                        title = "Listas M3U",
-                        subtitle = "$sourceCount guardadas",
-                        accentColor = ZuekoCyan,
-                        icon = ZuekoIcons.Playlists,
-                        onClick = { onNavigate(AppDestination.SOURCES) },
-                        modifier = Modifier.width(tileWidth)
-                    )
-                }
-            }
-        }
-
-        // 11. Favorite Live Channels Row
-        if (!cineOnlyMode && liveFavorites.isNotEmpty()) {
-            item(key = "home_live_fav_section") {
-                Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(vertical = 1.dp)
-                    ) {
-                        Icon(Icons.Default.Favorite, contentDescription = null, tint = ZuekoRose, modifier = Modifier.size(if (isTv) 15.dp else 18.dp))
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = "Canales Favoritos (${liveFavorites.size})",
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (isTv) 13.sp else 17.sp,
-                            color = Color.White
+                    if (!cineOnlyMode) {
+                        QuickAccessGlassTile(
+                            title = "Listas M3U",
+                            subtitle = if (sourceCount > 0) "$sourceCount listas · Casilla exclusiva M3U" else "TV en Vivo, VOD M3U y EPG",
+                            accentColor = ZuekoCyan,
+                            icon = ZuekoIcons.Playlists,
+                            onClick = { onNavigate(AppDestination.LIVE_TV) },
+                            modifier = Modifier.width(tileWidth)
                         )
-                    }
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                    ) {
-                        items(liveFavorites, key = { it.streamKey }) { fav ->
-                            CompactMediaCard(
-                                item = fav,
-                                isTv = isTv,
-                                onClick = { onPlayItem(fav) }
-                            )
-                        }
                     }
                 }
             }

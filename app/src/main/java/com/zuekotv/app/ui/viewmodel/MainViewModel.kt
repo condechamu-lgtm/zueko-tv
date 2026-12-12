@@ -106,9 +106,12 @@ import coil.imageLoader
 import com.zuekotv.app.data.model.DoctorActionFix
 import com.zuekotv.app.data.model.DoctorActionKind
 import com.zuekotv.app.data.model.DoctorZuekoReport
+import com.zuekotv.app.data.model.M3uExclusiveSubFilter
 import com.zuekotv.app.data.model.TodayForYouMood
 import com.zuekotv.app.data.model.TodayForYouPick
 import com.zuekotv.app.util.DoctorZuekoEngine
+import com.zuekotv.app.util.M3uDeadChannelCleaner
+import com.zuekotv.app.util.StremioM3uSeparationGuard
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -117,14 +120,14 @@ import java.util.Locale
 
 enum class AppDestination(val label: String) {
     HOME("Inicio"),
-    LIVE_TV("TV en Vivo"),
-    MOVIES("Películas"),
+    LIVE_TV("Listas M3U"),
+    MOVIES("Películas PRO"),
     CINE_PRO("Cine PRO"),
     PROFILE_AI("Mi Perfil IA"),
     SETTINGS("Fuentes & Ajustes"),
     EXPLORE("Explorar"),
     SERIES("Series"),
-    SOURCES("Listas");
+    SOURCES("Listas M3U");
 
     companion object {
         val PRIMARY_DOCK_TABS = listOf(HOME, LIVE_TV, MOVIES, CINE_PRO, PROFILE_AI, SETTINGS)
@@ -484,7 +487,51 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _groqConnectionStatus = MutableStateFlow("")
     val groqConnectionStatus: StateFlow<String> = _groqConnectionStatus.asStateFlow()
 
-    // --- Live TV Filtering + EPG ---
+    // --- Exclusive "Listas M3U" Sub-Filters, Dead Channel Cleaner & Live EPG ---
+    private val _m3uExclusiveSubFilter = MutableStateFlow(M3uExclusiveSubFilter.LIVE_TV)
+    val m3uExclusiveSubFilter: StateFlow<M3uExclusiveSubFilter> = _m3uExclusiveSubFilter.asStateFlow()
+
+    private val _isCheckingDeadChannels = MutableStateFlow(false)
+    val isCheckingDeadChannels: StateFlow<Boolean> = _isCheckingDeadChannels.asStateFlow()
+
+    private val _deadCheckProgressText = MutableStateFlow("")
+    val deadCheckProgressText: StateFlow<String> = _deadCheckProgressText.asStateFlow()
+
+    fun selectM3uExclusiveSubFilter(filter: M3uExclusiveSubFilter) {
+        _m3uExclusiveSubFilter.value = filter
+        if (filter != M3uExclusiveSubFilter.SERIES_M3U) {
+            _activeSeriesGroup.value = null
+        }
+    }
+
+    fun verifyAndHideDeadChannels() {
+        if (_isCheckingDeadChannels.value) return
+        val targetList = liveChannels.value
+        if (targetList.isEmpty()) {
+            emitToast("No hay canales en vivo activos para verificar")
+            return
+        }
+        _isCheckingDeadChannels.value = true
+        _deadCheckProgressText.value = "🧹 Verificando 0 / ${targetList.size} canales..."
+        viewModelScope.launch {
+            val summary = M3uDeadChannelCleaner.scanDeadChannelsInBatches(
+                client = repo.httpClient,
+                channels = targetList,
+                maxConcurrency = 10,
+                timeoutMs = 3_000L,
+                onBatchProgress = { checked, total, deadSoFar ->
+                    _deadCheckProgressText.value = "🧹 Verificados $checked / $total • Ocultos caídos: $deadSoFar"
+                }
+            )
+            for (deadKey in summary.deadStreamKeys) {
+                runCatching { repo.setDeadSignal(deadKey, true) }
+            }
+            _isCheckingDeadChannels.value = false
+            _deadCheckProgressText.value = "✓ ${summary.aliveCount} canales activos • ${summary.deadStreamKeys.size} caídos ocultos"
+            emitToast("🧹 Limpieza M3U lista: ${summary.deadStreamKeys.size} canales caídos ocultos (${summary.aliveCount} activos)")
+        }
+    }
+
     private val _selectedLiveCategory = MutableStateFlow("")
     val selectedLiveCategory: StateFlow<String> = _selectedLiveCategory.asStateFlow()
 
@@ -696,14 +743,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         continueWatching,
         _homeAddonRows,
         _movieCatalogRows,
-        _seriesCatalogRows,
-        allActiveMediaItems
-    ) { cw, addonRows, movieRows, seriesRows, m3uItems ->
+        _seriesCatalogRows
+    ) { cw, addonRows, movieRows, seriesRows ->
         val out = ArrayList<HeroShowcaseItem>(6)
         val seenKeys = HashSet<String>()
 
-        // 1. Top "Continuar viendo" item
-        cw.firstOrNull()?.let { wp ->
+        // 1. Top "Continuar viendo" item (Stremio VOD only so Inicio Hero stays 100% pure Stremio)
+        cw.firstOrNull { it.imdbId.isNotBlank() && it.mediaType != MediaType.LIVE }?.let { wp ->
             val key = "hero_cw_${wp.streamKey}"
             if (seenKeys.add(key)) {
                 out.add(
@@ -717,29 +763,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         qualityBadge = "1080p",
                         languageBadge = "LATINO",
                         extraBadge = "CONTINUAR VIENDO",
-                        vodCard = wp.imdbId.takeIf { it.isNotBlank() }?.let { id ->
-                            VodCatalogCardItem(
-                                id = id,
-                                imdbId = id.takeIf { it.startsWith("tt") }.orEmpty(),
-                                rawCatalogType = wp.rawType,
-                                mediaType = wp.mediaType,
-                                title = wp.seriesName.ifBlank { wp.title },
-                                posterUrl = wp.logoUrl,
-                                backdropUrl = wp.backdropUrl,
-                                sourceAddonId = wp.sourceAddonId
-                            )
-                        },
-                        m3uStreamKey = if (wp.imdbId.isBlank()) wp.streamKey else ""
+                        vodCard = VodCatalogCardItem(
+                            id = wp.imdbId,
+                            imdbId = wp.imdbId.takeIf { it.startsWith("tt") }.orEmpty(),
+                            rawCatalogType = wp.rawType,
+                            mediaType = wp.mediaType,
+                            title = wp.seriesName.ifBlank { wp.title },
+                            posterUrl = wp.logoUrl,
+                            backdropUrl = wp.backdropUrl,
+                            sourceAddonId = wp.sourceAddonId
+                        ),
+                        m3uStreamKey = ""
                     )
                 )
             }
         }
 
-        // 2. Top Addon & Catalog Featured Movies / Series
-        val featuredCards = (addonRows.flatMap { it.items.take(2) } +
-            movieRows.flatMap { it.items.take(3) } +
-            seriesRows.flatMap { it.items.take(2) })
-            .filter { it.backdropUrl.isNotBlank() || it.posterUrl.isNotBlank() }
+        // 2. Top Addon & Catalog Featured Movies / Series (100% Pure Stremio)
+        val featuredCards = StremioM3uSeparationGuard.enforcePureStremioCards(
+            addonRows.flatMap { it.items.take(2) } +
+                movieRows.flatMap { it.items.take(3) } +
+                seriesRows.flatMap { it.items.take(2) }
+        ).filter { it.backdropUrl.isNotBlank() || it.posterUrl.isNotBlank() }
 
         for (card in featuredCards) {
             if (out.size >= 5) break
@@ -768,28 +813,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
-        // 3. Featured Live TV Channel (when available)
-        m3uItems.firstOrNull { it.mediaType == MediaType.LIVE && !it.isDeadSignal }?.let { live ->
-            if (out.size < 6) {
-                val clean = live.cleanTitle.ifBlank { live.title }
-                out.add(
-                    HeroShowcaseItem(
-                        key = "hero_live_${live.streamKey}",
-                        title = clean,
-                        synopsis = "Canal en vivo disponible en tu lista (${live.category}). Reproducción instantánea.",
-                        backdropUrl = live.backdropUrl.ifBlank { live.logoUrl },
-                        posterUrl = live.logoUrl,
-                        mediaType = MediaType.LIVE,
-                        qualityBadge = "FHD",
-                        languageBadge = "EN VIVO",
-                        extraBadge = live.category,
-                        m3uStreamKey = live.streamKey
-                    )
-                )
-            }
-        }
-
-        out
+        StremioM3uSeparationGuard.enforcePureStremioHeroItems(out)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val forYouTodayRow: StateFlow<List<VodCatalogCardItem>> = combine(
@@ -806,11 +830,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> "Recomendado para esta noche"
         }
         val watchedIds = cw.mapNotNull { it.imdbId.takeIf { id -> id.isNotBlank() } }.toHashSet()
-        val orderedPool = if (prefersSeries) {
+        val rawPool = if (prefersSeries) {
             addonRows.flatMap { it.items.take(4) } + seriesRows.flatMap { it.items.take(6) } + movieRows.flatMap { it.items.take(6) }
         } else {
             addonRows.flatMap { it.items.take(4) } + movieRows.flatMap { it.items.take(7) } + seriesRows.flatMap { it.items.take(5) }
         }
+        val orderedPool = StremioM3uSeparationGuard.enforcePureStremioCards(rawPool)
 
         val picked = ArrayList<VodCatalogCardItem>(14)
         val seen = HashSet<String>()
@@ -904,27 +929,37 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _homeAddonRows,
         tasteSnapshot
     ) { mRows, sRows, addonRows, dna ->
-        val moviePool = (addonRows.flatMap { it.items }.filter { it.mediaType == MediaType.MOVIE } +
-            mRows.flatMap { it.items }).distinctBy { it.effectiveId }
-        val seriesPool = (addonRows.flatMap { it.items }.filter { it.mediaType == MediaType.SERIES } +
-            sRows.flatMap { it.items }).distinctBy { it.effectiveId }
-        CineCatalogCurator.buildSemanaZuekoRows(moviePool, seriesPool, dna)
+        val moviePool = StremioM3uSeparationGuard.enforcePureStremioCards(
+            (addonRows.flatMap { it.items }.filter { it.mediaType == MediaType.MOVIE } +
+                mRows.flatMap { it.items }).distinctBy { it.effectiveId }
+        )
+        val seriesPool = StremioM3uSeparationGuard.enforcePureStremioCards(
+            (addonRows.flatMap { it.items }.filter { it.mediaType == MediaType.SERIES } +
+                sRows.flatMap { it.items }).distinctBy { it.effectiveId }
+        )
+        StremioM3uSeparationGuard.enforcePureStremioRows(
+            CineCatalogCurator.buildSemanaZuekoRows(moviePool, seriesPool, dna)
+        )
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val topYearMovies: StateFlow<List<VodCatalogCardItem>> = combine(
         _movieCatalogRows,
         _homeAddonRows
     ) { mRows, addonRows ->
-        val pool = mRows.flatMap { it.items } + addonRows.flatMap { it.items }.filter { it.mediaType == MediaType.MOVIE }
-        CineCatalogCurator.buildTopMoviesOfYear(pool)
+        val pool = StremioM3uSeparationGuard.enforcePureStremioCards(
+            mRows.flatMap { it.items } + addonRows.flatMap { it.items }.filter { it.mediaType == MediaType.MOVIE }
+        )
+        StremioM3uSeparationGuard.enforcePureStremioCards(CineCatalogCurator.buildTopMoviesOfYear(pool))
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val topMonthMovies: StateFlow<List<VodCatalogCardItem>> = combine(
         _movieCatalogRows,
         _homeAddonRows
     ) { mRows, addonRows ->
-        val pool = mRows.flatMap { it.items } + addonRows.flatMap { it.items }.filter { it.mediaType == MediaType.MOVIE }
-        CineCatalogCurator.buildTopMoviesOfMonth(pool)
+        val pool = StremioM3uSeparationGuard.enforcePureStremioCards(
+            mRows.flatMap { it.items } + addonRows.flatMap { it.items }.filter { it.mediaType == MediaType.MOVIE }
+        )
+        StremioM3uSeparationGuard.enforcePureStremioCards(CineCatalogCurator.buildTopMoviesOfMonth(pool))
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _bestRemakes = MutableStateFlow<List<RemakeSpotlightItem>>(emptyList())
@@ -938,6 +973,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private var upcomingReleasesLoaded = false
     private var remakesLoaded = false
     private var weeklyBadgesLoaded = false
+    private var m3uSourcesSyncedOnce = false
 
     private val _showOrbitalRouletteDialog = MutableStateFlow(false)
     val showOrbitalRouletteDialog: StateFlow<Boolean> = _showOrbitalRouletteDialog.asStateFlow()
@@ -963,12 +999,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.getOrDefault(emptyList())
             _torrentCacheBytes.value = repo.torrentEngine.getCurrentCacheBytes()
             runCatching { repo.dao.restoreAllHiddenCategories() }
-            // Defer heavy M3U network sync if Room SQLite already has cached channels for 0-lag TV startup
-            val hasCachedM3u = runCatching { repo.activeMediaItemsFlow.first().isNotEmpty() }.getOrDefault(false)
-            if (hasCachedM3u) {
-                delay(18_000L)
-            }
-            repo.syncDueSources(onStartup = true)
+            // Turbo TV Lazy Tab Loading: Do NOT sync M3U playlists on Inicio startup; sync lazily when entering Listas M3U.
         }
         // Turbo TV Lazy Tab Startup: Load ONLY Inicio-visible content (instant local disk/Room cache first, 0 background queries for Rankings/Remakes/Series/Weekly)
         viewModelScope.launch {
@@ -1170,12 +1201,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun ensureM3uSourcesSynced() {
+        if (m3uSourcesSyncedOnce) return
+        m3uSourcesSyncedOnce = true
+        viewModelScope.launch {
+            repo.syncDueSources(onStartup = true)
+        }
+    }
+
     private fun ensureActiveTabDataLoaded(dest: AppDestination, subTab: CineProSubTab) {
         when (dest) {
-            AppDestination.HOME,
+            AppDestination.HOME -> Unit
+
             AppDestination.LIVE_TV,
-            AppDestination.SETTINGS,
-            AppDestination.SOURCES -> Unit
+            AppDestination.SOURCES -> {
+                ensureM3uSourcesSynced()
+            }
+
+            AppDestination.SETTINGS -> {
+                if (_settingsHubSubTab.value == SettingsHubSubTab.M3U_LISTS) {
+                    ensureM3uSourcesSynced()
+                }
+            }
 
             AppDestination.MOVIES -> {
                 ensureMoviesFullCatalogLoaded()
@@ -1677,9 +1724,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                         }
                         _selectedVodEpisode.value = chosenEp
-                        loadVodStreamsForTarget(MediaType.SERIES, chosenEp.episodeId, meta.rawCatalogType, meta.sourceAddonId)
+                        loadVodStreamsForTarget(
+                            mediaType = MediaType.SERIES,
+                            targetId = chosenEp.episodeId,
+                            rawCatalogType = meta.rawCatalogType,
+                            sourceAddonId = meta.sourceAddonId,
+                            allowAutoPlayAi = s.autoPlayBestUrlAi
+                        )
                     } else {
-                        loadVodStreamsForTarget(meta.mediaType, meta.imdbId, meta.rawCatalogType, meta.sourceAddonId)
+                        loadVodStreamsForTarget(
+                            mediaType = meta.mediaType,
+                            targetId = meta.imdbId,
+                            rawCatalogType = meta.rawCatalogType,
+                            sourceAddonId = meta.sourceAddonId,
+                            allowAutoPlayAi = s.autoPlayBestUrlAi
+                        )
                     }
                 }
                 .onFailure { err ->
@@ -1698,7 +1757,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             mediaType = MediaType.SERIES,
             targetId = ep.episodeId,
             rawCatalogType = meta?.rawCatalogType.orEmpty(),
-            sourceAddonId = meta?.sourceAddonId ?: 0L
+            sourceAddonId = meta?.sourceAddonId ?: 0L,
+            allowAutoPlayAi = settings.value.autoPlayBestUrlAi
         )
     }
 
@@ -1710,14 +1770,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             meta.imdbId
         }
         _aiStreamExplanation.value = ""
-        loadVodStreamsForTarget(meta.mediaType, targetId, meta.rawCatalogType, meta.sourceAddonId)
+        loadVodStreamsForTarget(meta.mediaType, targetId, meta.rawCatalogType, meta.sourceAddonId, allowAutoPlayAi = false)
     }
 
     private fun loadVodStreamsForTarget(
         mediaType: MediaType,
         targetId: String,
         rawCatalogType: String = "",
-        sourceAddonId: Long = 0L
+        sourceAddonId: Long = 0L,
+        allowAutoPlayAi: Boolean = false
     ) {
         vodStreamsJob?.cancel()
         _activeVodStreams.value = emptyList()
@@ -1746,6 +1807,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             _isLoadingVodStreams.value = false
+            if (allowAutoPlayAi && _activeVodDetail.value != null && _activePlayback.value == null) {
+                val hasPlayable = _activeVodStreams.value.any {
+                    !it.requiresExternalApp && !it.isYouTube && (it.directUrl.isNotBlank() || it.isTorrent)
+                }
+                if (hasPlayable) {
+                    emitToast("⚡ Auto-Play 1-Clic IA: reproduciendo #1 Mejor URL anti-RAM (cambia en Fuentes)")
+                    selectAndPlayBestVodUrlForTv(playImmediately = true)
+                }
+            }
         }
     }
 
@@ -2561,6 +2631,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 savedEntry.positionMs
             }
 
+            val epgSnapshot = epgMap.value
+            fun resolveCurrentEpgTitle(ch: MediaItemEntity): String {
+                val key = ch.epgChannelId.ifBlank { ch.cleanTitle }.lowercase()
+                return (epgSnapshot[key] ?: epgSnapshot[ch.title.lowercase()])?.current?.title.orEmpty()
+            }
+
             val liveQueue = if (item.mediaType == MediaType.LIVE) {
                 val currentFiltered = liveChannels.value
                 val baseList = if (currentFiltered.any { it.streamKey == item.streamKey } && currentFiltered.size >= 2) {
@@ -2568,18 +2644,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     runCatching { repo.observeLiveChannels("", false).first() }.getOrDefault(currentFiltered)
                 }
-                baseList.take(300).map { ch ->
+                baseList.take(300).mapIndexed { idx, ch ->
                     PlaybackRequest(
                         streamKey = ch.streamKey,
-                        title = ch.title,
+                        title = ch.cleanTitle.ifBlank { ch.title },
                         subtitle = ch.category,
                         streamUrl = ch.streamUrl,
                         logoUrl = ch.logoUrl,
                         mediaType = MediaType.LIVE,
-                        userAgent = ch.userAgent
+                        userAgent = ch.userAgent,
+                        channelNumber = idx + 1,
+                        currentEpgTitle = resolveCurrentEpgTitle(ch)
                     )
                 }
             } else emptyList()
+
+            val activeChNum = if (item.mediaType == MediaType.LIVE) {
+                (liveQueue.indexOfFirst { it.streamKey == item.streamKey } + 1).coerceAtLeast(1)
+            } else 0
+            val activeEpgTitle = if (item.mediaType == MediaType.LIVE) resolveCurrentEpgTitle(item) else ""
 
             val epQueue = if (item.mediaType == MediaType.SERIES) {
                 val baseEpisodes = activeSeriesEpisodes.value.ifEmpty {
@@ -2606,12 +2689,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val partnerReq = multiviewPartner?.let { p ->
                 PlaybackRequest(
                     streamKey = p.streamKey,
-                    title = p.title,
+                    title = p.cleanTitle.ifBlank { p.title },
                     subtitle = p.category,
                     streamUrl = p.streamUrl,
                     logoUrl = p.logoUrl,
                     mediaType = MediaType.LIVE,
-                    userAgent = p.userAgent
+                    userAgent = p.userAgent,
+                    currentEpgTitle = resolveCurrentEpgTitle(p)
                 )
             }
 
@@ -2622,7 +2706,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _selectedDetailItem.value = null
             _activePlayback.value = PlaybackRequest(
                 streamKey = item.streamKey,
-                title = item.title,
+                title = if (item.mediaType == MediaType.LIVE) item.cleanTitle.ifBlank { item.title } else item.title,
                 subtitle = if (item.mediaType == MediaType.SERIES && item.seasonNumber > 0) {
                     "${item.seriesName} • T${item.seasonNumber} E${item.episodeNumber}"
                 } else {
@@ -2636,6 +2720,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 seriesName = item.seriesName,
                 seasonNumber = item.seasonNumber,
                 episodeNumber = item.episodeNumber,
+                channelNumber = activeChNum,
+                currentEpgTitle = activeEpgTitle,
                 startPositionMs = if (item.mediaType == MediaType.LIVE) 0L else savedPos,
                 episodeQueue = epQueue,
                 liveChannelQueue = liveQueue,
@@ -4819,7 +4905,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val expectedKey = buildTodayCacheKey(mood, todayForYouRotationOffset)
         val s = settings.value
         if (s.cachedTodayForYouKey == expectedKey && s.cachedTodayForYouJson.isNotBlank()) {
-            val cached = ZuekoTasteEngine.deserializeTodayPicksFromJson(s.cachedTodayForYouJson)
+            val cached = StremioM3uSeparationGuard.enforcePureStremioTodayPicks(
+                ZuekoTasteEngine.deserializeTodayPicksFromJson(s.cachedTodayForYouJson)
+            )
             if (cached.isNotEmpty()) {
                 _todayForYouPicks.value = cached
                 return
@@ -4846,19 +4934,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val s = settings.value
 
             if (!forceNewRotation && s.cachedTodayForYouKey == cacheKey && s.cachedTodayForYouJson.isNotBlank()) {
-                val cached = ZuekoTasteEngine.deserializeTodayPicksFromJson(s.cachedTodayForYouJson)
+                val cached = StremioM3uSeparationGuard.enforcePureStremioTodayPicks(
+                    ZuekoTasteEngine.deserializeTodayPicksFromJson(s.cachedTodayForYouJson)
+                )
                 if (cached.isNotEmpty()) {
                     _todayForYouPicks.value = cached
                     return@launch
                 }
             }
 
-            val vodPool = buildAllCatalogCandidatesPool()
-            val m3uPool = allActiveMediaItems.value
-                .filter { !it.isDeadSignal && !(s.cineOnlyMode && it.mediaType == MediaType.LIVE) }
-                .take(24)
-
-            if (vodPool.isEmpty() && m3uPool.isEmpty()) return@launch
+            // 100% Pure Stremio catalogs only (zero M3U contamination in "¿Qué ver hoy? (IA)")
+            val vodPool = StremioM3uSeparationGuard.enforcePureStremioCards(buildAllCatalogCandidatesPool())
+            if (vodPool.isEmpty()) return@launch
 
             val cal = Calendar.getInstance()
             val hr = cal.get(Calendar.HOUR_OF_DAY)
@@ -4868,19 +4955,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val lastFinished = tasteEvents.value
                 .firstOrNull { it.completionRatio >= 0.80f || it.quickFeedback == "LOVED" }
                 ?.title
-                ?: continueWatching.value.firstOrNull()?.let { it.seriesName.ifBlank { it.title } }
+                ?: continueWatching.value.firstOrNull { it.imdbId.isNotBlank() }?.let { it.seriesName.ifBlank { it.title } }
                 .orEmpty()
 
-            // Instant 0-lag local 5 picks so UI renders immediately without waiting on network
-            val localFive = ZuekoTasteEngine.buildLocalTodayFivePicks(
-                vodCandidates = vodPool,
-                m3uCandidates = m3uPool,
-                snapshot = snapshot,
-                mood = mood,
-                hourOfDay = hr,
-                isWeekend = isWeekend,
-                lastFinishedTitle = lastFinished,
-                rotationOffset = todayForYouRotationOffset
+            // Instant 0-lag local 5 pure Stremio picks so UI renders immediately without waiting on network
+            val localFive = StremioM3uSeparationGuard.enforcePureStremioTodayPicks(
+                ZuekoTasteEngine.buildLocalTodayFivePicks(
+                    vodCandidates = vodPool,
+                    m3uCandidates = emptyList(),
+                    snapshot = snapshot,
+                    mood = mood,
+                    hourOfDay = hr,
+                    isWeekend = isWeekend,
+                    lastFinishedTitle = lastFinished,
+                    rotationOffset = todayForYouRotationOffset
+                )
             )
             if (localFive.isNotEmpty()) {
                 _todayForYouPicks.value = localFive
@@ -4895,7 +4984,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 _isLoadingTodayForYou.value = true
                 val recentNames = buildList {
                     tasteEvents.value.take(6).forEach { add(it.title) }
-                    continueWatching.value.take(4).forEach { add(it.seriesName.ifBlank { it.title }) }
+                    continueWatching.value.filter { it.imdbId.isNotBlank() }.take(4)
+                        .forEach { add(it.seriesName.ifBlank { it.title }) }
                 }.distinct()
                 val slotEs = ZuekoTasteEngine.describeCurrentTimeSlotEs(hr, isWeekend)
                 val shift = if (vodPool.isNotEmpty()) (todayForYouRotationOffset * 5) % vodPool.size else 0
@@ -4909,10 +4999,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     timeOfDaySlotEs = slotEs,
                     mood = mood,
                     vodCandidates = rotatedVod,
-                    m3uCandidates = m3uPool
+                    m3uCandidates = emptyList()
                 ).onSuccess { aiPicks ->
-                    if (aiPicks.isNotEmpty()) {
-                        val merged = (aiPicks + localFive).distinctBy { it.key }.take(5)
+                    val pureAiPicks = StremioM3uSeparationGuard.enforcePureStremioTodayPicks(aiPicks)
+                    if (pureAiPicks.isNotEmpty()) {
+                        val merged = (pureAiPicks + localFive).distinctBy { it.key }.take(5)
                         _todayForYouPicks.value = merged
                         repo.settingsRepo.saveCachedTodayForYou(
                             cacheKey = cacheKey,
@@ -4928,15 +5019,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openTodayForYouPick(pick: TodayForYouPick) {
         if (pick.vodCard != null) {
             openVodCatalogItem(pick.vodCard)
-        } else if (pick.m3uStreamKey.isNotBlank()) {
-            val item = allActiveMediaItems.value.firstOrNull { it.streamKey == pick.m3uStreamKey }
-            if (item != null) {
-                if (item.mediaType == MediaType.LIVE) {
-                    selectBestLiveM3uUrlForTv(item)
-                } else {
-                    openItemDetail(item)
-                }
-            }
+        }
+    }
+
+    fun setAutoPlayBestUrlAi(enabled: Boolean) {
+        viewModelScope.launch {
+            repo.settingsRepo.setAutoPlayBestUrlAi(enabled)
+            emitToast(
+                if (enabled) "⚡ Auto-Play 1-Clic con IA activado"
+                else "Auto-Play 1-Clic con IA desactivado"
+            )
         }
     }
 

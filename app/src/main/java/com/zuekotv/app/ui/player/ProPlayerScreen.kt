@@ -905,11 +905,23 @@ fun ProPlayerScreen(
         }
     }
 
-    // Show quick zapping hint pill when switching/opening Live TV on Google TV
-    LaunchedEffect(request.streamKey) {
-        if (isTv && request.mediaType == MediaType.LIVE) {
-            gestureOverlayText = "▶ ${request.title}  •  ↑↓ Cambiar canal  •  ◀ / OK Canales"
-            gestureOverlayTick++
+    // TiviMate-Style 4-Second (4_000L) Live Zapping Mini-HUD (Number, Logo, Clean Name, EPG Program & "Canal Anterior")
+    var showTiviMateMiniHud by remember { mutableStateOf(false) }
+    var tiviMateHudTick by remember { mutableIntStateOf(0) }
+
+    LaunchedEffect(request.streamKey, request.mediaType) {
+        if (request.mediaType == MediaType.LIVE) {
+            showTiviMateMiniHud = true
+            tiviMateHudTick++
+        } else {
+            showTiviMateMiniHud = false
+        }
+    }
+
+    LaunchedEffect(showTiviMateMiniHud, tiviMateHudTick) {
+        if (showTiviMateMiniHud) {
+            delay(4_000L)
+            showTiviMateMiniHud = false
         }
     }
 
@@ -974,10 +986,11 @@ fun ProPlayerScreen(
         val queue = request.liveChannelQueue
         if (queue.size < 2) return
         val idx = queue.indexOfFirst { it.streamKey == request.streamKey }
-        val nextIdx = if (idx < 0) 0 else (idx + delta + queue.size) % queue.size
+        val nextIdx = com.zuekotv.app.util.M3uDeadChannelCleaner.computeZappedIndex(idx, delta, queue.size)
+        if (nextIdx < 0) return
         val target = queue[nextIdx]
-        gestureOverlayText = "Canal: ${target.title}"
-        gestureOverlayTick++
+        showTiviMateMiniHud = true
+        tiviMateHudTick++
         onSwitchRequest(target.copy(liveChannelQueue = queue))
     }
 
@@ -991,7 +1004,7 @@ fun ProPlayerScreen(
     }
 
     fun cyclePlaybackSpeed() {
-        val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f)
+        val speeds = listOf(0.75f, 1.0f, 1.25f, 1.5f, 1.75f, 2.0f)
         val idx = speeds.indexOfFirst { it == playbackSpeed }
         val next = speeds[(idx + 1) % speeds.size]
         playbackSpeed = next
@@ -1921,9 +1934,13 @@ fun ProPlayerScreen(
                                         gestureOverlayTick++
                                     }
                                 )
+                            }
+
+                            if (request.mediaType != MediaType.LIVE) {
                                 GlassButton(
-                                    text = "${playbackSpeed}x",
+                                    text = "Velocidad ${playbackSpeed}x",
                                     icon = ZuekoIcons.Speed,
+                                    accent = playbackSpeed != 1.0f,
                                     onClick = {
                                         hudInteractionTick++
                                         cyclePlaybackSpeed()
@@ -1941,7 +1958,7 @@ fun ProPlayerScreen(
 
                             if (request.mediaType == MediaType.LIVE) {
                                 GlassButton(
-                                    text = "Último canal",
+                                    text = "Canal Anterior",
                                     icon = ZuekoIcons.RecallChannel,
                                     onClick = {
                                         hudInteractionTick++
@@ -1992,7 +2009,7 @@ fun ProPlayerScreen(
                                 )
                             }
 
-                            // Labeled Multi-Track PRO Controls: Audio | Modo Noche | Subtítulos SRT/VTT | Fuentes | Siguiente
+                            // Labeled Multi-Track PRO Controls: Audio | Modo Noche | Subtítulos SRT/VTT | Desfase -250ms/+250ms | Relación de Aspecto | Fuentes
                             GlassButton(
                                 text = "Audio",
                                 icon = ZuekoIcons.AudioWave,
@@ -2029,6 +2046,31 @@ fun ProPlayerScreen(
                                 }
                             )
 
+                            if (request.mediaType != MediaType.LIVE) {
+                                GlassButton(
+                                    text = "Sub -250ms",
+                                    icon = ZuekoIcons.Subtitles,
+                                    accent = subtitleSyncOffsetMs < 0L,
+                                    onClick = {
+                                        hudInteractionTick++
+                                        subtitleSyncOffsetMs = (subtitleSyncOffsetMs - 250L).coerceIn(-15_000L, 15_000L)
+                                        gestureOverlayText = String.format(Locale.US, "Desfase Subtítulos: %+d ms", subtitleSyncOffsetMs)
+                                        gestureOverlayTick++
+                                    }
+                                )
+                                GlassButton(
+                                    text = "Sub +250ms",
+                                    icon = ZuekoIcons.Subtitles,
+                                    accent = subtitleSyncOffsetMs > 0L,
+                                    onClick = {
+                                        hudInteractionTick++
+                                        subtitleSyncOffsetMs = (subtitleSyncOffsetMs + 250L).coerceIn(-15_000L, 15_000L)
+                                        gestureOverlayText = String.format(Locale.US, "Desfase Subtítulos: %+d ms", subtitleSyncOffsetMs)
+                                        gestureOverlayTick++
+                                    }
+                                )
+                            }
+
                             if (request.streamQueue.isNotEmpty()) {
                                 GlassButton(
                                     text = "Fuentes (${request.activeStreamIndex + 1}/${request.streamQueue.size})",
@@ -2063,14 +2105,15 @@ fun ProPlayerScreen(
                                 )
                             }
 
-                            // Aspect Ratio
+                            // PRO Aspect Ratio (Ajustar, Zoom sin barras, 16:9, Estirar)
                             GlassButton(
-                                text = aspectMode.label,
+                                text = "Aspecto: ${aspectMode.label}",
                                 icon = ZuekoIcons.AspectRatio,
+                                accent = aspectMode != AspectRatioMode.FIT,
                                 onClick = {
                                     hudInteractionTick++
                                     aspectMode = aspectMode.next()
-                                    gestureOverlayText = "Formato: ${aspectMode.label}"
+                                    gestureOverlayText = "Relación de Aspecto: ${aspectMode.label}"
                                     gestureOverlayTick++
                                 }
                             )
@@ -2113,6 +2156,117 @@ fun ProPlayerScreen(
                                 onClick = { openInExternalPlayer() }
                             )
                         }
+                    }
+                }
+            }
+        }
+
+        // --- TiviMate-Style 4-Second Bottom Mini-HUD for Exclusive Listas M3U Live Zapping ---
+        if (request.mediaType == MediaType.LIVE &&
+            showTiviMateMiniHud &&
+            !hudVisible &&
+            !showChannelDrawer &&
+            !isInPipMode &&
+            !isTouchLocked &&
+            fatalStreamError == null
+        ) {
+            val resolvedChNum = remember(request.channelNumber, request.streamKey, request.liveChannelQueue) {
+                if (request.channelNumber > 0) {
+                    request.channelNumber
+                } else {
+                    (request.liveChannelQueue.indexOfFirst { it.streamKey == request.streamKey } + 1).coerceAtLeast(1)
+                }
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .navigationBarsPadding()
+                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                GlassPanel(
+                    extraOpacityBoost = 0.56f,
+                    shape = RoundedCornerShape(18.dp),
+                    modifier = Modifier.fillMaxWidth(if (isTv) 0.78f else 0.96f)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(ZuekoViolet.copy(alpha = 0.30f))
+                                .border(1.dp, ZuekoSky.copy(alpha = 0.75f), RoundedCornerShape(10.dp))
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "#${"%03d".format(resolvedChNum)}",
+                                color = ZuekoSky,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.sp
+                            )
+                        }
+
+                        MediaArtwork(
+                            imageUrl = request.logoUrl,
+                            title = request.title,
+                            maxWidthPx = 120,
+                            maxHeightPx = 120,
+                            modifier = Modifier
+                                .size(42.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                        )
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = request.title,
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 15.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (qualityLabel.isNotBlank()) {
+                                    Text(
+                                        text = qualityLabel,
+                                        color = ZuekoEmerald,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 10.5.sp
+                                    )
+                                }
+                            }
+                            Text(
+                                text = if (request.currentEpgTitle.isNotBlank()) {
+                                    "📺 Ahora: ${request.currentEpgTitle}"
+                                } else {
+                                    "${request.subtitle.ifBlank { "TV en Vivo M3U" }}  •  ↑↓ Zapping instantáneo"
+                                },
+                                color = if (request.currentEpgTitle.isNotBlank()) ZuekoEmerald else ZuekoTextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+
+                        GlassButton(
+                            text = "Canal Anterior",
+                            icon = ZuekoIcons.RecallChannel,
+                            contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp),
+                            onClick = { onRecallLastChannel() }
+                        )
                     }
                 }
             }
@@ -2449,6 +2603,12 @@ private fun ExoSurfaceBox(
         )
     }
 
+    val surfaceModifier = if (aspectMode == AspectRatioMode.SIXTEEN_NINE) {
+        Modifier.aspectRatio(16f / 9f)
+    } else {
+        Modifier.fillMaxSize()
+    }
+
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         AndroidView(
             factory = { ctx ->
@@ -2465,6 +2625,7 @@ private fun ExoSurfaceBox(
                 view.resizeMode = when (aspectMode) {
                     AspectRatioMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                     AspectRatioMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    AspectRatioMode.SIXTEEN_NINE -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                     AspectRatioMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                 }
                 view.subtitleView?.apply {
@@ -2477,7 +2638,7 @@ private fun ExoSurfaceBox(
                     setFixedTextSize(TypedValue.COMPLEX_UNIT_SP, subtitleSize.sizeSp)
                 }
             },
-            modifier = Modifier.fillMaxSize()
+            modifier = surfaceModifier
         )
 
         if (subtitleSyncOffsetMs > 0L) {
@@ -2650,20 +2811,20 @@ private fun TrackSelectorDialog(
 
                 Spacer(Modifier.height(14.dp))
 
-                // Subtitle Sync (-0.5s / 0.0s / +0.5s)
+                // Subtitle Sync (-250ms / 0ms / +250ms)
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Text(
-                        text = "Sincronización de subtítulos",
+                        text = "Desfase de subtítulos",
                         color = dynAccent,
                         fontWeight = FontWeight.SemiBold,
                         fontSize = 13.sp
                     )
                     Text(
-                        text = String.format(Locale.US, "%+.1fs", subtitleSyncOffsetMs / 1000f),
+                        text = String.format(Locale.US, "%+d ms (%+.2fs)", subtitleSyncOffsetMs, subtitleSyncOffsetMs / 1000f),
                         color = if (subtitleSyncOffsetMs == 0L) ZuekoTextSecondary else ZuekoAmber,
                         fontWeight = FontWeight.Bold,
                         fontSize = 13.sp
@@ -2675,19 +2836,19 @@ private fun TrackSelectorDialog(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     GlassFilterChip(
-                        label = "-0.5s",
+                        label = "-250ms",
                         selected = subtitleSyncOffsetMs < 0L,
-                        onClick = { onSetSubtitleSyncOffsetMs(subtitleSyncOffsetMs - 500L) }
+                        onClick = { onSetSubtitleSyncOffsetMs(subtitleSyncOffsetMs - 250L) }
                     )
                     GlassFilterChip(
-                        label = "0.0s (Normal)",
+                        label = "0ms (Normal)",
                         selected = subtitleSyncOffsetMs == 0L,
                         onClick = { onSetSubtitleSyncOffsetMs(0L) }
                     )
                     GlassFilterChip(
-                        label = "+0.5s",
+                        label = "+250ms",
                         selected = subtitleSyncOffsetMs > 0L,
-                        onClick = { onSetSubtitleSyncOffsetMs(subtitleSyncOffsetMs + 500L) }
+                        onClick = { onSetSubtitleSyncOffsetMs(subtitleSyncOffsetMs + 250L) }
                     )
                 }
 

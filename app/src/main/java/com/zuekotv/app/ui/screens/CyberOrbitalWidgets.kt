@@ -854,85 +854,108 @@ fun ZuekoAiAssistantDialog(
                         }
                     }
 
-                    if (matchedM3uItems.isNotEmpty()) {
-                        item(key = "ai_m3u_hdr") {
-                            Text(
-                                text = "En tus listas M3U (${matchedM3uItems.size})",
-                                color = ZuekoEmerald,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 14.sp
-                            )
-                        }
-                        item(key = "ai_m3u_row") {
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                items(matchedM3uItems, key = { it.streamKey }) { ch ->
-                                    GlassFocusableCard(
-                                        onClick = { onPlayM3uItem(ch) },
-                                        modifier = Modifier.width(185.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.padding(10.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            MediaArtwork(
-                                                imageUrl = ch.logoUrl,
-                                                title = ch.cleanTitle.ifBlank { ch.title },
-                                                contentScale = ContentScale.Fit,
-                                                maxWidthPx = 120,
-                                                maxHeightPx = 120,
-                                                modifier = Modifier
-                                                    .size(40.dp)
-                                                    .clip(RoundedCornerShape(10.dp))
-                                            )
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = ch.cleanTitle.ifBlank { ch.title },
-                                                    color = Color.White,
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 12.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = ch.category,
-                                                    color = ZuekoSky,
-                                                    fontSize = 10.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
+                    val pureVodMatches = com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(matchedVodItems)
+                    if (pureVodMatches.isNotEmpty() || matchedM3uItems.isNotEmpty()) {
+                        item(key = "ai_split_tabs") {
+                            var activeAiTab by remember(pureVodMatches.isEmpty(), matchedM3uItems.isNotEmpty()) {
+                                mutableStateOf(
+                                    if (pureVodMatches.isEmpty() && matchedM3uItems.isNotEmpty()) {
+                                        com.zuekotv.app.data.model.GlobalSearchSourceTab.M3U_LISTS
+                                    } else {
+                                        com.zuekotv.app.data.model.GlobalSearchSourceTab.STREMIO_CINE_SERIES
+                                    }
+                                )
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    GlassFilterChip(
+                                        label = "🎬 Stremio Cine/Series (${pureVodMatches.size})",
+                                        selected = activeAiTab == com.zuekotv.app.data.model.GlobalSearchSourceTab.STREMIO_CINE_SERIES,
+                                        onClick = { activeAiTab = com.zuekotv.app.data.model.GlobalSearchSourceTab.STREMIO_CINE_SERIES }
+                                    )
+                                    GlassFilterChip(
+                                        label = "📡 Listas M3U (${matchedM3uItems.size})",
+                                        selected = activeAiTab == com.zuekotv.app.data.model.GlobalSearchSourceTab.M3U_LISTS,
+                                        onClick = { activeAiTab = com.zuekotv.app.data.model.GlobalSearchSourceTab.M3U_LISTS }
+                                    )
+                                }
+
+                                if (activeAiTab == com.zuekotv.app.data.model.GlobalSearchSourceTab.STREMIO_CINE_SERIES) {
+                                    if (pureVodMatches.isEmpty()) {
+                                        Text(
+                                            text = "Sin resultados en Stremio Cine/Series para esta consulta.",
+                                            color = ZuekoTextSecondary,
+                                            fontSize = 12.5.sp
+                                        )
+                                    } else {
+                                        val isTvDialog = LocalIsTvDevice.current
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                            items(pureVodMatches, key = { "z_ai_${it.primaryMetaId}" }) { card ->
+                                                val badge = card.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
+                                                    ?: card.year.takeIf { it.isNotBlank() }
+                                                TvAdaptiveCatalogPosterCard(
+                                                    title = card.title,
+                                                    posterUrl = card.posterUrl.ifBlank { card.backdropUrl },
+                                                    badgeText = badge,
+                                                    mobileSubtitle = card.aiReason.ifBlank { card.year.ifBlank { card.mediaType.label } },
+                                                    tvFixedWidth = if (isTvDialog) 98.dp else null,
+                                                    mobileFixedWidth = 134.dp,
+                                                    onClick = { onOpenVodItem(card) }
                                                 )
                                             }
                                         }
                                     }
-                                }
-                            }
-                        }
-                    }
-
-                    if (matchedVodItems.isNotEmpty()) {
-                        item(key = "ai_vod_hdr") {
-                            Text(
-                                text = "Catálogo y Complementos (${matchedVodItems.size})",
-                                color = ZuekoViolet,
-                                fontWeight = FontWeight.ExtraBold,
-                                fontSize = 14.sp
-                            )
-                        }
-                        item(key = "ai_vod_row") {
-                            val isTvDialog = LocalIsTvDevice.current
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                items(matchedVodItems, key = { "z_ai_${it.primaryMetaId}" }) { card ->
-                                    val badge = card.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
-                                        ?: card.year.takeIf { it.isNotBlank() }
-                                    TvAdaptiveCatalogPosterCard(
-                                        title = card.title,
-                                        posterUrl = card.posterUrl.ifBlank { card.backdropUrl },
-                                        badgeText = badge,
-                                        mobileSubtitle = card.aiReason.ifBlank { card.year.ifBlank { card.mediaType.label } },
-                                        tvFixedWidth = if (isTvDialog) 98.dp else null,
-                                        mobileFixedWidth = 134.dp,
-                                        onClick = { onOpenVodItem(card) }
-                                    )
+                                } else {
+                                    if (matchedM3uItems.isEmpty()) {
+                                        Text(
+                                            text = "Sin resultados en tus Listas M3U para esta consulta.",
+                                            color = ZuekoTextSecondary,
+                                            fontSize = 12.5.sp
+                                        )
+                                    } else {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            items(matchedM3uItems, key = { it.streamKey }) { ch ->
+                                                GlassFocusableCard(
+                                                    onClick = { onPlayM3uItem(ch) },
+                                                    modifier = Modifier.width(185.dp)
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                                    ) {
+                                                        MediaArtwork(
+                                                            imageUrl = ch.logoUrl,
+                                                            title = ch.cleanTitle.ifBlank { ch.title },
+                                                            contentScale = ContentScale.Fit,
+                                                            maxWidthPx = 120,
+                                                            maxHeightPx = 120,
+                                                            modifier = Modifier
+                                                                .size(40.dp)
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                        )
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Text(
+                                                                text = ch.cleanTitle.ifBlank { ch.title },
+                                                                color = Color.White,
+                                                                fontWeight = FontWeight.Bold,
+                                                                fontSize = 12.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                            Text(
+                                                                text = ch.category,
+                                                                color = ZuekoSky,
+                                                                fontSize = 10.sp,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

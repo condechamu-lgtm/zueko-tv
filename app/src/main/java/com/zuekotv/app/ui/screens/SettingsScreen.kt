@@ -193,6 +193,7 @@ fun SettingsScreen(
     onUpdateGroqFeatureFlags: (Boolean?, Boolean?, Boolean?, Boolean?) -> Unit,
     onToggleAutoCheckUpdates: (Boolean) -> Unit,
     onCheckUpdatesNow: () -> Unit,
+    onToggleAutoPlayBestUrlAi: (Boolean) -> Unit = {},
     onShowToast: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -1562,6 +1563,32 @@ fun SettingsScreen(
                             )
 
                             SettingsSwitchCard(
+                                title = "⚡ Auto-Play 1-Clic con IA (Anti-RAM)",
+                                subtitle = "Al abrir una película o episodio reproduce automáticamente la #1 Mejor URL anti-RAM elegida por la IA con aviso discreto (manteniendo el botón Fuentes para cambiar).",
+                                checked = settings.autoPlayBestUrlAi,
+                                onToggle = { onToggleAutoPlayBestUrlAi(!settings.autoPlayBestUrlAi) }
+                            )
+
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(1.dp)
+                                    .background(Color.White.copy(alpha = 0.12f))
+                            )
+
+                            Text(
+                                text = "📦 Exportar / Importar Configuración Zueko (Backup Portátil JSON / QR)",
+                                color = dynAccent,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 14.5.sp
+                            )
+                            Text(
+                                text = "Clona o transfiere todas tus URLs de listas M3U (+ EPG), complementos Stremio (manifest.json), favoritos y Mi Plan de la Semana entre celular, tablet y Android TV.",
+                                color = ZuekoTextSecondary,
+                                fontSize = 12.sp
+                            )
+
+                            SettingsSwitchCard(
                                 title = "Incluir API Key de Groq al exportar .json",
                                 subtitle = "Desmarcado por defecto por seguridad.",
                                 checked = includeGroqKeyInBackup,
@@ -1569,19 +1596,24 @@ fun SettingsScreen(
                             )
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 GlassButton(
-                                    text = "Exportar configuración (.json)",
+                                    text = "Exportar Configuración Zueko (.json)",
                                     accent = true,
                                     onClick = {
-                                        runCatching { exportBackupLauncher.launch("zueko-tv-config.json") }
-                                            .onFailure { onShowToast("Usa 'Restaurar / Descargar con QR Celular' en este TV") }
+                                        runCatching { exportBackupLauncher.launch("backup-zueko-tv.json") }
+                                            .onFailure { onOpenQrMagic() }
                                     }
                                 )
                                 GlassButton(
-                                    text = "Importar configuración (.json)",
+                                    text = "Importar Configuración Zueko (.json)",
                                     onClick = {
                                         runCatching { importBackupLauncher.launch(arrayOf("application/json", "*/*")) }
-                                            .onFailure { onShowToast("Usa 'Restaurar / Descargar con QR Celular' en este TV") }
+                                            .onFailure { onOpenQrMagic() }
                                     }
+                                )
+                                GlassButton(
+                                    text = "Clonar por QR Celular ↔ TV",
+                                    icon = ZuekoIcons.QrCode,
+                                    onClick = onOpenQrMagic
                                 )
                             }
                         }

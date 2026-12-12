@@ -1,0 +1,72 @@
+#EXTM3U
+# =====================================================================================
+#  ZUEKO TV · 🇨🇴 TV Colombia (En Vivo) — plantilla editable (override remoto)
+#
+#  Este archivo se descarga desde:
+#    https://raw.githubusercontent.com/condechamu-lgtm/zueko-tv/main/playlists/colombia-default.m3u
+#  y también va empaquetado dentro del APK como semilla offline.
+#
+#  Edítalo en GitHub para añadir/quitar/corregir canales SIN recompilar la app:
+#  la app lo vuelve a sincronizar cada 12 horas o con el botón "Actualizar señales".
+#
+#  Reglas:
+#   - Solo señales públicas / abiertas (emisoras públicas, canales con streaming oficial gratuito).
+#   - group-title = Nacionales | Noticias | Regionales | Deportes | Música | Otros
+#   - Repetir el mismo nombre de canal con otra URL crea "Señal 2", "Señal 3"… (respaldo automático).
+#   - Opcional: #EXTVLCOPT:http-user-agent=...  /  #EXTVLCOPT:http-referrer=...
+# =====================================================================================
+
+#EXTINF:-1 tvg-id="SenalColombia.co" tvg-logo="https://i.imgur.com/Y9x16vl.png" group-title="Nacionales",Señal Colombia (1080p)
+https://streaming.rtvc.gov.co/TV_Senal_Colombia_live/smil:live.smil/playlist.m3u8
+
+#EXTINF:-1 tvg-id="CanalInstitucional.co" tvg-logo="https://i.imgur.com/hqfQVrU.png" group-title="Nacionales",Canal Institucional (1080p)
+https://streaming.rtvc.gov.co/TV_CanalInstitucional_live/smil:live.smil/playlist.m3u8
+
+#EXTINF:-1 tvg-id="RedMas.co" tvg-logo="https://i.imgur.com/kuqkTMC.png" group-title="Nacionales",Red+ (720p)
+#EXTVLCOPT:http-user-agent=Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36
+https://inforedvos.lcdn.claro.net.co/Content/HLS_HLS_DIR/Live/channel(REDMASHDWEB)/master.m3u8
+
+#EXTINF:-1 tvg-id="NoticiasRCN.co" tvg-logo="https://i.imgur.com/FMX4QCM.png" group-title="Noticias",Noticias RCN (720p)
+https://jmp2.uk/plu-67d9b0ebc290c9499046e88f.m3u8
+
+#EXTINF:-1 tvg-id="NTN24.co" tvg-logo="" group-title="Noticias",NTN24 (720p)
+https://stream1.bitred.cl/ntn24/index.m3u8
+
+#EXTINF:-1 tvg-id="BluRadio.co" tvg-logo="https://i.imgur.com/w2t8CGT.png" group-title="Noticias",Blu Radio (720p)
+https://mdstrm.com/live-stream-playlist/58d1921a72e2b22e2905e493.m3u8
+
+#EXTINF:-1 tvg-id="Noticiero90Minutos.co" tvg-logo="" group-title="Noticias",Noticiero 90 Minutos
+https://play.cdn.enetres.net/621B146D29C541AFB1507809F038F471021/021/playlist.m3u8
+
+#EXTINF:-1 tvg-id="CaliTV.co" tvg-logo="https://i.imgur.com/2312Luq.png" group-title="Regionales",Cali TV
+https://tdcdigital-streams.github.io/iptv/CaliTV.m3u8
+
+#EXTINF:-1 tvg-id="HuilaTV.co" tvg-logo="" group-title="Regionales",Huila TV
+https://server.asilivehd.com:3333/live/huilatvlive.m3u8
+
+#EXTINF:-1 tvg-id="Telesantiago.co" tvg-logo="" group-title="Regionales",Telesantiago
+https://stream.canaltelesantiago.com:8000/play/TELESANTIAGO/index.m3u8
+
+#EXTINF:-1 tvg-id="Telebolivar.co" tvg-logo="" group-title="Regionales",Telebolívar
+https://tvstreaming.albpo.com/memfs/18dd99fc-d98e-41ad-b5e8-03f2d7f98bdb.m3u8
+
+#EXTINF:-1 tvg-id="FrecuenciaFTV.co" tvg-logo="" group-title="Regionales",Frecuencia F TV (1080p)
+https://tv.frecuenciaf.com/live/envivo_1080p4000kbs/index.m3u8
+
+#EXTINF:-1 tvg-id="Radionica.co" tvg-logo="" group-title="Música",Radiónica (1080p)
+https://streaming.rtvc.gov.co/TV_Radionica_live/smil:live.smil/playlist.m3u8
+
+#EXTINF:-1 tvg-id="Radionica.co" tvg-logo="" group-title="Música",Radiónica (480p)
+https://streaming.rtvc.gov.co/TV_Radionica_live/live-750/playlist.m3u8
+
+#EXTINF:-1 tvg-id="ParrandaVallenata.co" tvg-logo="" group-title="Música",Parranda Vallenata
+https://backupmaxmedia.hvmultiplay.com/hls/stream3/parrandavallenata.m3u8
+
+#EXTINF:-1 tvg-id="Supermusica.co" tvg-logo="" group-title="Música",Supermúsica
+https://backupmaxmedia.hvmultiplay.com/hls/stream4/supermusica.m3u8
+
+#EXTINF:-1 tvg-id="SalsaLatinaFM.co" tvg-logo="" group-title="Música",Salsa Latina FM
+https://tv.streamingmedia.com.co/live/salsa-latina-fm/index.m3u8
+
+#EXTINF:-1 tvg-id="Cristovision.co" tvg-logo="" group-title="Otros",Cristovisión
+https://5fc584f3f19c9.streamlock.net/cristovision/videocristovision/playlist.m3u8

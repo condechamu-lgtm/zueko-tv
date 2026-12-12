@@ -26,6 +26,9 @@
 -keep class com.zuekotv.app.util.** { *; }
 -keep class com.zuekotv.app.BuildConfig { *; }
 
+# 1B. v1.3.0 — 🇨🇴 TV Colombia engine/repository (parsed JSON snapshot cache, multi-signal failover models)
+-keep class com.zuekotv.app.data.live.** { *; }
+
 # 2. Room Database, @Entity, @Dao & KSP Generated Implementations
 -keep class * extends androidx.room.RoomDatabase { *; }
 -keep class * implements androidx.room.RoomDatabase { *; }

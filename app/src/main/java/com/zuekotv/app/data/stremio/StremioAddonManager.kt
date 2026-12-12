@@ -1397,6 +1397,7 @@ class VodCatalogAddonEngine(
                         .put("rating", item.rating)
                         .put("genre", item.genre)
                         .put("synopsis", item.synopsis)
+                        .put("runtime", item.runtime)
                         .put("sourceAddonId", item.sourceAddonId)
                         .put("sourceAddonName", item.sourceAddonName)
                 )
@@ -1444,6 +1445,7 @@ class VodCatalogAddonEngine(
                             rating = m.optCleanString("rating"),
                             genre = m.optCleanString("genre"),
                             synopsis = m.optCleanString("synopsis"),
+                            runtime = m.optCleanString("runtime"),
                             sourceAddonId = m.optLong("sourceAddonId", 0L),
                             sourceAddonName = m.optCleanString("sourceAddonName")
                         )
@@ -2203,6 +2205,7 @@ class VodCatalogAddonEngine(
                         rating = extractRatingString(m),
                         genre = parseGenresString(m),
                         synopsis = m.optCleanString("description").ifBlank { m.optCleanString("overview") },
+                        runtime = m.optCleanString("runtime"),
                         sourceAddonId = sourceAddonId,
                         sourceAddonName = sourceAddonName
                     )

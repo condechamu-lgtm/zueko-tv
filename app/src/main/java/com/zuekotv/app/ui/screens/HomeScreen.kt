@@ -1631,6 +1631,7 @@ private fun CompactVodCatalogCard(
         ?: card.year.takeIf { it.isNotBlank() }
     TvAdaptiveCatalogPosterCard(
         title = card.title,
+        previewItem = card,
         posterUrl = card.posterUrl.ifBlank { card.backdropUrl },
         badgeText = badge,
         topStartBadgeText = card.year.takeIf { it.isNotBlank() && card.rating.isNotBlank() }?.take(4),

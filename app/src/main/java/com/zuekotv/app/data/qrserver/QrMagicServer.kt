@@ -27,7 +27,9 @@ class QrMagicServer(
     private val onExportBackupJson: suspend (includeGroqKey: Boolean) -> Result<String>,
     private val onImportBackupJson: suspend (rawJson: String) -> Result<String>,
     private val onUploadGalleryBackgroundBytes: suspend (bytes: ByteArray) -> Result<String> = onUploadWallpaperBytes,
-    private val onSendRemoteSearch: suspend (query: String) -> Result<String> = { Result.success("Búsqueda enviada al TV") }
+    private val onSendRemoteSearch: suspend (query: String) -> Result<String> = { Result.success("Búsqueda enviada al TV") },
+    /** v1.3.0: "📱 Control Remoto Zueko" — D-pad / OK / Atrás / Inicio / text / TV Colombia / Zueko AI commands. */
+    private val onRemoteCommand: suspend (cmd: String, arg: String) -> Result<String> = { _, _ -> Result.success("OK") }
 ) {
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
@@ -290,6 +292,20 @@ class QrMagicServer(
                     )
                 }
 
+                method == "POST" && path == "/api/remote" -> {
+                    val json = runCatching { JSONObject(bodyString) }.getOrDefault(JSONObject())
+                    val cmd = json.optString("cmd").trim()
+                    if (cmd.isBlank() || cmd.length > 24) {
+                        writeJson(output, 400, false, "Comando vacío")
+                        return
+                    }
+                    val res = onRemoteCommand(cmd, json.optString("text").take(160))
+                    res.fold(
+                        onSuccess = { msg -> writeJson(output, 200, true, msg) },
+                        onFailure = { err -> writeJson(output, 400, false, err.message ?: "Comando no soportado") }
+                    )
+                }
+
                 else -> {
                     writeJson(output, 404, false, "Ruta no encontrada")
                 }
@@ -460,6 +476,19 @@ async function applyConfig(btn) {
     border: 1px solid rgba(56, 189, 248, 0.5);
   }
   button:disabled { opacity: 0.5; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 16px; position: sticky; top: 0; z-index: 5; padding: 6px 0; background: rgba(5,8,22,0.85); }
+  .tab { flex: 1; margin: 0; padding: 12px 8px; border-radius: 12px; background: rgba(15,23,42,0.85); border: 1px solid rgba(56,189,248,0.35); font-size: 14px; }
+  .tab.active { background: linear-gradient(90deg, #0284c7, #7c3aed); border-color: transparent; }
+  .pane { display: none; }
+  .pane.active { display: block; }
+  .pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; max-width: 320px; margin: 6px auto 0; }
+  .pad button { margin: 0; height: 74px; font-size: 26px; border-radius: 18px; background: rgba(15,23,42,0.9); border: 1px solid rgba(168,85,247,0.45); touch-action: manipulation; }
+  .pad button.ok { background: linear-gradient(135deg, #0284c7, #7c3aed); font-size: 20px; border-radius: 50%; }
+  .pad .blank { visibility: hidden; }
+  .row3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 14px; }
+  .row3 button, .row2 button { margin: 0; padding: 14px 6px; }
+  .row2 { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px; margin-top: 12px; }
+  .co { background: linear-gradient(90deg, #facc15, #2563eb 55%, #dc2626) !important; color: #0b1020 !important; }
   #toast {
     position: fixed; bottom: 18px; left: 18px; right: 18px; max-width: 460px; margin: 0 auto;
     padding: 13px 16px; border-radius: 12px; display: none; font-weight: 600; font-size: 14px;
@@ -473,6 +502,47 @@ async function applyConfig(btn) {
     <h1>🪐 ZUEKO TV PRO</h1>
     <p>Puente QR Celular &harr; Android TV (M3U, Add-ons, Fotos de Fondo, Búsqueda e IA)</p>
   </div>
+
+  <div class="tabs">
+    <button class="tab active" id="tabSend" onclick="showPane('send')">📤 Enviar al TV</button>
+    <button class="tab" id="tabRemote" onclick="showPane('remote')">📱 Control Remoto Zueko</button>
+  </div>
+
+  <div class="pane" id="paneRemote">
+    <div class="card">
+      <h2>📱 Control Remoto Zueko</h2>
+      <div class="pad">
+        <button class="blank">.</button>
+        <button onclick="rc('up')">▲</button>
+        <button class="blank">.</button>
+        <button onclick="rc('left')">◀</button>
+        <button class="ok" onclick="rc('ok')">OK</button>
+        <button onclick="rc('right')">▶</button>
+        <button class="blank">.</button>
+        <button onclick="rc('down')">▼</button>
+        <button class="blank">.</button>
+      </div>
+      <div class="row3">
+        <button class="btn-secondary" onclick="rc('back')">↩ Atrás</button>
+        <button class="btn-secondary" onclick="rc('home')">🏠 Inicio</button>
+        <button class="btn-secondary" onclick="rc('playpause')">⏯ Play/Pausa</button>
+      </div>
+    </div>
+    <div class="card">
+      <h2>⌨️ Escribir en el TV (búsqueda al instante)</h2>
+      <input id="rcText" placeholder="Escribe con el teclado de tu celular..." oninput="rcTextChanged()" autocomplete="off" />
+      <button onclick="rcSendText(true)">Buscar en el TV</button>
+    </div>
+    <div class="card">
+      <h2>⚡ Accesos directos</h2>
+      <div class="row2">
+        <button class="co" onclick="rc('colombia')">🇨🇴 TV Colombia</button>
+        <button onclick="rc('ai')">✨ Zueko AI</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="pane active" id="paneSend">
 
   <div class="card">
     <h2>🖼️ Subir fotos de fondo al TV (Rotación 1 min)</h2>
@@ -534,10 +604,41 @@ async function applyConfig(btn) {
     <input type="file" id="backupFile" accept=".json,application/json" />
     <button onclick="sendBackupJson(this)">Restaurar Configuración en el TV</button>
   </div>
+  </div>
 </div>
 <div id="toast"></div>
 
 <script>
+function showPane(which) {
+  const remote = which === 'remote';
+  document.getElementById('paneRemote').className = remote ? 'pane active' : 'pane';
+  document.getElementById('paneSend').className = remote ? 'pane' : 'pane active';
+  document.getElementById('tabRemote').className = remote ? 'tab active' : 'tab';
+  document.getElementById('tabSend').className = remote ? 'tab' : 'tab active';
+  try { localStorage.setItem('zuekoPane', which); } catch (e) {}
+  if (remote) rc('ping', '', true);
+}
+async function rc(cmd, text, quiet) {
+  try { if (navigator.vibrate) navigator.vibrate(18); } catch (e) {}
+  try {
+    const r = await fetch('/api/remote', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify({ cmd: cmd, text: text || '' }) });
+    const d = await r.json();
+    if (!d.ok || (!quiet && cmd !== 'up' && cmd !== 'down' && cmd !== 'left' && cmd !== 'right' && cmd !== 'ok')) showToast(d.message || 'Listo', !!d.ok);
+  } catch (e) {
+    showToast('Sin conexión con el TV (misma red Wi-Fi)', false);
+  }
+}
+let rcTimer = null;
+function rcTextChanged() {
+  if (rcTimer) clearTimeout(rcTimer);
+  rcTimer = setTimeout(function () { rcSendText(false); }, 650);
+}
+function rcSendText(loud) {
+  const v = document.getElementById('rcText').value.trim();
+  if (!v) return;
+  rc('text', v, !loud);
+}
+try { if (localStorage.getItem('zuekoPane') === 'remote') setTimeout(function () { showPane('remote'); }, 0); } catch (e) {}
 function showToast(msg, ok) {
   const t = document.getElementById('toast');
   t.style.display = 'block';

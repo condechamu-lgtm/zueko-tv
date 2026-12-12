@@ -791,6 +791,7 @@ private fun BestRemakesSection(
             items(combinedCards, key = { "remake_grid_${it.first.effectiveId}" }) { (card, yearCompareBadge) ->
                 TvAdaptiveCatalogPosterCard(
                     title = card.title,
+                    previewItem = card,
                     posterUrl = card.posterUrl.ifBlank { card.backdropUrl },
                     badgeText = card.rating.takeIf { it.isNotBlank() }?.let { "★ $it" },
                     topStartBadgeText = yearCompareBadge.takeIf { it.isNotBlank() },
@@ -886,6 +887,7 @@ private fun ReleasesAndUpcomingSection(
                 }
                 TvAdaptiveCatalogPosterCard(
                     title = card.title,
+                    previewItem = card,
                     posterUrl = card.posterUrl.ifBlank { card.backdropUrl },
                     badgeText = badge,
                     topStartBadgeText = if (upMatch != null) "TRÁILER" else card.year.take(4).takeIf { it.isNotBlank() },
@@ -919,6 +921,7 @@ private fun CinePosterActionCard(
         ?: item.year.takeIf { it.isNotBlank() }
     TvAdaptiveCatalogPosterCard(
         title = item.title,
+        previewItem = item,
         posterUrl = item.posterUrl.ifBlank { item.backdropUrl },
         badgeText = badge,
         medalNumber = medalNumber,

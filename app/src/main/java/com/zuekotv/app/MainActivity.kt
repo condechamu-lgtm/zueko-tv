@@ -57,6 +57,16 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.zIndex
+import com.zuekotv.app.data.model.PlaybackRequest
+import com.zuekotv.app.ui.components.FocusPreviewHost
+import com.zuekotv.app.ui.components.FocusPreviewStrip
+import com.zuekotv.app.ui.components.LocalFocusPreviewHost
+import com.zuekotv.app.util.KidsModeFilter
+import com.zuekotv.app.ui.screens.ColombiaLivePane
+import com.zuekotv.app.ui.screens.QuickProfileSwitcher
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -228,7 +238,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        val playing = viewModel.activePlayback.value != null
+        val playing = viewModel.activePlayback.value != null && !viewModel.isMiniPlayer.value
         val uiMode = viewModel.settings.value.deviceUiMode
         val isTv = uiMode == DeviceUiMode.TV ||
             (uiMode == DeviceUiMode.UNSET && packageManager.hasSystemFeature("android.software.leanback"))
@@ -251,6 +261,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun ZuekoRootApp(viewModel: MainViewModel) {
+    val kidsProfile by viewModel.isKidsProfile.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val showSplash by viewModel.showSplash.collectAsStateWithLifecycle()
     val destination by viewModel.currentDestination.collectAsStateWithLifecycle()
@@ -277,7 +288,8 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val hubCatalogSpecs by viewModel.hubCatalogSpecs.collectAsStateWithLifecycle()
     val selectedHubSpec by viewModel.selectedHubSpec.collectAsStateWithLifecycle()
     val selectedHubFilterOption by viewModel.selectedHubFilterOption.collectAsStateWithLifecycle()
-    val hubItems by viewModel.hubItems.collectAsStateWithLifecycle()
+    val hubItemsRaw by viewModel.hubItems.collectAsStateWithLifecycle()
+    val hubItems = remember(hubItemsRaw, kidsProfile) { KidsModeFilter.filterVod(hubItemsRaw, kidsProfile) }
     val isLoadingHub by viewModel.isLoadingHub.collectAsStateWithLifecycle()
     val isLoadingMoreHub by viewModel.isLoadingMoreHub.collectAsStateWithLifecycle()
     val canLoadMoreHub by viewModel.canLoadMoreHub.collectAsStateWithLifecycle()
@@ -349,6 +361,20 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             toastMessage = msg
             delay(3_200L)
             if (toastMessage == msg) toastMessage = null
+        }
+    }
+
+    // v1.3.0 "📱 Control Remoto Zueko": phone D-Pad / OK / Atrás injected as real key events (same focus path as the TV remote).
+    val hostActivity = context as? ComponentActivity
+    LaunchedEffect(hostActivity) {
+        val act = hostActivity ?: return@LaunchedEffect
+        viewModel.remoteKeyEvents.collect { code ->
+            if (code == android.view.KeyEvent.KEYCODE_BACK) {
+                act.onBackPressedDispatcher.onBackPressed()
+            } else {
+                act.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_DOWN, code))
+                act.dispatchKeyEvent(android.view.KeyEvent(android.view.KeyEvent.ACTION_UP, code))
+            }
         }
     }
 
@@ -437,40 +463,20 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     }
 
     // 3. Fullscreen Pro Player when active (unmounts background & pauses 1-min atmosphere rotation for 100% GPU/RAM focus)
+    //    v1.3.0: hosted in movableContentOf so the SAME ExoPlayer instance survives fullscreen <-> Mini-Vista moves
+    //    (never two decoders; the shell only composes while the live channel is docked in the corner).
     val currentPlay = activePlayback
-    if (currentPlay != null) {
+    val isMiniPlayerFlag by viewModel.isMiniPlayer.collectAsStateWithLifecycle()
+    val miniActive = currentPlay != null && isMiniPlayerFlag &&
+        currentPlay.mediaType == MediaType.LIVE && !isInPipMode
+    val playerHost = remember(viewModel) {
+        movableContentOf { req: PlaybackRequest, mini: Boolean ->
+            ActivePlayerHost(viewModel = viewModel, request = req, isMini = mini)
+        }
+    }
+    if (currentPlay != null && !miniActive) {
         Box(modifier = Modifier.fillMaxSize()) {
-            ProPlayerScreen(
-                request = currentPlay,
-                torrentState = torrentSessionState,
-                bufferProfile = settings.bufferProfile,
-                preferredAudioLang = settings.preferredAudioLang,
-                preferredSubtitleLang = settings.preferredSubtitleLang,
-                isGroqReady = settings.isGroqReady,
-                voiceBoostEnabled = settings.voiceBoostEnabled,
-                onToggleVoiceBoost = { viewModel.setVoiceBoostEnabled(it) },
-                subtitleSize = settings.subtitleSize,
-                subtitleColor = settings.subtitleColor,
-                subtitleBg = settings.subtitleBg,
-                onUpdateSubtitleStyle = { sz, col, bg -> viewModel.updateSubtitleStyle(sz, col, bg) },
-                isInPipMode = isInPipMode,
-                onClose = { viewModel.closePlayer() },
-                onSwitchRequest = { viewModel.switchPlaybackRequest(it) },
-                onTryNextStreamFromQueue = { viewModel.tryNextStreamInActivePlayer() },
-                onSelectStreamIndexFromQueue = { idx -> viewModel.selectStreamByIndexInActivePlayer(idx) },
-                onSelectBestUrlAiInPlayer = { viewModel.selectBestUrlInActivePlayer() },
-                onAutoRescueStream = { viewModel.autoRescueLiveM3uInPlayer() },
-                onTranslateSubtitleToSpanish = { trk, posMs, onFirstReady, prog ->
-                    viewModel.translateSubtitleTrackToSpanish(trk, posMs, onFirstReady, prog)
-                },
-                onExplainErrorWithAi = { title, err -> viewModel.explainErrorWithAi(title, err) },
-                onPlayNextVodEpisode = { meta, ep -> viewModel.playNextVodEpisodeFromPlayer(meta, ep) },
-                onRecallLastChannel = { viewModel.recallPreviousLiveChannel() },
-                onMarkDeadChannel = { key -> viewModel.markChannelDeadSignal(key, true) },
-                onSaveProgress = { req, pos, dur, done ->
-                    viewModel.recordPlaybackProgress(req, pos, dur, done)
-                }
-            )
+            playerHost(currentPlay, false)
 
             aiErrorTitle?.let { errTitle ->
                 AiExplanationDialog(
@@ -522,6 +528,11 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
         else -> destination.label
     }
 
+    // v1.3.0 Franja de Vista Previa (TV only): cards report focus; the strip debounces 1.0 s on its own.
+    val focusPreviewHost = remember { FocusPreviewHost() }
+    val previewDestination = destination == AppDestination.HOME || destination == AppDestination.MOVIES ||
+        destination == AppDestination.CINE_PRO || destination == AppDestination.SERIES || destination == AppDestination.EXPLORE
+    CompositionLocalProvider(LocalFocusPreviewHost provides (if (isTv && previewDestination) focusPreviewHost else null)) {
     Box(modifier = Modifier.fillMaxSize()) {
         // 4A. Completely Isolated Dynamic Atmosphere Background (1-min shuffle never recomposes UI or D-Pad focus!)
         IsolatedAtmosphereBackground(
@@ -866,6 +877,29 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
+        // v1.3.0 Franja de Vista Previa: thin, non-focusable strip at the bottom (TV, Inicio / Películas / Series).
+        if (isTv && previewDestination && !hasActiveModal && !showVodDetailModal && activeHubAddon == null) {
+            FocusPreviewStrip(
+                host = focusPreviewHost,
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .padding(start = if (useSideRail) 112.dp else 24.dp, end = if (miniActive) 380.dp else 24.dp, bottom = 10.dp)
+            )
+        }
+
+        // v1.3.0 Mini-Vista: the live channel keeps playing in a discreet corner (same ExoPlayer instance).
+        if (currentPlay != null && miniActive) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(end = 24.dp, bottom = if (useSideRail) 24.dp else 90.dp)
+                    .zIndex(20f)
+            ) {
+                playerHost(currentPlay, true)
+            }
+        }
+
         // 11. Floating Cyber-Orbital Toast Notification
         AnimatedVisibility(
             visible = toastMessage != null,
@@ -886,6 +920,73 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             }
         }
     }
+    } // CompositionLocalProvider (focus preview)
+}
+
+/**
+ * v1.3.0 single player host. Lives inside movableContentOf, so state (ExoPlayer, effects, AndroidView) moves
+ * between the fullscreen slot and the Mini-Vista corner without being recreated.
+ */
+@Composable
+private fun ActivePlayerHost(viewModel: MainViewModel, request: PlaybackRequest, isMini: Boolean) {
+    val uiSettingsFlow = remember(viewModel.settings) {
+        viewModel.settings.map { it.withoutWallpaperTickFields() }.distinctUntilChanged()
+    }
+    val settings by uiSettingsFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.settings.value.withoutWallpaperTickFields()
+    )
+    val torrentSessionState by viewModel.torrentSessionState.collectAsStateWithLifecycle()
+    val isInPipMode by viewModel.isInPipMode.collectAsStateWithLifecycle()
+
+    // Picking a different channel/content while docked returns to full screen (silent signal failover keeps the key).
+    var dockedKey by remember { mutableStateOf<String?>(null) }
+    LaunchedEffect(isMini) { dockedKey = if (isMini) request.streamKey else null }
+    LaunchedEffect(request.streamKey) {
+        val docked = dockedKey
+        if (isMini && docked != null && docked != request.streamKey) viewModel.setMiniPlayer(false)
+    }
+
+    ProPlayerScreen(
+        request = request,
+        torrentState = torrentSessionState,
+        bufferProfile = settings.bufferProfile,
+        preferredAudioLang = settings.preferredAudioLang,
+        preferredSubtitleLang = settings.preferredSubtitleLang,
+        isGroqReady = settings.isGroqReady,
+        voiceBoostEnabled = settings.voiceBoostEnabled,
+        onToggleVoiceBoost = { viewModel.setVoiceBoostEnabled(it) },
+        subtitleSize = settings.subtitleSize,
+        subtitleColor = settings.subtitleColor,
+        subtitleBg = settings.subtitleBg,
+        onUpdateSubtitleStyle = { sz, col, bg -> viewModel.updateSubtitleStyle(sz, col, bg) },
+        isInPipMode = isInPipMode,
+        onClose = { viewModel.closePlayer() },
+        onSwitchRequest = { viewModel.switchPlaybackRequest(it) },
+        onTryNextStreamFromQueue = { viewModel.tryNextStreamInActivePlayer() },
+        onSelectStreamIndexFromQueue = { idx -> viewModel.selectStreamByIndexInActivePlayer(idx) },
+        onSelectBestUrlAiInPlayer = { viewModel.selectBestUrlInActivePlayer() },
+        onAutoRescueStream = { viewModel.autoRescueLiveM3uInPlayer() },
+        onTranslateSubtitleToSpanish = { trk, posMs, onFirstReady, prog ->
+            viewModel.translateSubtitleTrackToSpanish(trk, posMs, onFirstReady, prog)
+        },
+        onExplainErrorWithAi = { title, err -> viewModel.explainErrorWithAi(title, err) },
+        onPlayNextVodEpisode = { meta, ep -> viewModel.playNextVodEpisodeFromPlayer(meta, ep) },
+        onRecallLastChannel = { viewModel.recallPreviousLiveChannel() },
+        onMarkDeadChannel = { key -> viewModel.markChannelDeadSignal(key, true) },
+        onSaveProgress = { req, pos, dur, done ->
+            viewModel.recordPlaybackProgress(req, pos, dur, done)
+        },
+        isMiniView = isMini,
+        onToggleMiniView = { viewModel.setMiniPlayer(it) },
+        onBrowseFromMini = { viewModel.enterMiniPlayerAndBrowse() },
+        guideTabsProvider = { viewModel.buildLiveGuideTabs(request) },
+        onPlayFromGuide = { req, tabQueue -> viewModel.playFromLiveGuide(req, tabQueue) },
+        onPrefetchNextEpisode = { meta, ep -> viewModel.prefetchNextVodEpisode(meta, ep) },
+        loadPlaybackMemory = { req -> viewModel.loadPlaybackMemory(req) },
+        onSavePlaybackMemory = { req, pos, dur, aLabel, aLang, sLabel, sLang, offset ->
+            viewModel.savePlaybackMemory(req, pos, dur, aLabel, aLang, sLabel, sLang, offset)
+        }
+    )
 }
 
 @Composable
@@ -912,6 +1013,7 @@ private fun HomeDestinationPane(
     viewModel: MainViewModel,
     onStartVoiceDictation: (VoiceTargetScreen) -> Unit
 ) {
+    val kidsProfile by viewModel.isKidsProfile.collectAsStateWithLifecycle()
     val uiSettingsFlow = remember(viewModel.settings) {
         viewModel.settings.map { it.withoutWallpaperTickFields() }.distinctUntilChanged()
     }
@@ -925,19 +1027,28 @@ private fun HomeDestinationPane(
     val seriesCount by viewModel.seriesCount.collectAsStateWithLifecycle()
 
     val heroShowcaseItems by viewModel.heroShowcaseItems.collectAsStateWithLifecycle()
-    val forYouTodayRow by viewModel.forYouTodayRow.collectAsStateWithLifecycle()
-    val movieCatalogRows by viewModel.movieCatalogRows.collectAsStateWithLifecycle()
+    val forYouTodayRowRaw by viewModel.forYouTodayRow.collectAsStateWithLifecycle()
+    val forYouTodayRow = remember(forYouTodayRowRaw, kidsProfile) { KidsModeFilter.filterVod(forYouTodayRowRaw, kidsProfile) }
+    val movieCatalogRowsRaw by viewModel.movieCatalogRows.collectAsStateWithLifecycle()
+    val movieCatalogRows = remember(movieCatalogRowsRaw, kidsProfile) { KidsModeFilter.filterRows(movieCatalogRowsRaw, kidsProfile) }
 
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
-    val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
-    val homeVodSearchResults by viewModel.homeVodSearchResults.collectAsStateWithLifecycle()
+    val searchResultsRaw by viewModel.searchResults.collectAsStateWithLifecycle()
+    val searchResults = remember(searchResultsRaw, kidsProfile) { KidsModeFilter.filterMediaItems(searchResultsRaw, kidsProfile) }
+    val homeVodSearchResultsRaw by viewModel.homeVodSearchResults.collectAsStateWithLifecycle()
+    val homeVodSearchResults = remember(homeVodSearchResultsRaw, kidsProfile) { KidsModeFilter.filterVod(homeVodSearchResultsRaw, kidsProfile) }
     val aiSemanticResults by viewModel.aiSemanticSearchResults.collectAsStateWithLifecycle()
     val isAiSearching by viewModel.isAiSearching.collectAsStateWithLifecycle()
 
     val enabledCatalogAddons by viewModel.enabledCatalogAddons.collectAsStateWithLifecycle()
-    val homeAddonRows by viewModel.homeAddonRows.collectAsStateWithLifecycle()
+    val homeAddonRowsRaw by viewModel.homeAddonRows.collectAsStateWithLifecycle()
+    val homeAddonRows = remember(homeAddonRowsRaw, kidsProfile) { KidsModeFilter.filterRows(homeAddonRowsRaw, kidsProfile) }
     val homeCatalogSlots by viewModel.homeCatalogSlots.collectAsStateWithLifecycle()
-    val homeCatalogRowStates by viewModel.homeCatalogRowStates.collectAsStateWithLifecycle()
+    val homeCatalogRowStatesRaw by viewModel.homeCatalogRowStates.collectAsStateWithLifecycle()
+    val homeCatalogRowStates = remember(homeCatalogRowStatesRaw, kidsProfile) {
+        if (!kidsProfile) homeCatalogRowStatesRaw
+        else homeCatalogRowStatesRaw.mapValues { (_, st) -> st.copy(items = KidsModeFilter.filterVod(st.items, true)) }
+    }
     val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
     val vodWatchlist by viewModel.vodWatchlist.collectAsStateWithLifecycle()
     val weeklyPlanItems by viewModel.weeklyPlanItems.collectAsStateWithLifecycle()
@@ -1008,6 +1119,7 @@ private fun HomeDestinationPane(
 
 @Composable
 private fun LiveTvDestinationPane(viewModel: MainViewModel) {
+    val kidsProfile by viewModel.isKidsProfile.collectAsStateWithLifecycle()
     val uiSettingsFlow = remember(viewModel.settings) {
         viewModel.settings.map { it.withoutWallpaperTickFields() }.distinctUntilChanged()
     }
@@ -1024,9 +1136,11 @@ private fun LiveTvDestinationPane(viewModel: MainViewModel) {
     val selectedLiveCat by viewModel.selectedLiveCategory.collectAsStateWithLifecycle()
     val viewingDeadFolder by viewModel.viewingDeadFolder.collectAsStateWithLifecycle()
     val deadCount by viewModel.deadChannelCount.collectAsStateWithLifecycle()
-    val liveChannels by viewModel.liveChannels.collectAsStateWithLifecycle()
+    val liveChannelsRaw by viewModel.liveChannels.collectAsStateWithLifecycle()
+    val liveChannels = remember(liveChannelsRaw, kidsProfile) { KidsModeFilter.filterMediaItems(liveChannelsRaw, kidsProfile) }
     val epgMap by viewModel.epgMap.collectAsStateWithLifecycle()
-    val m3uMovies by viewModel.movies.collectAsStateWithLifecycle()
+    val m3uMoviesRaw by viewModel.movies.collectAsStateWithLifecycle()
+    val m3uMovies = remember(m3uMoviesRaw, kidsProfile) { KidsModeFilter.filterMediaItems(m3uMoviesRaw, kidsProfile) }
     val m3uSeriesGroups by viewModel.seriesGroups.collectAsStateWithLifecycle()
     val activeM3uSeriesGroup by viewModel.activeSeriesGroup.collectAsStateWithLifecycle()
     val activeM3uSeriesEpisodes by viewModel.activeSeriesEpisodes.collectAsStateWithLifecycle()
@@ -1034,6 +1148,16 @@ private fun LiveTvDestinationPane(viewModel: MainViewModel) {
     val m3uFavorites by viewModel.favorites.collectAsStateWithLifecycle()
     val isCheckingDeadChannels by viewModel.isCheckingDeadChannels.collectAsStateWithLifecycle()
     val deadCheckProgressText by viewModel.deadCheckProgressText.collectAsStateWithLifecycle()
+    // v1.3.0 🇨🇴 TV Colombia (exclusive to Listas M3U; never mixed with Stremio rows)
+    val colombiaChannelsRaw by viewModel.colombiaChannels.collectAsStateWithLifecycle()
+    val colombiaChannels = remember(colombiaChannelsRaw, kidsProfile) {
+        KidsModeFilter.filterColombia(colombiaChannelsRaw, kidsProfile)
+    }
+    val colombiaFolder by viewModel.colombiaFolder.collectAsStateWithLifecycle()
+    val colombiaOnlyActive by viewModel.colombiaOnlyActive.collectAsStateWithLifecycle()
+    val colombiaRefreshing by viewModel.colombiaRefreshing.collectAsStateWithLifecycle()
+    val colombiaProbing by viewModel.colombiaProbing.collectAsStateWithLifecycle()
+    val colombiaUpdatedAt by viewModel.colombiaUpdatedAt.collectAsStateWithLifecycle()
 
     LiveTvScreen(
         smartFolders = liveSmartFolders,
@@ -1079,16 +1203,36 @@ private fun LiveTvDestinationPane(viewModel: MainViewModel) {
         m3uFavorites = m3uFavorites,
         isCheckingDeadChannels = isCheckingDeadChannels,
         deadCheckProgressText = deadCheckProgressText,
-        onCheckAndHideDeadChannels = { viewModel.verifyAndHideDeadChannels() }
+        onCheckAndHideDeadChannels = { viewModel.verifyAndHideDeadChannels() },
+        colombiaChannelCount = colombiaChannels.size,
+        colombiaContent = { query ->
+            ColombiaLivePane(
+                channels = colombiaChannels,
+                selectedFolder = colombiaFolder,
+                onlyActive = colombiaOnlyActive,
+                isRefreshing = colombiaRefreshing,
+                isProbing = colombiaProbing,
+                updatedAtMs = colombiaUpdatedAt,
+                searchQuery = query,
+                onSelectFolder = { viewModel.selectColombiaFolder(it) },
+                onRefresh = { viewModel.refreshColombiaSignals() },
+                onToggleOnlyActive = { viewModel.toggleColombiaOnlyActive() },
+                onPlay = { viewModel.playColombiaChannel(it) }
+            )
+        }
     )
 }
 
 @Composable
 private fun MoviesDestinationPane(viewModel: MainViewModel) {
+    val kidsProfile by viewModel.isKidsProfile.collectAsStateWithLifecycle()
     val context = LocalContext.current
-    val movieCatalogRows by viewModel.movieCatalogRows.collectAsStateWithLifecycle()
-    val topYearMovies by viewModel.topYearMovies.collectAsStateWithLifecycle()
-    val topMonthMovies by viewModel.topMonthMovies.collectAsStateWithLifecycle()
+    val movieCatalogRowsRaw by viewModel.movieCatalogRows.collectAsStateWithLifecycle()
+    val movieCatalogRows = remember(movieCatalogRowsRaw, kidsProfile) { KidsModeFilter.filterRows(movieCatalogRowsRaw, kidsProfile) }
+    val topYearMoviesRaw by viewModel.topYearMovies.collectAsStateWithLifecycle()
+    val topYearMovies = remember(topYearMoviesRaw, kidsProfile) { KidsModeFilter.filterVod(topYearMoviesRaw, kidsProfile) }
+    val topMonthMoviesRaw by viewModel.topMonthMovies.collectAsStateWithLifecycle()
+    val topMonthMovies = remember(topMonthMoviesRaw, kidsProfile) { KidsModeFilter.filterVod(topMonthMoviesRaw, kidsProfile) }
     val bestRemakes by viewModel.bestRemakes.collectAsStateWithLifecycle()
     val upcomingReleases by viewModel.upcomingReleases.collectAsStateWithLifecycle()
     val isLoadingMovieCatalog by viewModel.isLoadingMovieCatalog.collectAsStateWithLifecycle()
@@ -1127,6 +1271,7 @@ private fun CineProDestinationPane(
     viewModel: MainViewModel,
     onStartVoiceDictation: (VoiceTargetScreen) -> Unit
 ) {
+    val kidsProfile by viewModel.isKidsProfile.collectAsStateWithLifecycle()
     val uiSettingsFlow = remember(viewModel.settings) {
         viewModel.settings.map { it.withoutWallpaperTickFields() }.distinctUntilChanged()
     }
@@ -1134,10 +1279,13 @@ private fun CineProDestinationPane(
         initialValue = viewModel.settings.value.withoutWallpaperTickFields()
     )
     val cineProSubTab by viewModel.cineProSubTab.collectAsStateWithLifecycle()
-    val semanaZuekoRows by viewModel.semanaZuekoRows.collectAsStateWithLifecycle()
+    val semanaZuekoRowsRaw by viewModel.semanaZuekoRows.collectAsStateWithLifecycle()
+    val semanaZuekoRows = remember(semanaZuekoRowsRaw, kidsProfile) { KidsModeFilter.filterRows(semanaZuekoRowsRaw, kidsProfile) }
     val weeklyPlanItems by viewModel.weeklyPlanItems.collectAsStateWithLifecycle()
-    val topYearMovies by viewModel.topYearMovies.collectAsStateWithLifecycle()
-    val topMonthMovies by viewModel.topMonthMovies.collectAsStateWithLifecycle()
+    val topYearMoviesRaw by viewModel.topYearMovies.collectAsStateWithLifecycle()
+    val topYearMovies = remember(topYearMoviesRaw, kidsProfile) { KidsModeFilter.filterVod(topYearMoviesRaw, kidsProfile) }
+    val topMonthMoviesRaw by viewModel.topMonthMovies.collectAsStateWithLifecycle()
+    val topMonthMovies = remember(topMonthMoviesRaw, kidsProfile) { KidsModeFilter.filterVod(topMonthMoviesRaw, kidsProfile) }
     val bestRemakes by viewModel.bestRemakes.collectAsStateWithLifecycle()
     val upcomingReleases by viewModel.upcomingReleases.collectAsStateWithLifecycle()
     val globalSmartFolders by viewModel.globalSmartFolderSummaries.collectAsStateWithLifecycle()
@@ -1146,17 +1294,21 @@ private fun CineProDestinationPane(
     val enabledCatalogAddons by viewModel.enabledCatalogAddons.collectAsStateWithLifecycle()
 
     val movieSectionFilter by viewModel.movieSectionFilter.collectAsStateWithLifecycle()
-    val movieCatalogRows by viewModel.movieCatalogRows.collectAsStateWithLifecycle()
+    val movieCatalogRowsRaw by viewModel.movieCatalogRows.collectAsStateWithLifecycle()
+    val movieCatalogRows = remember(movieCatalogRowsRaw, kidsProfile) { KidsModeFilter.filterRows(movieCatalogRowsRaw, kidsProfile) }
     val isLoadingMovieCatalog by viewModel.isLoadingMovieCatalog.collectAsStateWithLifecycle()
     val movieCatalogSearch by viewModel.movieCatalogSearch.collectAsStateWithLifecycle()
-    val movieCatalogSearchResults by viewModel.movieCatalogSearchResults.collectAsStateWithLifecycle()
+    val movieCatalogSearchResultsRaw by viewModel.movieCatalogSearchResults.collectAsStateWithLifecycle()
+    val movieCatalogSearchResults = remember(movieCatalogSearchResultsRaw, kidsProfile) { KidsModeFilter.filterVod(movieCatalogSearchResultsRaw, kidsProfile) }
     val movieWatchlist by viewModel.movieWatchlist.collectAsStateWithLifecycle()
 
     val seriesSectionFilter by viewModel.seriesSectionFilter.collectAsStateWithLifecycle()
-    val seriesCatalogRows by viewModel.seriesCatalogRows.collectAsStateWithLifecycle()
+    val seriesCatalogRowsRaw by viewModel.seriesCatalogRows.collectAsStateWithLifecycle()
+    val seriesCatalogRows = remember(seriesCatalogRowsRaw, kidsProfile) { KidsModeFilter.filterRows(seriesCatalogRowsRaw, kidsProfile) }
     val isLoadingSeriesCatalog by viewModel.isLoadingSeriesCatalog.collectAsStateWithLifecycle()
     val seriesCatalogSearch by viewModel.seriesCatalogSearch.collectAsStateWithLifecycle()
-    val seriesCatalogSearchResults by viewModel.seriesCatalogSearchResults.collectAsStateWithLifecycle()
+    val seriesCatalogSearchResultsRaw by viewModel.seriesCatalogSearchResults.collectAsStateWithLifecycle()
+    val seriesCatalogSearchResults = remember(seriesCatalogSearchResultsRaw, kidsProfile) { KidsModeFilter.filterVod(seriesCatalogSearchResultsRaw, kidsProfile) }
     val seriesWatchlist by viewModel.seriesWatchlist.collectAsStateWithLifecycle()
     val watchProgressMap by viewModel.watchProgressMap.collectAsStateWithLifecycle()
 
@@ -1243,7 +1395,19 @@ private fun ProfileAiDestinationPane(viewModel: MainViewModel) {
     val tasteSnapshot by viewModel.tasteSnapshot.collectAsStateWithLifecycle()
     val weeklyPlanItems by viewModel.weeklyPlanItems.collectAsStateWithLifecycle()
     val atmosphereCatalog by viewModel.atmosphereCatalog.collectAsStateWithLifecycle()
+    val profileState by viewModel.userProfileState.collectAsStateWithLifecycle()
 
+    Column(modifier = Modifier.fillMaxSize()) {
+    // v1.3.0 Perfiles Rápidos (Principal / Niños + PIN opcional de salida)
+    QuickProfileSwitcher(
+        isKids = KidsModeFilter.isKids(profileState.profileId),
+        hasPin = profileState.kidsPinHash.isNotBlank(),
+        onEnterKids = { pin -> viewModel.switchToKidsProfile(pin) },
+        onExitKids = { pin -> viewModel.exitKidsProfile(pin) },
+        onSetPin = { pin -> viewModel.setKidsPin(pin) },
+        modifier = Modifier.padding(start = 24.dp, end = 24.dp, top = 8.dp, bottom = 6.dp)
+    )
+    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
     ProfileAiScreen(
         settings = settings,
         tasteSnapshot = tasteSnapshot,
@@ -1268,6 +1432,8 @@ private fun ProfileAiDestinationPane(viewModel: MainViewModel) {
         onOpenVodItem = { viewModel.openVodCatalogItem(it) },
         onShowToast = { viewModel.emitToast(it) }
     )
+    }
+    }
 }
 
 @Composable
@@ -1436,6 +1602,7 @@ object SideRailAccordionController {
 
     fun subItemsFor(dest: AppDestination): List<SideRailSubItem> = when (dest) {
         AppDestination.LIVE_TV -> listOf(
+            SideRailSubItem("m3u_colombia", "🇨🇴 TV Colombia", AppDestination.LIVE_TV, m3uSubFilter = com.zuekotv.app.data.model.M3uExclusiveSubFilter.TV_COLOMBIA),
             SideRailSubItem("m3u_live", "TV en Vivo", AppDestination.LIVE_TV, m3uSubFilter = com.zuekotv.app.data.model.M3uExclusiveSubFilter.LIVE_TV, liveFolder = SmartFolderKind.ALL_LISTS),
             SideRailSubItem("m3u_movies", "Películas M3U", AppDestination.LIVE_TV, m3uSubFilter = com.zuekotv.app.data.model.M3uExclusiveSubFilter.MOVIES_M3U),
             SideRailSubItem("m3u_series", "Series M3U", AppDestination.LIVE_TV, m3uSubFilter = com.zuekotv.app.data.model.M3uExclusiveSubFilter.SERIES_M3U),

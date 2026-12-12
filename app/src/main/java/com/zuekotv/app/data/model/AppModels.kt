@@ -341,7 +341,9 @@ data class VodCatalogCardItem(
     val synopsis: String = "",
     val sourceAddonId: Long = 0L,
     val sourceAddonName: String = "",
-    val aiReason: String = ""
+    val aiReason: String = "",
+    /** v1.3.0: Stremio `runtime` (e.g. "118 min") for the 1.0s D-Pad focus preview strip. */
+    val runtime: String = ""
 ) {
     val effectiveId: String get() = imdbId.ifBlank { id }
     val primaryMetaId: String get() = id.ifBlank { imdbId }
@@ -832,6 +834,8 @@ enum class GlobalSearchSourceTab(val label: String) {
 }
 
 enum class M3uExclusiveSubFilter(val label: String) {
+    /** v1.3.0: Built-in auto-updating "🇨🇴 TV Colombia (En Vivo)" list — lives ONLY inside "Listas M3U". */
+    TV_COLOMBIA("🇨🇴 TV Colombia"),
     LIVE_TV("TV en Vivo"),
     MOVIES_M3U("Películas M3U"),
     SERIES_M3U("Series M3U"),
@@ -870,5 +874,11 @@ data class PlaybackRequest(
     val startPositionMs: Long = 0L,
     val episodeQueue: List<PlaybackRequest> = emptyList(),
     val liveChannelQueue: List<PlaybackRequest> = emptyList(),
-    val initialMultiviewSecond: PlaybackRequest? = null
+    val initialMultiviewSecond: PlaybackRequest? = null,
+    /**
+     * v1.3.0: Multi-signal live channel (TV Colombia): if the active signal does not start within
+     * [silentFailoverMs] or fails, the player silently jumps to the next backup signal in [streamQueue].
+     */
+    val isMultiSignalLive: Boolean = false,
+    val silentFailoverMs: Long = 0L
 )

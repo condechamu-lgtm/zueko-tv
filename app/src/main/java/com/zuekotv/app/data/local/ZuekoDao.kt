@@ -407,4 +407,24 @@ interface ZuekoDao {
 
     @Query("DELETE FROM weekly_plan_items WHERE itemKey = :itemKey")
     suspend fun deleteWeeklyPlanItem(itemKey: String)
+
+    // --- v1.3.0 Playback memory (position + audio/subtitle/offset) ---
+    @Query("SELECT * FROM playback_memory WHERE contentKey = :contentKey LIMIT 1")
+    suspend fun getPlaybackMemory(contentKey: String): PlaybackMemoryEntity?
+
+    @Query("SELECT * FROM playback_memory WHERE seriesKey = :seriesKey AND seriesKey != '' ORDER BY updatedAt DESC LIMIT 1")
+    suspend fun getLatestSeriesPlaybackMemory(seriesKey: String): PlaybackMemoryEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertPlaybackMemory(memory: PlaybackMemoryEntity)
+
+    // --- v1.3.0 Quick profiles (Principal / Niños) ---
+    @Query("SELECT * FROM user_profile_state WHERE id = 1 LIMIT 1")
+    fun observeUserProfileState(): Flow<UserProfileStateEntity?>
+
+    @Query("SELECT * FROM user_profile_state WHERE id = 1 LIMIT 1")
+    suspend fun getUserProfileState(): UserProfileStateEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun upsertUserProfileState(state: UserProfileStateEntity)
 }

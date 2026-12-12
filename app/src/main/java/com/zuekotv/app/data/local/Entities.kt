@@ -213,3 +213,30 @@ data class WeeklyPlanItemEntity(
     val hasNewEpisodeBadge: Boolean = false,
     val addedAt: Long = System.currentTimeMillis()
 )
+
+/**
+ * v1.3.0 — Full playback memory per content (and per series as fallback): exact position, chosen audio track,
+ * chosen subtitle and subtitle sync offset in milliseconds.
+ */
+@Entity(tableName = "playback_memory")
+data class PlaybackMemoryEntity(
+    @PrimaryKey val contentKey: String,
+    val seriesKey: String = "",
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val audioTrackLabel: String = "",
+    val audioLang: String = "",
+    val subtitleLabel: String = "",
+    val subtitleLang: String = "",
+    val subtitleOffsetMs: Long = 0L,
+    val updatedAt: Long = System.currentTimeMillis()
+)
+
+/** v1.3.0 — Ultra-light quick profiles (single row id=1): "MAIN" (Principal) or "KIDS" (Niños) + optional PIN hash. */
+@Entity(tableName = "user_profile_state")
+data class UserProfileStateEntity(
+    @PrimaryKey val id: Int = 1,
+    val profileId: String = "MAIN",
+    val kidsPinHash: String = "",
+    val updatedAt: Long = System.currentTimeMillis()
+)

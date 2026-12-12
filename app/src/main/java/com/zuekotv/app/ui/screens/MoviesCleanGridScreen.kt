@@ -281,6 +281,7 @@ fun MoviesCleanGridScreen(
 
                     TvAdaptiveCatalogPosterCard(
                         title = card.title,
+                        previewItem = card,
                         posterUrl = card.posterUrl.ifBlank { card.backdropUrl },
                         badgeText = scoreBadge,
                         topStartBadgeText = topStartTag,

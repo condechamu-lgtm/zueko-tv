@@ -1,6 +1,7 @@
 package com.zuekotv.app
 
 import com.zuekotv.app.data.ai.GroqAiService
+import com.zuekotv.app.data.live.ColombiaFolder
 import com.zuekotv.app.data.local.MediaItemEntity
 import com.zuekotv.app.data.model.BundledWallpaper
 import com.zuekotv.app.data.model.MediaType
@@ -1346,8 +1347,8 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(16, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.4", BuildConfig.VERSION_NAME)
+        assertEquals(17, BuildConfig.VERSION_CODE)
+        assertEquals("1.3.0", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
             ?: java.io.File("app/signing/zueko-fixed.jks")
@@ -1915,5 +1916,261 @@ class ZuekoEngineUnitTest {
         assertEquals(1, homeRows.size)
         assertTrue(homeRows.first().items.none { guard.isM3uContaminatedCard(it) })
         assertTrue(homeRows.first().items.none { it.mediaType == MediaType.LIVE })
+    }
+
+    // --- v1.3.0: TV Colombia (multi-signal + silent failover), M3U isolation, playback memory, kids mode ---
+
+    private fun readBundledColombiaPlaylist(): String {
+        val f = listOf("../playlists/colombia-default.m3u", "playlists/colombia-default.m3u")
+            .map { java.io.File(it) }
+            .first { it.exists() }
+        return f.readText(Charsets.UTF_8)
+    }
+
+    @Test
+    fun colombiaTv_groupsMultiSignalAndFailsOverSilently() {
+        val engine = com.zuekotv.app.data.live.ColombiaTvEngine
+        val bundledTag = com.zuekotv.app.data.live.ColombiaSourceTag.BUNDLED
+
+        // 1) Bundled editable template (also the GitHub raw override) -> clean grouped cards
+        val bundled = engine.groupChannels(listOf(engine.parseM3u(readBundledColombiaPlaylist(), bundledTag)))
+        assertEquals(17, bundled.size)
+        val radionica = bundled.first { it.key == "co_tv_radionica" }
+        assertEquals(ColombiaFolder.MUSICA, radionica.folder)
+        assertEquals(2, radionica.signals.size)
+        assertEquals("FHD", radionica.signals.first().qualityLabel)
+        val redMas = bundled.first { it.key == "co_tv_red_mas" }
+        assertEquals(ColombiaFolder.NACIONALES, redMas.folder)
+        assertTrue(redMas.signals.first().userAgent.contains("Mozilla"))
+        assertEquals(ColombiaFolder.NOTICIAS, bundled.first { it.name.startsWith("Blu Radio") }.folder)
+        val counts = engine.folderCounts(bundled)
+        assertEquals(3, counts[ColombiaFolder.NACIONALES])
+        assertEquals(4, counts[ColombiaFolder.NOTICIAS])
+        assertEquals(5, counts[ColombiaFolder.REGIONALES])
+        assertEquals(4, counts[ColombiaFolder.MUSICA])
+        assertEquals(1, counts[ColombiaFolder.OTROS])
+        assertEquals(null, counts[ColombiaFolder.DEPORTES])
+
+        // 2) Same channel repeated across iptv-org + m3u.cl -> ONE card with Señal 1/2/3
+        val iptvOrg = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="CaracolTV.co" tvg-logo="https://logo.example/caracol.png" group-title="General",Caracol TV (720p)
+            https://a.example/caracol720.m3u8
+            #EXTINF:-1 tvg-id="CaracolTV.co" group-title="General",Caracol Televisión (1080p) [Geo-blocked]
+            https://a.example/caracol1080.m3u8
+        """.trimIndent()
+        val m3uCl = """
+            #EXTM3U
+            #EXTINF:-1 group-title="Colombia",Caracol | CO
+            #EXTVLCOPT:http-referrer=https://ref.example/
+            https://b.example/caracol.m3u8
+            #EXTINF:-1 group-title="Chile",Canal 13 | CL
+            https://b.example/canal13.m3u8
+        """.trimIndent()
+        val sources = listOf(
+            engine.parseM3u(iptvOrg, com.zuekotv.app.data.live.ColombiaSourceTag.IPTV_ORG),
+            engine.parseM3u(m3uCl, com.zuekotv.app.data.live.ColombiaSourceTag.M3U_CL)
+        )
+        assertTrue("Non-CO entries of m3u.cl must be dropped", sources[1].none { it.url.contains("canal13") })
+        val grouped = engine.groupChannels(sources)
+        assertEquals(1, grouped.size)
+        val caracol = grouped.single()
+        assertEquals("co_tv_caracol_tv", caracol.key)
+        assertEquals(3, caracol.signals.size)
+        assertEquals("https://a.example/caracol1080.m3u8", caracol.signals.first().url)
+
+        // Dead signal (silent health filter) moves to the end and is flagged
+        val deadKey = engine.signalUrlKey(caracol.signals.first())
+        val withDead = engine.groupChannels(sources, setOf(deadKey)).single()
+        assertEquals("https://a.example/caracol1080.m3u8", withDead.signals.last().url)
+        assertTrue(withDead.signals.last().isDead)
+        assertTrue(withDead.isAlive)
+
+        // 3) Multi-signal playback request with browser UA + Referer per signal
+        val req = engine.toPlaybackRequest(withDead, channelNumber = 1)!!
+        assertEquals(3, req.streamQueue.size)
+        assertTrue(req.isMultiSignalLive)
+        assertEquals(5_000L, req.silentFailoverMs)
+        assertTrue(req.streamQueue.all { it.requestHeaders["User-Agent"].orEmpty().contains("Mozilla") })
+        assertEquals("https://ref.example/", req.streamQueue.first { it.directUrl.contains("b.example") }.requestHeaders["Referer"])
+
+        // 4) Silent failover after 5 s without a first frame, until every signal is exhausted
+        assertTrue(engine.shouldSilentlyFailover(req, 5_000L, hasRenderedFirstFrame = false))
+        assertFalse(engine.shouldSilentlyFailover(req, 4_999L, hasRenderedFirstFrame = false))
+        assertFalse(engine.shouldSilentlyFailover(req, 9_000L, hasRenderedFirstFrame = true))
+        val second = engine.switchToNextSignal(req)!!
+        assertEquals(1, second.activeStreamIndex)
+        assertEquals(req.streamQueue[1].directUrl, second.streamUrl)
+        assertTrue(second.subtitle.contains("Señal 2 de 3"))
+        val third = engine.switchToNextSignal(second)!!
+        assertEquals(2, third.activeStreamIndex)
+        assertEquals(null, engine.switchToNextSignal(third))
+        assertFalse(engine.shouldSilentlyFailover(third, 60_000L, hasRenderedFirstFrame = false))
+
+        // 5) Parsed disk cache round-trip (instant open) + "Solo señales activas"
+        val snapshot = com.zuekotv.app.data.live.ColombiaSnapshot(
+            channels = bundled + withDead,
+            savedAtMs = 1_700_000_000_000L,
+            sourceCounts = mapOf("iptv-org" to 2, "m3u.cl" to 1),
+            healthCheckedAtMs = 1_700_000_100_000L
+        )
+        assertEquals(snapshot, engine.decodeSnapshot(engine.encodeSnapshot(snapshot)))
+        val allDead = engine.applyHealth(listOf(caracol), caracol.signals.map { engine.signalUrlKey(it) }.toSet())
+        assertFalse(allDead.single().isAlive)
+        assertTrue(engine.filterChannels(allDead + bundled, folder = null, onlyActive = true).none { it.key == caracol.key })
+        assertEquals(caracol.key, engine.filterChannels(allDead + bundled, folder = null, onlyActive = false).last().key)
+        assertEquals(4, engine.filterChannels(bundled, ColombiaFolder.MUSICA, onlyActive = false).size)
+    }
+
+    @Test
+    fun colombiaTv_staysIsolatedInsideM3uLists_neverInStremio() {
+        val engine = com.zuekotv.app.data.live.ColombiaTvEngine
+        val addonEngine = com.zuekotv.app.data.stremio.VodCatalogAddonEngine
+
+        assertEquals(
+            com.zuekotv.app.data.model.M3uExclusiveSubFilter.TV_COLOMBIA,
+            com.zuekotv.app.data.model.M3uExclusiveSubFilter.entries.first()
+        )
+
+        val channels = engine.groupChannels(
+            listOf(engine.parseM3u(readBundledColombiaPlaylist(), com.zuekotv.app.data.live.ColombiaSourceTag.BUNDLED))
+        )
+        val queue = engine.buildLiveQueue(channels)
+        assertEquals(channels.size, queue.size)
+        queue.forEachIndexed { idx, r ->
+            assertTrue(r.streamKey.startsWith(engine.STREAM_KEY_PREFIX))
+            assertTrue(engine.isColombiaStreamKey(r.streamKey))
+            assertEquals(MediaType.LIVE, r.mediaType)
+            assertEquals("", r.imdbId)
+            assertEquals(0L, r.sourceAddonId)
+            assertEquals(engine.PLAYBACK_CATALOG_TYPE, r.rawCatalogType)
+            assertEquals(idx + 1, r.channelNumber)
+        }
+
+        // Stremio Inicio rows never contain TV Colombia keys
+        val addon = addonEngine.parseManifestJsonToEntity(
+            "https://latam.example.org/manifest.json",
+            buildTestManifest(
+                "org.addon.latam", "Addon Latam",
+                listOf("""{ "type": "movie", "id": "latam_movies", "name": "Películas Latino" }""")
+            )
+        ).copy(id = 31L)
+        val slots = addonEngine.buildHomeCatalogSlots(listOf(addon))
+        assertTrue(slots.none { it.key.startsWith(engine.STREAM_KEY_PREFIX) })
+        assertTrue(slots.none { engine.isColombiaStreamKey(it.key) })
+        assertFalse(engine.isColombiaStreamKey("addon_31_movie_latam_movies"))
+    }
+
+    @Test
+    fun playbackMemory_resumesTracksAndPrefetchesNextEpisode() {
+        val policy = com.zuekotv.app.util.PlaybackMemoryPolicy
+        val entity = com.zuekotv.app.data.local.PlaybackMemoryEntity::class
+
+        val seriesRecord = com.zuekotv.app.data.local.PlaybackMemoryEntity(
+            contentKey = "ep_1", seriesKey = "vod:tt0903747",
+            positionMs = 3_000_000L, durationMs = 3_100_000L,
+            audioTrackLabel = "Español Latino", audioLang = "es",
+            subtitleLabel = "Inglés", subtitleLang = "en", subtitleOffsetMs = -250L
+        )
+        // New episode without its own record -> tracks + offset carried over from the series, start at 0
+        val fresh = policy.resolve(null, seriesRecord)!!
+        assertEquals(0L, fresh.resumePositionMs)
+        assertEquals("Español Latino", fresh.audioTrackLabel)
+        assertEquals("en", fresh.subtitleLang)
+        assertEquals(-250L, fresh.subtitleOffsetMs)
+        assertTrue(fresh.hasTrackPreferences)
+
+        // Resume guard: <10 s -> 0, near end -> 0, mid-content -> exact minute kept
+        val early = com.zuekotv.app.data.local.PlaybackMemoryEntity(contentKey = "m", positionMs = 5_000L, durationMs = 3_600_000L)
+        assertEquals(0L, policy.resolve(early, null)!!.resumePositionMs)
+        val nearEnd = early.copy(positionMs = 3_570_000L)
+        assertEquals(0L, policy.resolve(nearEnd, null)!!.resumePositionMs)
+        val mid = early.copy(positionMs = 600_000L, audioTrackLabel = "Castellano")
+        val resolvedMid = policy.resolve(mid, seriesRecord)!!
+        assertEquals(600_000L, resolvedMid.resumePositionMs)
+        assertEquals("Castellano", resolvedMid.audioTrackLabel)
+        assertEquals(null, policy.resolve(null, null))
+
+        // Smart pre-search at 2 min remaining; instant "Siguiente Episodio" window in the last 30 s
+        assertTrue(policy.shouldPrefetchNext(2_400_000L, 2_500_000L))
+        assertFalse(policy.shouldPrefetchNext(1_000_000L, 2_500_000L))
+        assertFalse(policy.shouldPrefetchNext(150_000L, 200_000L))
+        assertTrue(policy.isInstantNextWindow(2_475_000L, 2_500_000L))
+        assertFalse(policy.isInstantNextWindow(2_460_000L, 2_500_000L))
+
+        // Series key groups episodes; movies/live don't share track memory
+        val episode = com.zuekotv.app.data.model.PlaybackRequest(
+            streamKey = "vod_tt0903747:1:2", imdbId = "tt0903747:1:2",
+            title = "Breaking Bad", streamUrl = "https://x.example/e.mkv", mediaType = MediaType.SERIES
+        )
+        assertEquals("vod:tt0903747", policy.seriesKeyOf(episode))
+        assertEquals("", policy.seriesKeyOf(episode.copy(mediaType = MediaType.MOVIE)))
+        val record = policy.buildRecord(episode, 1_234L, 2_500_000L, "Español", "es", "", "", 0L, nowMs = 42L)
+        assertEquals("vod_tt0903747:1:2", record.contentKey)
+        assertEquals("vod:tt0903747", record.seriesKey)
+        assertEquals(42L, record.updatedAt)
+        assertTrue(entity.simpleName == "PlaybackMemoryEntity")
+    }
+
+    @Test
+    fun kidsProfile_filtersContentAndProtectsExitWithPin() {
+        val kids = com.zuekotv.app.util.KidsModeFilter
+        fun card(title: String, genre: String) = com.zuekotv.app.data.model.VodCatalogCardItem(
+            id = title, mediaType = MediaType.MOVIE, title = title, posterUrl = "", genre = genre
+        )
+        assertFalse(kids.isVodAllowed(card("El Conjuro", "Horror")))
+        assertFalse(kids.isVodAllowed(card("Viernes 13", "Terror, Suspenso")))
+        assertTrue(kids.isVodAllowed(card("Coco", "Animación, Familia")))
+        assertEquals(1, kids.filterVod(listOf(card("Coco", "Animación"), card("It", "Terror")), kids = true).size)
+        assertEquals(2, kids.filterVod(listOf(card("Coco", "Animación"), card("It", "Terror")), kids = false).size)
+
+        assertFalse(kids.isChannelAllowed("Venus Adult", "Otros"))
+        assertTrue(kids.isChannelAllowed("Señal Colombia", "Nacionales"))
+
+        val engine = com.zuekotv.app.data.live.ColombiaTvEngine
+        val channels = engine.groupChannels(
+            listOf(
+                engine.parseM3u(readBundledColombiaPlaylist(), com.zuekotv.app.data.live.ColombiaSourceTag.BUNDLED),
+                engine.parseM3u(
+                    "#EXTM3U\n#EXTINF:-1 group-title=\"Otros\",Venus XXX\nhttps://c.example/venus.m3u8\n",
+                    com.zuekotv.app.data.live.ColombiaSourceTag.IPTV_ORG
+                )
+            )
+        )
+        assertTrue(channels.any { it.name.startsWith("Venus") })
+        assertTrue(kids.filterColombia(channels, kids = true).none { it.name.startsWith("Venus") })
+        assertEquals(channels.size, kids.filterColombia(channels, kids = false).size)
+
+        assertTrue(kids.isKids(kids.PROFILE_KIDS))
+        assertFalse(kids.isKids(kids.PROFILE_MAIN))
+        assertFalse(kids.isValidPin("123"))
+        assertFalse(kids.isValidPin("12a4"))
+        assertTrue(kids.isValidPin("1234"))
+        assertTrue(kids.isValidPin("123456"))
+        val stored = kids.hashPin("2580")
+        assertTrue(kids.verifyPin("2580", stored))
+        assertFalse(kids.verifyPin("0000", stored))
+        assertTrue("No PIN configured -> free exit", kids.verifyPin("anything", ""))
+    }
+
+    @Test
+    fun m3uParser_appliesExtVlcOptReferrerAsPipeHeader() = runBlocking {
+        val m3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="x" group-title="Noticias",Canal Con Referer
+            #EXTVLCOPT:http-referrer=https://ref.example/
+            https://live.example/stream.m3u8
+        """.trimIndent()
+        val collected = mutableListOf<MediaItemEntity>()
+        M3uStreamingParser.parseStreamInBatches(
+            inputStream = ByteArrayInputStream(m3u.toByteArray(Charsets.UTF_8)),
+            sourceId = 9L,
+            defaultUserAgent = "DefaultUA",
+            existingFavorites = emptySet(),
+            existingDeadKeys = emptySet(),
+            batchSize = 10
+        ) { batch -> collected.addAll(batch) }
+        assertEquals(1, collected.size)
+        assertTrue(collected.first().streamUrl.endsWith("|Referer=https://ref.example/"))
     }
 }

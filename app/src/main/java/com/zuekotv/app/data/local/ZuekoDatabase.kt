@@ -47,9 +47,11 @@ class ZuekoTypeConverters {
         CategoryPrefEntity::class,
         EpgProgramEntity::class,
         TasteHistoryEventEntity::class,
-        WeeklyPlanItemEntity::class
+        WeeklyPlanItemEntity::class,
+        PlaybackMemoryEntity::class,
+        UserProfileStateEntity::class
     ],
-    version = 6,
+    version = 7,
     exportSchema = false
 )
 @TypeConverters(ZuekoTypeConverters::class)
@@ -292,6 +294,40 @@ abstract class ZuekoDatabase : RoomDatabase() {
             }
         }
 
+        /** v1.3.0 — playback memory (position + audio/subtitle/offset) and quick profiles (Principal / Niños). */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `playback_memory` (
+                        `contentKey` TEXT NOT NULL,
+                        `seriesKey` TEXT NOT NULL,
+                        `positionMs` INTEGER NOT NULL,
+                        `durationMs` INTEGER NOT NULL,
+                        `audioTrackLabel` TEXT NOT NULL,
+                        `audioLang` TEXT NOT NULL,
+                        `subtitleLabel` TEXT NOT NULL,
+                        `subtitleLang` TEXT NOT NULL,
+                        `subtitleOffsetMs` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`contentKey`)
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `user_profile_state` (
+                        `id` INTEGER NOT NULL,
+                        `profileId` TEXT NOT NULL,
+                        `kidsPinHash` TEXT NOT NULL,
+                        `updatedAt` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): ZuekoDatabase {
             return INSTANCE ?: synchronized(this) {
                 INSTANCE ?: Room.databaseBuilder(
@@ -299,7 +335,7 @@ abstract class ZuekoDatabase : RoomDatabase() {
                     ZuekoDatabase::class.java,
                     "zueko_tv.db"
                 )
-                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7)
                     .fallbackToDestructiveMigration()
                     .build()
                     .also { INSTANCE = it }

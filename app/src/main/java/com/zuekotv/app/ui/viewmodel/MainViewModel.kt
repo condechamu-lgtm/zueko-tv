@@ -7,7 +7,18 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.zuekotv.app.ZuekoApplication
 import com.zuekotv.app.data.ai.GroqAiService
+import android.view.KeyEvent
+import com.zuekotv.app.data.live.ColombiaChannel
+import com.zuekotv.app.data.live.ColombiaFolder
+import com.zuekotv.app.data.live.ColombiaSnapshot
+import com.zuekotv.app.data.live.ColombiaTvEngine
+import com.zuekotv.app.data.live.ColombiaTvRepository
+import com.zuekotv.app.data.live.LiveGuideTab
 import com.zuekotv.app.data.local.CategoryPrefEntity
+import com.zuekotv.app.data.local.UserProfileStateEntity
+import com.zuekotv.app.util.KidsModeFilter
+import com.zuekotv.app.util.PlaybackMemoryPolicy
+import com.zuekotv.app.util.ResolvedPlaybackMemory
 import com.zuekotv.app.data.local.EpgProgramEntity
 import com.zuekotv.app.data.local.MediaItemEntity
 import com.zuekotv.app.data.local.PlaylistSourceEntity
@@ -87,6 +98,8 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -513,6 +526,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val deadCheckProgressText: StateFlow<String> = _deadCheckProgressText.asStateFlow()
 
     fun selectM3uExclusiveSubFilter(filter: M3uExclusiveSubFilter) {
+        if (filter == M3uExclusiveSubFilter.TV_COLOMBIA) ensureColombiaLoaded()
         _m3uExclusiveSubFilter.value = filter
         if (filter != M3uExclusiveSubFilter.SERIES_M3U) {
             _activeSeriesGroup.value = null
@@ -1284,6 +1298,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }
             AppDestination.EXPLORE -> AppDestination.CINE_PRO
             else -> dest
+        }
+        if (targetDest == AppDestination.SETTINGS && blockedByKidsMode("Ajustes")) return
+        if (targetDest == AppDestination.LIVE_TV && _m3uExclusiveSubFilter.value == M3uExclusiveSubFilter.TV_COLOMBIA) {
+            ensureColombiaLoaded()
         }
         _currentDestination.value = targetDest
         ensureActiveTabDataLoaded(targetDest, _cineProSubTab.value)
@@ -2071,6 +2089,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun navigateToVodAddonSettings() {
+        if (blockedByKidsMode("Ajustes")) return
         closeVodDetail()
         closeAddonHub()
         _settingsHubSubTab.value = SettingsHubSubTab.STREMIO_ADDONS
@@ -2310,6 +2329,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun tryNextStreamInActivePlayer() {
         val curReq = _activePlayback.value ?: return
+        // v1.3.0: TV Colombia multi-signal channels fail over SILENTLY to the next backup signal (Señal 2, 3…).
+        if (curReq.isMultiSignalLive) {
+            val nextSignal = ColombiaTvEngine.switchToNextSignal(curReq)
+            if (nextSignal == null) {
+                emitToast("Ninguna señal de ${curReq.title} responde ahora. Prueba otro canal o \"Actualizar señales\".")
+            } else {
+                _activePlayback.value = nextSignal
+            }
+            return
+        }
         val nextIdx = curReq.activeStreamIndex + 1
         if (nextIdx !in curReq.streamQueue.indices) {
             emitToast("No hay más fuentes alternativas en la cola")
@@ -2501,12 +2530,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ------------------------------------------------------------------------------------------
+    // v1.3.0 — Smart next-episode pre-search: at 2 min remaining the Selector IA (anti-RAM) evaluates the
+    // next episode's streams on Dispatchers.IO, so "Siguiente Episodio" starts almost instantly.
+    // The torrent engine is NEVER started while prefetching (zero impact on the current video / RAM).
+    // ------------------------------------------------------------------------------------------
+    private data class PrefetchedNextEpisode(
+        val episodeId: String,
+        val streams: List<VodAddonStream>,
+        val chosen: VodAddonStream,
+        val extSubs: List<ExternalSubtitleTrack>,
+        val atMs: Long
+    )
+
+    private val nextEpisodePrefetch = java.util.concurrent.ConcurrentHashMap<String, PrefetchedNextEpisode>()
+    private var nextEpisodePrefetchJob: Job? = null
+    private val _prefetchedNextEpisodeId = MutableStateFlow("")
+    val prefetchedNextEpisodeId: StateFlow<String> = _prefetchedNextEpisodeId.asStateFlow()
+
+    fun prefetchNextVodEpisode(meta: VodDetailedMeta, nextEp: VodEpisodeInfo) {
+        val now = System.currentTimeMillis()
+        val cached = nextEpisodePrefetch[nextEp.episodeId]
+        if (cached != null && now - cached.atMs < NEXT_EPISODE_PREFETCH_TTL_MS) return
+        if (nextEpisodePrefetchJob?.isActive == true) return
+        nextEpisodePrefetchJob = viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val enabledAddons = repo.dao.getEnabledVodAddons()
+                val streams = withTimeoutOrNull(12_000L) {
+                    repo.vodEngine.fetchStreamsForTarget(
+                        enabledAddons = enabledAddons,
+                        mediaType = MediaType.SERIES,
+                        targetId = nextEp.episodeId,
+                        rawCatalogType = meta.rawCatalogType,
+                        sourceAddonId = meta.sourceAddonId
+                    )
+                }.orEmpty()
+                val playable = streams.filter {
+                    !it.requiresExternalApp && !it.isYouTube && (it.directUrl.isNotBlank() || it.isTorrent)
+                }
+                if (playable.isEmpty()) return@launch
+                val appCtx = getApplication<Application>()
+                val isTv = settings.value.deviceUiMode == DeviceUiMode.TV || ZuekoApplication.isTvOrLowRamDevice(appCtx)
+                val health = BestUrlSelectorEngine.readDeviceHealthTelemetry(appCtx)
+                val safe = playable.filter { !BestUrlSelectorEngine.isTorrentOversizedForTv(it, health) }.ifEmpty { playable }
+                val selection = BestUrlSelectorEngine.analyzeVodStreamsLiveForTv(safe, isTv, repo.httpClient, health)
+                val chosen = safe.getOrNull(selection?.bestIndex ?: 0) ?: safe.first()
+                val extSubs = withTimeoutOrNull(3_800L) {
+                    repo.vodEngine.fetchSubtitlesForTarget(
+                        enabledAddons = enabledAddons,
+                        mediaType = MediaType.SERIES,
+                        targetId = nextEp.episodeId,
+                        videoHash = chosen.videoHash,
+                        rawCatalogType = meta.rawCatalogType,
+                        sourceAddonId = meta.sourceAddonId
+                    )
+                }.orEmpty()
+                nextEpisodePrefetch.clear()
+                nextEpisodePrefetch[nextEp.episodeId] = PrefetchedNextEpisode(
+                    episodeId = nextEp.episodeId,
+                    streams = streams,
+                    chosen = chosen,
+                    extSubs = extSubs,
+                    atMs = System.currentTimeMillis()
+                )
+                _prefetchedNextEpisodeId.value = nextEp.episodeId
+            }
+        }
+    }
+
+    private fun takePrefetchedNextEpisode(episodeId: String): PrefetchedNextEpisode? {
+        val hit = nextEpisodePrefetch.remove(episodeId) ?: return null
+        if (_prefetchedNextEpisodeId.value == episodeId) _prefetchedNextEpisodeId.value = ""
+        return hit.takeIf { System.currentTimeMillis() - it.atMs < NEXT_EPISODE_PREFETCH_TTL_MS }
+    }
+
     fun playNextVodEpisodeFromPlayer(meta: VodDetailedMeta, nextEp: VodEpisodeInfo) {
         val preferredAddon = _activePlayback.value?.addonName.orEmpty()
-        emitToast("Cargando S${nextEp.season}E${nextEp.episode}...")
+        val prefetched = takePrefetchedNextEpisode(nextEp.episodeId)
+        if (prefetched == null) emitToast("Cargando S${nextEp.season}E${nextEp.episode}...")
         viewModelScope.launch {
             val enabledAddons = repo.dao.getEnabledVodAddons()
-            val streams = runCatching {
+            val streams = prefetched?.streams ?: runCatching {
                 repo.vodEngine.fetchStreamsForTarget(
                     enabledAddons = enabledAddons,
                     mediaType = MediaType.SERIES,
@@ -2519,11 +2623,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val playableQueue = streams.filter {
                 !it.requiresExternalApp && !it.isYouTube && (it.directUrl.isNotBlank() || it.isTorrent)
             }
-            val chosen = chooseBestPlayableStream(playableQueue, preferredAddon)
+            val chosen = prefetched?.chosen?.takeIf { it in playableQueue }
+                ?: chooseBestPlayableStream(playableQueue, preferredAddon)
 
             if (chosen != null) {
                 val queueIdx = playableQueue.indexOf(chosen).coerceAtLeast(0)
-                val extSubs = withTimeoutOrNull(3_800L) {
+                val extSubs = prefetched?.extSubs ?: withTimeoutOrNull(3_800L) {
                     repo.vodEngine.fetchSubtitlesForTarget(
                         enabledAddons = enabledAddons,
                         mediaType = MediaType.SERIES,
@@ -2628,6 +2733,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteVodAddon(addonRowId: Long) {
+        if (blockedByKidsMode("eliminar complementos")) return
         viewModelScope.launch {
             repo.removeVodAddon(addonRowId)
             _addonDiagnostics.value = _addonDiagnostics.value - addonRowId
@@ -2788,7 +2894,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     runCatching { repo.observeLiveChannels("", false).first() }.getOrDefault(currentFiltered)
                 }
-                baseList.take(300).mapIndexed { idx, ch ->
+                KidsModeFilter.filterMediaItems(baseList, isKidsProfile.value).take(300).mapIndexed { idx, ch ->
                     PlaybackRequest(
                         streamKey = ch.streamKey,
                         title = ch.cleanTitle.ifBlank { ch.title },
@@ -3120,6 +3226,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             emitToast("Aún no hay un canal anterior registrado.")
             return
         }
+        if (ColombiaTvEngine.isColombiaStreamKey(prevKey)) {
+            val ch = _colombiaChannels.value.firstOrNull { it.key == prevKey }
+            if (ch != null) playColombiaChannel(ch) else emitToast("El canal anterior ya no está disponible.")
+            return
+        }
         viewModelScope.launch {
             val prevItem = repo.dao.getItemByKey(prevKey)
             if (prevItem != null) {
@@ -3132,6 +3243,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun closePlayer() {
         _activePlayback.value = null
+        _isMiniPlayer.value = false
         viewModelScope.launch {
             repo.torrentEngine.stopStream(cleanFiles = true)
             GroqAiService.clearTranslatedSubtitlesCache(getApplication<Application>().cacheDir)
@@ -3375,6 +3487,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun deleteSource(sourceId: Long) {
+        if (blockedByKidsMode("eliminar listas")) return
         viewModelScope.launch {
             repo.deleteSource(sourceId)
             emitToast("Lista eliminada")
@@ -3496,7 +3609,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         appendQrLog("🔍 Búsqueda recibida desde celular: $cleanQ")
                         "Búsqueda abierta en el TV"
                     }
-                }
+                },
+                onRemoteCommand = { cmd, arg -> handleRemoteCommand(cmd, arg) }
             )
         }
     }
@@ -3513,6 +3627,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun stopQrMagicServer() {
+        // v1.3.0: keep the tiny LAN server alive while the phone is being used as "📱 Control Remoto Zueko".
+        if (isRemoteSessionActive()) return
         qrServer?.stop()
         _qrServerUrl.value = ""
     }
@@ -4994,6 +5110,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun autoRescueLiveM3uInPlayer() {
         val curReq = _activePlayback.value ?: return
+        // v1.3.0: TV Colombia → next backup signal of the SAME channel first (silent), then next channel.
+        if (curReq.isMultiSignalLive) {
+            val nextSignal = ColombiaTvEngine.switchToNextSignal(curReq)
+            if (nextSignal != null) {
+                _activePlayback.value = nextSignal
+                return
+            }
+            // All backup signals exhausted: never zap to another channel unexpectedly; just inform.
+            emitToast("📡 '${curReq.title}': ninguna señal responde ahora. Prueba otro canal o pulsa \"Actualizar señales\".")
+            return
+        }
         val queue = curReq.liveChannelQueue
         if (queue.size <= 1) return
         val cleanCur = curReq.title.replace(Regex("(?i)\\b(FHD|HD|4K|SD|HEVC)\\b"), "").trim()
@@ -5274,6 +5401,365 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ==========================================================================================
+    // v1.3.0 PRO — 🇨🇴 TV Colombia (En Vivo), Mini-Vista, playback memory, quick profiles & phone remote
+    // (declared before the trailing init block so every property is initialized before use)
+    // ==========================================================================================
+
+    private val colombiaRepo by lazy { ColombiaTvRepository(getApplication(), repo.httpClient) }
+
+    private val _colombiaChannels = MutableStateFlow<List<ColombiaChannel>>(emptyList())
+    val colombiaChannels: StateFlow<List<ColombiaChannel>> = _colombiaChannels.asStateFlow()
+
+    private val _colombiaFolder = MutableStateFlow<ColombiaFolder?>(null)
+    val colombiaFolder: StateFlow<ColombiaFolder?> = _colombiaFolder.asStateFlow()
+
+    private val _colombiaOnlyActive = MutableStateFlow(false)
+    val colombiaOnlyActive: StateFlow<Boolean> = _colombiaOnlyActive.asStateFlow()
+
+    private val _colombiaRefreshing = MutableStateFlow(false)
+    val colombiaRefreshing: StateFlow<Boolean> = _colombiaRefreshing.asStateFlow()
+
+    private val _colombiaProbing = MutableStateFlow(false)
+    val colombiaProbing: StateFlow<Boolean> = _colombiaProbing.asStateFlow()
+
+    private val _colombiaUpdatedAt = MutableStateFlow(0L)
+    val colombiaUpdatedAt: StateFlow<Long> = _colombiaUpdatedAt.asStateFlow()
+
+    private var colombiaHealthCheckedAt = 0L
+    private var colombiaSourceCounts: Map<String, Int> = emptyMap()
+    private var colombiaRefreshLoopJob: Job? = null
+    private var colombiaLoadStarted = false
+
+    /** Instant open from the parsed disk cache (or bundled seed) + 12 h background refresh loop on IO. */
+    fun ensureColombiaLoaded() {
+        if (colombiaLoadStarted) return
+        colombiaLoadStarted = true
+        viewModelScope.launch {
+            applyColombiaSnapshot(colombiaRepo.loadInstant())
+            colombiaRefreshLoopJob?.cancel()
+            colombiaRefreshLoopJob = viewModelScope.launch {
+                while (true) {
+                    if (ColombiaTvEngine.isStale(_colombiaUpdatedAt.value, System.currentTimeMillis())) {
+                        refreshColombiaSignalsInternal(silent = true)
+                    }
+                    delay(COLOMBIA_STALE_CHECK_MS)
+                }
+            }
+        }
+    }
+
+    private fun applyColombiaSnapshot(snapshot: ColombiaSnapshot) {
+        if (snapshot.channels.isNotEmpty()) _colombiaChannels.value = snapshot.channels
+        _colombiaUpdatedAt.value = snapshot.savedAtMs
+        colombiaHealthCheckedAt = snapshot.healthCheckedAtMs
+        colombiaSourceCounts = snapshot.sourceCounts
+    }
+
+    private fun currentColombiaSnapshot(): ColombiaSnapshot = ColombiaSnapshot(
+        channels = _colombiaChannels.value,
+        savedAtMs = _colombiaUpdatedAt.value,
+        sourceCounts = colombiaSourceCounts,
+        healthCheckedAtMs = colombiaHealthCheckedAt
+    )
+
+    /** Manual "Actualizar señales" button. */
+    fun refreshColombiaSignals() {
+        ensureColombiaLoaded()
+        viewModelScope.launch { refreshColombiaSignalsInternal(silent = false) }
+    }
+
+    private suspend fun refreshColombiaSignalsInternal(silent: Boolean) {
+        if (_colombiaRefreshing.value) return
+        _colombiaRefreshing.value = true
+        val before = _colombiaUpdatedAt.value
+        val snapshot = runCatching { colombiaRepo.refresh() }.getOrNull()
+        _colombiaRefreshing.value = false
+        if (snapshot != null) applyColombiaSnapshot(snapshot)
+        val fresh = snapshot != null && snapshot.savedAtMs > before
+        if (!silent) {
+            emitToast(
+                if (fresh) "🇨🇴 Señales actualizadas: ${snapshot?.channels?.size ?: 0} canales"
+                else "Sin conexión a las fuentes — se mantiene la copia guardada"
+            )
+        }
+        if (fresh && _colombiaOnlyActive.value) probeColombiaHealth(silent = true)
+    }
+
+    /** "Solo señales activas": hides dead channels (and runs the silent health probe when stale). */
+    fun toggleColombiaOnlyActive() {
+        val enabled = !_colombiaOnlyActive.value
+        _colombiaOnlyActive.value = enabled
+        if (enabled && System.currentTimeMillis() - colombiaHealthCheckedAt > COLOMBIA_HEALTH_TTL_MS) {
+            probeColombiaHealth(silent = false)
+        }
+    }
+
+    private fun probeColombiaHealth(silent: Boolean) {
+        if (_colombiaProbing.value || _colombiaChannels.value.isEmpty()) return
+        _colombiaProbing.value = true
+        viewModelScope.launch {
+            val result = runCatching { colombiaRepo.probeHealth(currentColombiaSnapshot()) }.getOrNull()
+            _colombiaProbing.value = false
+            if (result != null) {
+                applyColombiaSnapshot(result)
+                if (!silent) {
+                    val alive = result.channels.count { it.isAlive }
+                    emitToast("✓ $alive de ${result.channels.size} canales con señal activa")
+                }
+            }
+        }
+    }
+
+    fun selectColombiaFolder(folder: ColombiaFolder?) {
+        _colombiaFolder.value = folder
+    }
+
+    fun visibleColombiaChannels(): List<ColombiaChannel> = KidsModeFilter.filterColombia(
+        ColombiaTvEngine.filterChannels(_colombiaChannels.value, _colombiaFolder.value, _colombiaOnlyActive.value),
+        isKidsProfile.value
+    )
+
+    fun playColombiaChannel(channel: ColombiaChannel) {
+        val visible = visibleColombiaChannels().ifEmpty { listOf(channel) }
+        val queue = ColombiaTvEngine.buildLiveQueue(visible)
+        val number = (visible.indexOfFirst { it.key == channel.key } + 1).coerceAtLeast(1)
+        val req = ColombiaTvEngine.toPlaybackRequest(channel, channelNumber = number, liveQueue = queue)
+        if (req == null) {
+            emitToast("Este canal no tiene señales disponibles")
+            return
+        }
+        _isMiniPlayer.value = false
+        switchPlaybackRequest(req)
+    }
+
+    /** Remote / side-rail shortcut: opens "🇨🇴 TV Colombia" inside the exclusive Listas M3U box. */
+    fun openTvColombia() {
+        ensureColombiaLoaded()
+        _m3uExclusiveSubFilter.value = M3uExclusiveSubFilter.TV_COLOMBIA
+        _activeSeriesGroup.value = null
+        navigateTo(AppDestination.LIVE_TV)
+    }
+
+    /** Tabs of the translucent guide overlay: switch channels without cutting the video in progress. */
+    fun buildLiveGuideTabs(current: PlaybackRequest): List<LiveGuideTab> {
+        val isColombia = ColombiaTvEngine.isColombiaStreamKey(current.streamKey)
+        val colombiaQueue = if (isColombia && current.liveChannelQueue.isNotEmpty()) {
+            current.liveChannelQueue
+        } else {
+            ColombiaTvEngine.buildLiveQueue(visibleColombiaChannels())
+        }
+        val m3uQueue = if (!isColombia && current.liveChannelQueue.isNotEmpty()) {
+            current.liveChannelQueue
+        } else {
+            KidsModeFilter.filterMediaItems(liveChannels.value, isKidsProfile.value).take(300).mapIndexed { idx, ch ->
+                PlaybackRequest(
+                    streamKey = ch.streamKey,
+                    title = ch.cleanTitle.ifBlank { ch.title },
+                    subtitle = ch.category,
+                    streamUrl = ch.streamUrl,
+                    logoUrl = ch.logoUrl,
+                    mediaType = MediaType.LIVE,
+                    userAgent = ch.userAgent,
+                    channelNumber = idx + 1
+                )
+            }
+        }
+        return listOf(
+            LiveGuideTab(ColombiaTvEngine.GUIDE_TAB_LABEL, colombiaQueue, isColombia = true),
+            LiveGuideTab("📺 Mis listas M3U", m3uQueue, isColombia = false)
+        ).filter { it.channels.isNotEmpty() }
+    }
+
+    /** Guide overlay pick: keeps the queue of the tab it came from so zapping stays inside that list. */
+    fun playFromLiveGuide(req: PlaybackRequest, tabQueue: List<PlaybackRequest>) {
+        switchPlaybackRequest(req.copy(liveChannelQueue = tabQueue))
+    }
+
+    // --- Mini-Vista (same single ExoPlayer instance, never two decoders) ---
+    private val _isMiniPlayer = MutableStateFlow(false)
+    val isMiniPlayer: StateFlow<Boolean> = _isMiniPlayer.asStateFlow()
+
+    fun canUseMiniPlayer(): Boolean = _activePlayback.value?.mediaType == MediaType.LIVE
+
+    fun setMiniPlayer(enabled: Boolean) {
+        _isMiniPlayer.value = enabled && canUseMiniPlayer()
+    }
+
+    /** "Explorar lista": keeps the live channel in a corner and opens its list in Listas M3U. */
+    fun enterMiniPlayerAndBrowse() {
+        val cur = _activePlayback.value ?: return
+        if (cur.mediaType != MediaType.LIVE) return
+        _isMiniPlayer.value = true
+        _m3uExclusiveSubFilter.value = if (ColombiaTvEngine.isColombiaStreamKey(cur.streamKey)) {
+            ensureColombiaLoaded()
+            M3uExclusiveSubFilter.TV_COLOMBIA
+        } else {
+            M3uExclusiveSubFilter.LIVE_TV
+        }
+        navigateTo(AppDestination.LIVE_TV)
+    }
+
+    // --- Full playback memory (Room `playback_memory`) ---
+    suspend fun loadPlaybackMemory(req: PlaybackRequest): ResolvedPlaybackMemory? {
+        if (req.mediaType == MediaType.LIVE) return null
+        return withContext(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                val content = repo.dao.getPlaybackMemory(PlaybackMemoryPolicy.contentKeyOf(req))
+                val seriesKey = PlaybackMemoryPolicy.seriesKeyOf(req)
+                val series = if (seriesKey.isNotBlank()) repo.dao.getLatestSeriesPlaybackMemory(seriesKey) else null
+                PlaybackMemoryPolicy.resolve(content, series)
+            }.getOrNull()
+        }
+    }
+
+    fun savePlaybackMemory(
+        req: PlaybackRequest,
+        positionMs: Long,
+        durationMs: Long,
+        audioTrackLabel: String,
+        audioLang: String,
+        subtitleLabel: String,
+        subtitleLang: String,
+        subtitleOffsetMs: Long
+    ) {
+        if (req.mediaType == MediaType.LIVE) return
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching {
+                repo.dao.upsertPlaybackMemory(
+                    PlaybackMemoryPolicy.buildRecord(
+                        request = req,
+                        positionMs = positionMs,
+                        durationMs = durationMs,
+                        audioTrackLabel = audioTrackLabel,
+                        audioLang = audioLang,
+                        subtitleLabel = subtitleLabel,
+                        subtitleLang = subtitleLang,
+                        subtitleOffsetMs = subtitleOffsetMs
+                    )
+                )
+            }
+        }
+    }
+
+    // --- Quick profiles: Principal / Niños (Room `user_profile_state`) ---
+    val userProfileState: StateFlow<UserProfileStateEntity> = repo.dao.observeUserProfileState()
+        .map { it ?: UserProfileStateEntity() }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, UserProfileStateEntity())
+
+    val isKidsProfile: StateFlow<Boolean> = userProfileState
+        .map { KidsModeFilter.isKids(it.profileId) }
+        .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    fun switchToKidsProfile(newPin: String = "") {
+        viewModelScope.launch {
+            val cur = repo.dao.getUserProfileState() ?: UserProfileStateEntity()
+            val hash = if (KidsModeFilter.isValidPin(newPin)) KidsModeFilter.hashPin(newPin) else cur.kidsPinHash
+            repo.dao.upsertUserProfileState(
+                cur.copy(profileId = KidsModeFilter.PROFILE_KIDS, kidsPinHash = hash, updatedAt = System.currentTimeMillis())
+            )
+            if (_currentDestination.value == AppDestination.SETTINGS) _currentDestination.value = AppDestination.HOME
+            emitToast(if (hash.isNotBlank()) "🧸 Perfil Niños activado (salida con PIN)" else "🧸 Perfil Niños activado")
+        }
+    }
+
+    /** Returns true when the PIN is correct (or no PIN is configured) and the Principal profile is restored. */
+    fun exitKidsProfile(pin: String): Boolean {
+        val state = userProfileState.value
+        if (!KidsModeFilter.verifyPin(pin, state.kidsPinHash)) {
+            emitToast("PIN incorrecto")
+            return false
+        }
+        viewModelScope.launch {
+            repo.dao.upsertUserProfileState(
+                state.copy(profileId = KidsModeFilter.PROFILE_MAIN, updatedAt = System.currentTimeMillis())
+            )
+            emitToast("👤 Perfil Principal activado")
+        }
+        return true
+    }
+
+    fun setKidsPin(pin: String) {
+        if (pin.isNotBlank() && !KidsModeFilter.isValidPin(pin)) {
+            emitToast("El PIN debe tener de 4 a 6 dígitos")
+            return
+        }
+        if (isKidsProfile.value) {
+            emitToast("🔒 Cambia al perfil Principal para editar el PIN")
+            return
+        }
+        viewModelScope.launch {
+            val cur = repo.dao.getUserProfileState() ?: UserProfileStateEntity()
+            repo.dao.upsertUserProfileState(
+                cur.copy(kidsPinHash = if (pin.isBlank()) "" else KidsModeFilter.hashPin(pin), updatedAt = System.currentTimeMillis())
+            )
+            emitToast(if (pin.isBlank()) "PIN de Niños eliminado" else "🔐 PIN de salida de Niños guardado")
+        }
+    }
+
+    /** Kids mode blocks deleting lists/add-ons and opening Settings. Returns true when the action is blocked. */
+    private fun blockedByKidsMode(action: String): Boolean {
+        if (!isKidsProfile.value) return false
+        emitToast("🔒 Perfil Niños: $action está bloqueado. Cambia al perfil Principal.")
+        return true
+    }
+
+    // --- 📱 Control Remoto Zueko (QR bridge → TV key injection) ---
+    private val _remoteKeyEvents = MutableSharedFlow<Int>(extraBufferCapacity = 32)
+    val remoteKeyEvents: SharedFlow<Int> = _remoteKeyEvents.asSharedFlow()
+
+    @Volatile
+    private var lastRemoteCommandAtMs = 0L
+
+    private fun isRemoteSessionActive(): Boolean =
+        lastRemoteCommandAtMs > 0L && System.currentTimeMillis() - lastRemoteCommandAtMs < REMOTE_SESSION_KEEPALIVE_MS
+
+    private suspend fun handleRemoteCommand(cmd: String, arg: String): Result<String> = runCatching {
+        lastRemoteCommandAtMs = System.currentTimeMillis()
+        withContext(kotlinx.coroutines.Dispatchers.Main) {
+            when (cmd.trim().lowercase()) {
+                "up" -> { _remoteKeyEvents.tryEmit(KeyEvent.KEYCODE_DPAD_UP); "▲" }
+                "down" -> { _remoteKeyEvents.tryEmit(KeyEvent.KEYCODE_DPAD_DOWN); "▼" }
+                "left" -> { _remoteKeyEvents.tryEmit(KeyEvent.KEYCODE_DPAD_LEFT); "◀" }
+                "right" -> { _remoteKeyEvents.tryEmit(KeyEvent.KEYCODE_DPAD_RIGHT); "▶" }
+                "ok" -> { _remoteKeyEvents.tryEmit(KeyEvent.KEYCODE_DPAD_CENTER); "OK" }
+                "back" -> { _remoteKeyEvents.tryEmit(KeyEvent.KEYCODE_BACK); "Atrás" }
+                "playpause" -> { _remoteKeyEvents.tryEmit(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE); "Play/Pausa" }
+                "home" -> {
+                    if (!_isMiniPlayer.value) setMiniPlayer(true)
+                    navigateTo(AppDestination.HOME)
+                    "Inicio"
+                }
+                "text" -> {
+                    val q = arg.trim().take(120)
+                    if (_currentDestination.value != AppDestination.HOME) navigateTo(AppDestination.HOME)
+                    setSearchQuery(q)
+                    "Buscando en el TV: $q"
+                }
+                "colombia" -> {
+                    if (!_isMiniPlayer.value) setMiniPlayer(true)
+                    openTvColombia()
+                    "🇨🇴 TV Colombia abierta en el TV"
+                }
+                "ai" -> {
+                    openZuekoAiModal()
+                    "✨ Zueko AI abierto en el TV"
+                }
+                "ping" -> "Conectado a ZUEKO TV"
+                else -> throw IllegalArgumentException("Comando no soportado: $cmd")
+            }
+        }
+    }
+
+    init {
+        // v1.3.0: TV Colombia warms up from the parsed disk cache a few seconds AFTER startup (never blocks
+        // Inicio's instant start); the 12 h refresh loop then runs silently on Dispatchers.IO.
+        viewModelScope.launch {
+            delay(COLOMBIA_WARMUP_DELAY_MS)
+            ensureColombiaLoaded()
+        }
+    }
+
     fun emitToast(msg: String) {
         _toastEvents.tryEmit(msg)
     }
@@ -5282,11 +5768,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         super.onCleared()
         voiceRecorder.cancelAndCleanup()
         qrServer?.stop()
+        colombiaRefreshLoopJob?.cancel()
         repo.torrentEngine.stopStream(cleanFiles = true)
         GroqAiService.clearTranslatedSubtitlesCache(getApplication<Application>().cacheDir)
     }
 
     companion object {
+        const val NEXT_EPISODE_PREFETCH_TTL_MS = 15L * 60_000L
+        const val COLOMBIA_STALE_CHECK_MS = 60L * 60_000L
+        const val COLOMBIA_HEALTH_TTL_MS = 6L * 60L * 60_000L
+        const val COLOMBIA_WARMUP_DELAY_MS = 4_000L
+        const val REMOTE_SESSION_KEEPALIVE_MS = 15L * 60_000L
+
         fun shouldMarkAsCompleted(positionMs: Long, durationMs: Long, explicitCompleted: Boolean = false): Boolean {
             return explicitCompleted || (durationMs > 30_000L && positionMs >= (durationMs * 90L) / 100L)
         }

@@ -52,6 +52,7 @@ object M3uStreamingParser {
         var pendingGroup = ""
         var pendingTvgId = ""
         var pendingUserAgent = defaultUserAgent
+        var pendingReferrer = ""
 
         reader.useLines { lines ->
             val iterator = lines.iterator()
@@ -83,7 +84,10 @@ object M3uStreamingParser {
                         } else {
                             attrs["tvg-name"].orEmpty().ifBlank { "Canal ${totalCount + 1}" }
                         }
-                        pendingUserAgent = attrs["user-agent"]?.takeIf { it.isNotBlank() } ?: defaultUserAgent
+                        pendingUserAgent = attrs["user-agent"]?.takeIf { it.isNotBlank() }
+                            ?: attrs["http-user-agent"]?.takeIf { it.isNotBlank() }
+                            ?: defaultUserAgent
+                        pendingReferrer = attrs["http-referrer"] ?: attrs["http-referer"] ?: ""
                     }
 
                     rawLine.startsWith("#EXTGRP:", ignoreCase = true) -> {
@@ -98,6 +102,11 @@ object M3uStreamingParser {
                         if (opt.startsWith("http-user-agent=", ignoreCase = true)) {
                             val ua = opt.substringAfter("=").trim()
                             if (ua.isNotBlank()) pendingUserAgent = ua
+                        } else if (opt.startsWith("http-referrer=", ignoreCase = true) ||
+                            opt.startsWith("http-referer=", ignoreCase = true)
+                        ) {
+                            val ref = opt.substringAfter("=").trim()
+                            if (ref.isNotBlank()) pendingReferrer = ref
                         }
                     }
 
@@ -125,7 +134,12 @@ object M3uStreamingParser {
                             basePart.startsWith("rtmp://", ignoreCase = true) ||
                             basePart.startsWith("rtsp://", ignoreCase = true)
                         ) {
-                            val streamUrl = rawLine
+                            // v1.3.0: #EXTVLCOPT:http-referrer → Kodi pipe header (only when no inline headers exist)
+                            val streamUrl = if (pendingReferrer.isNotBlank() && pipeIdx < 0) {
+                                "$rawLine|Referer=$pendingReferrer"
+                            } else {
+                                rawLine
+                            }
                             val finalTitle = pendingTitle.ifBlank {
                                 basePart.substringAfterLast('/').substringBefore('?').ifBlank { "Stream ${totalCount + 1}" }
                             }
@@ -167,6 +181,7 @@ object M3uStreamingParser {
                         pendingGroup = ""
                         pendingTvgId = ""
                         pendingUserAgent = defaultUserAgent
+                        pendingReferrer = ""
                     }
                 }
             }

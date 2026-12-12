@@ -43,6 +43,8 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -165,6 +167,10 @@ import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoViolet
 import com.zuekotv.app.util.StreamPlayerHttp
 import com.zuekotv.app.util.SystemStorageAndMonitorHelper
+import com.zuekotv.app.data.live.ColombiaTvEngine
+import com.zuekotv.app.data.live.LiveGuideTab
+import com.zuekotv.app.util.PlaybackMemoryPolicy
+import com.zuekotv.app.util.ResolvedPlaybackMemory
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -176,6 +182,50 @@ private data class TrackChoice(
     val groupIndex: Int,
     val trackIndex: Int
 )
+
+/** v1.3.0 memory: (label, language) of the currently selected track of [type], or blanks. */
+@OptIn(UnstableApi::class)
+private fun selectedTrackIdentity(tracks: Tracks, type: Int): Pair<String, String> {
+    for (g in tracks.groups) {
+        if (g.type != type) continue
+        for (i in 0 until g.length) {
+            if (g.isTrackSelected(i)) {
+                val f = g.getTrackFormat(i)
+                return f.label.orEmpty() to f.language.orEmpty()
+            }
+        }
+    }
+    return "" to ""
+}
+
+/** v1.3.0 memory: re-selects a remembered track (exact label first, then language). True when settled. */
+@OptIn(UnstableApi::class)
+private fun applyRememberedTrack(player: ExoPlayer, type: Int, label: String, lang: String): Boolean {
+    if (label.isBlank() && lang.isBlank()) return true
+    var best: Pair<Tracks.Group, Int>? = null
+    for (g in player.currentTracks.groups) {
+        if (g.type != type || !g.isSupported) continue
+        for (i in 0 until g.length) {
+            if (!g.isTrackSupported(i)) continue
+            val f = g.getTrackFormat(i)
+            if (label.isNotBlank() && f.label == label && (lang.isBlank() || f.language.orEmpty() == lang)) {
+                best = g to i
+                break
+            }
+            if (best == null && lang.isNotBlank() && f.language.orEmpty().equals(lang, ignoreCase = true)) {
+                best = g to i
+            }
+        }
+    }
+    val (group, idx) = best ?: return false
+    if (group.isTrackSelected(idx)) return true
+    player.trackSelectionParameters = player.trackSelectionParameters
+        .buildUpon()
+        .setTrackTypeDisabled(type, false)
+        .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, idx))
+        .build()
+    return true
+}
 
 private enum class SourceFallbackStage {
     AUTO,
@@ -386,7 +436,16 @@ fun ProPlayerScreen(
     onPlayNextVodEpisode: (VodDetailedMeta, VodEpisodeInfo) -> Unit,
     onRecallLastChannel: () -> Unit,
     onMarkDeadChannel: (String) -> Unit,
-    onSaveProgress: (PlaybackRequest, Long, Long, Boolean) -> Unit
+    onSaveProgress: (PlaybackRequest, Long, Long, Boolean) -> Unit,
+    // --- v1.3.0 PRO hooks (all optional) ---
+    isMiniView: Boolean = false,
+    onToggleMiniView: (Boolean) -> Unit = {},
+    onBrowseFromMini: () -> Unit = {},
+    guideTabsProvider: (() -> List<LiveGuideTab>)? = null,
+    onPlayFromGuide: ((PlaybackRequest, List<PlaybackRequest>) -> Unit)? = null,
+    onPrefetchNextEpisode: ((VodDetailedMeta, VodEpisodeInfo) -> Unit)? = null,
+    loadPlaybackMemory: (suspend (PlaybackRequest) -> ResolvedPlaybackMemory?)? = null,
+    onSavePlaybackMemory: ((PlaybackRequest, Long, Long, String, String, String, String, Long) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val view = LocalView.current
@@ -556,6 +615,55 @@ fun ProPlayerScreen(
         } else null
     }
 
+    // --- v1.3.0 Full playback memory (Room): minute, audio track, subtitle track, subtitle offset ---
+    val memoryEnabled = request.mediaType != MediaType.LIVE && !request.isMultiSignalLive
+    var nextEpPrefetchFired by remember(request.streamKey) { mutableStateOf(false) }
+    var memoryReadyToSave by remember(request.streamKey) { mutableStateOf(false) }
+
+    fun persistPlaybackMemory() {
+        if (!memoryEnabled || !memoryReadyToSave) return
+        val save = onSavePlaybackMemory ?: return
+        val pos = primaryPlayer.currentPosition
+        if (pos <= 0L) return
+        val tracks = primaryPlayer.currentTracks
+        val (audioLabel, audioLang) = selectedTrackIdentity(tracks, C.TRACK_TYPE_AUDIO)
+        val (subLabel, subLang) = selectedTrackIdentity(tracks, C.TRACK_TYPE_TEXT)
+        save(request, pos, primaryPlayer.duration.coerceAtLeast(0L), audioLabel, audioLang, subLabel, subLang, subtitleSyncOffsetMs)
+    }
+
+    LaunchedEffect(primaryPlayer, memoryEnabled) {
+        if (!memoryEnabled) return@LaunchedEffect
+        val loader = loadPlaybackMemory
+        val mem = if (loader != null) runCatching { loader(request) }.getOrNull() else null
+        if (mem != null) {
+            if (mem.subtitleOffsetMs != 0L && subtitleSyncOffsetMs == 0L) {
+                subtitleSyncOffsetMs = mem.subtitleOffsetMs.coerceIn(-15_000L, 15_000L)
+            }
+            if (request.startPositionMs <= 0L && mem.resumePositionMs > 0L && primaryPlayer.currentPosition < 5_000L) {
+                primaryPlayer.seekTo(mem.resumePositionMs)
+            }
+            // Tracks appear progressively (embedded first, external subs later): retry cheaply for ~20 s.
+            var audioDone = false
+            var subDone = false
+            for (attempt in 0 until 40) {
+                if (!primaryPlayer.currentTracks.isEmpty) {
+                    if (!audioDone) audioDone = applyRememberedTrack(primaryPlayer, C.TRACK_TYPE_AUDIO, mem.audioTrackLabel, mem.audioLang)
+                    if (!subDone) subDone = applyRememberedTrack(primaryPlayer, C.TRACK_TYPE_TEXT, mem.subtitleLabel, mem.subtitleLang)
+                }
+                if (audioDone && subDone) break
+                delay(500L)
+            }
+        }
+        memoryReadyToSave = true
+    }
+
+    // Save right after the user changes tracks (dialog closed) or nudges the subtitle sync.
+    LaunchedEffect(showTracksDialog, subtitleSyncOffsetMs, memoryReadyToSave) {
+        if (!memoryEnabled || showTracksDialog || !memoryReadyToSave) return@LaunchedEffect
+        delay(1_500L)
+        persistPlaybackMemory()
+    }
+
     val isMonitorCurrentlyVisible = !isInPipMode && !isTouchLocked && showLiveMonitor && (hudVisible || pinLiveMonitor)
 
     LaunchedEffect(isMonitorCurrentlyVisible, primaryPlayer) {
@@ -594,13 +702,13 @@ fun ProPlayerScreen(
             if (!autoRescueTriggered) {
                 if (hasNextStreamInQueue && onTryNextStreamFromQueue != null) {
                     autoRescueTriggered = true
-                    gestureOverlayText = "⚡ Auto-Rescate IA: cambiando a siguiente mejor fuente..."
-                    gestureOverlayTick++
+                    if (!request.isMultiSignalLive) gestureOverlayText = "⚡ Auto-Rescate IA: cambiando a siguiente mejor fuente..."
+                    if (!request.isMultiSignalLive) gestureOverlayTick++
                     onTryNextStreamFromQueue()
                 } else if (request.mediaType == MediaType.LIVE && onAutoRescueStream != null) {
                     autoRescueTriggered = true
-                    gestureOverlayText = "⚡ Auto-Rescate IA: conmutando espejo en vivo..."
-                    gestureOverlayTick++
+                    if (!request.isMultiSignalLive) gestureOverlayText = "⚡ Auto-Rescate IA: conmutando espejo en vivo..."
+                    if (!request.isMultiSignalLive) gestureOverlayTick++
                     onAutoRescueStream()
                 }
             }
@@ -620,19 +728,36 @@ fun ProPlayerScreen(
                 if (stalledSeconds >= 9 && !autoRescueTriggered) {
                     if (hasNextStreamInQueue && onTryNextStreamFromQueue != null) {
                         autoRescueTriggered = true
-                        gestureOverlayText = "⚡ Auto-Rescate IA (>8s búfer): cambiando a siguiente fuente..."
-                        gestureOverlayTick++
+                        if (!request.isMultiSignalLive) gestureOverlayText = "⚡ Auto-Rescate IA (>8s búfer): cambiando a siguiente fuente..."
+                        if (!request.isMultiSignalLive) gestureOverlayTick++
                         onTryNextStreamFromQueue()
                         break
                     } else if (request.mediaType == MediaType.LIVE && onAutoRescueStream != null) {
                         autoRescueTriggered = true
-                        gestureOverlayText = "⚡ Auto-Rescate IA (>8s corte): conmutando espejo M3U..."
-                        gestureOverlayTick++
+                        if (!request.isMultiSignalLive) gestureOverlayText = "⚡ Auto-Rescate IA (>8s corte): conmutando espejo M3U..."
+                        if (!request.isMultiSignalLive) gestureOverlayTick++
                         onAutoRescueStream()
                         break
                     }
                 }
             }
+        }
+    }
+
+    // v1.3.0 Silent multi-signal failover (TV Colombia): if the current "Señal N" has not rendered a first
+    // frame within `silentFailoverMs` (5 s), jump to the next backup signal of the SAME channel with no
+    // overlay or toast. HTTP→HTTPS redirects between protocols are followed by the shared OkHttp client
+    // (followRedirects + followSslRedirects = Media3 setAllowCrossProtocolRedirects(true) equivalent).
+    LaunchedEffect(request.streamKey, request.activeStreamIndex, request.isMultiSignalLive) {
+        if (!request.isMultiSignalLive || request.silentFailoverMs <= 0L) return@LaunchedEffect
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        delay(request.silentFailoverMs)
+        val elapsed = android.os.SystemClock.elapsedRealtime() - startedAt
+        if (!autoRescueTriggered &&
+            ColombiaTvEngine.shouldSilentlyFailover(request, elapsed, hasRenderedVideoOnce)
+        ) {
+            autoRescueTriggered = true
+            onTryNextStreamFromQueue?.invoke()
         }
     }
 
@@ -739,6 +864,7 @@ fun ProPlayerScreen(
 
         onDispose {
             onSaveProgress(request, primaryPlayer.currentPosition, primaryPlayer.duration, false)
+            runCatching { persistPlaybackMemory() }
             primaryPlayer.removeListener(listener)
             primaryPlayer.release()
         }
@@ -846,8 +972,20 @@ fun ProPlayerScreen(
             }
 
             ticks++
+            // v1.3.0: pre-search the next episode (anti-RAM Selector IA on Dispatchers.IO) at 2 min left,
+            // once per episode, so "Siguiente Episodio" in the last 30 s starts almost instantly.
+            if (!nextEpPrefetchFired &&
+                nextVodEp != null && vodMeta != null && onPrefetchNextEpisode != null &&
+                PlaybackMemoryPolicy.shouldPrefetchNext(currentPosMs, durationMs)
+            ) {
+                nextEpPrefetchFired = true
+                onPrefetchNextEpisode(vodMeta, nextVodEp)
+            }
             if (ticks % 8 == 0 && primaryPlayer.isPlaying) {
                 onSaveProgress(request, currentPosMs, durationMs, false)
+            }
+            if (ticks % 20 == 0 && primaryPlayer.isPlaying) {
+                persistPlaybackMemory()
             }
             delay(500L)
         }
@@ -943,9 +1081,11 @@ fun ProPlayerScreen(
         showChannelDrawer,
         showNextEpPrompt,
         nextEpCancelled,
-        showFloatingSkipIntro
+        showFloatingSkipIntro,
+        isMiniView
     ) {
         when {
+            isMiniView -> Unit // Mini-Vista: the browsed screen keeps D-Pad focus
             showChannelDrawer -> Unit // Drawer focuses active channel itself
             hudVisible && isTv -> {
                 delay(60L)
@@ -966,7 +1106,7 @@ fun ProPlayerScreen(
         }
     }
 
-    BackHandler {
+    BackHandler(enabled = !isMiniView) {
         when {
             isTouchLocked -> {
                 showUnlockPadlockHint = true
@@ -981,6 +1121,9 @@ fun ProPlayerScreen(
             else -> onClose()
         }
     }
+
+    val canOpenLiveGuide = request.liveChannelQueue.isNotEmpty() ||
+        (request.mediaType == MediaType.LIVE && guideTabsProvider != null)
 
     fun zapLiveChannel(delta: Int) {
         val queue = request.liveChannelQueue
@@ -1053,6 +1196,30 @@ fun ProPlayerScreen(
         mutableFloatStateOf(if (winAttr in 0.05f..1f) winAttr else 0.65f)
     }
 
+    // v1.3.0 Live guide overlay tabs (computed only while the drawer is open → zero idle cost).
+    val liveGuideTabs = remember(showChannelDrawer, request.streamKey) {
+        if (showChannelDrawer && request.mediaType == MediaType.LIVE) guideTabsProvider?.invoke().orEmpty() else emptyList()
+    }
+
+    // Multiview would keep a 2nd decoder alive: Mini-Vista always collapses to the single primary player.
+    LaunchedEffect(isMiniView) {
+        if (isMiniView && isMultiview) isMultiview = false
+        if (isMiniView) showChannelDrawer = false
+    }
+
+    // v1.3.0 Mini-Vista: SAME ExoPlayer instance (all effects above stay alive), rendered in a corner card.
+    if (isMiniView) {
+        LiveMiniPlayerCard(
+            player = primaryPlayer,
+            title = request.title,
+            subtitle = request.subtitle,
+            isBuffering = isBuffering,
+            onFullscreen = { onToggleMiniView(false) },
+            onClose = onClose
+        )
+        return
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -1110,7 +1277,7 @@ fun ProPlayerScreen(
                             true
                         } else if (fullscreenIdle && request.mediaType == MediaType.LIVE) {
                             if (isKeyUp) {
-                                if (request.liveChannelQueue.isNotEmpty()) {
+                                if (canOpenLiveGuide) {
                                     showChannelDrawer = true
                                 } else {
                                     hudVisible = true
@@ -1181,7 +1348,7 @@ fun ProPlayerScreen(
                         } else false
                     }
                     Key.Guide -> {
-                        if (request.liveChannelQueue.isNotEmpty()) {
+                        if (canOpenLiveGuide) {
                             if (isKeyUp) showChannelDrawer = !showChannelDrawer
                             true
                         } else false
@@ -1200,7 +1367,7 @@ fun ProPlayerScreen(
                         )
                         if (fullscreenIdle && !floatingOverlayFocused) {
                             if (isKeyUp) {
-                                if (request.mediaType == MediaType.LIVE && request.liveChannelQueue.isNotEmpty() && !isMultiview) {
+                                if (request.mediaType == MediaType.LIVE && canOpenLiveGuide && !isMultiview) {
                                     showChannelDrawer = true
                                 } else {
                                     hudVisible = true
@@ -1907,7 +2074,7 @@ fun ProPlayerScreen(
                                 )
                             }
 
-                            if (request.liveChannelQueue.isNotEmpty()) {
+                            if (canOpenLiveGuide) {
                                 GlassButton(
                                     text = "Canales",
                                     icon = ZuekoIcons.ChannelList,
@@ -1916,6 +2083,17 @@ fun ProPlayerScreen(
                                         hudInteractionTick++
                                         hudVisible = false
                                         showChannelDrawer = true
+                                    }
+                                )
+                            }
+
+                            if (request.mediaType == MediaType.LIVE && !isMultiview && !isInPipMode) {
+                                GlassButton(
+                                    text = "🗗 Mini-Vista",
+                                    onClick = {
+                                        hudInteractionTick++
+                                        hudVisible = false
+                                        onBrowseFromMini()
                                     }
                                 )
                             }
@@ -2291,7 +2469,20 @@ fun ProPlayerScreen(
                     hudVisible = true
                     hudInteractionTick++
                 },
-                onCloseDrawer = { showChannelDrawer = false }
+                onCloseDrawer = { showChannelDrawer = false },
+                guideTabs = liveGuideTabs,
+                onSelectFromTab = onPlayFromGuide?.let { play ->
+                    { chosen: PlaybackRequest, tabQueue: List<PlaybackRequest> ->
+                        showChannelDrawer = false
+                        play(chosen, tabQueue)
+                    }
+                },
+                onExploreList = if (request.mediaType == MediaType.LIVE && !isInPipMode && !isMultiview) {
+                    {
+                        showChannelDrawer = false
+                        onBrowseFromMini()
+                    }
+                } else null
             )
         }
     }
@@ -2437,25 +2628,143 @@ fun ProPlayerScreen(
     }
 }
 
+/**
+ * v1.3.0 Mini-Vista: discreet corner card that re-attaches the SAME ExoPlayer instance (never a second
+ * decoder). D-Pad reachable buttons: full screen, mute and close.
+ */
+@OptIn(UnstableApi::class)
+@Composable
+private fun LiveMiniPlayerCard(
+    player: ExoPlayer,
+    title: String,
+    subtitle: String,
+    isBuffering: Boolean,
+    onFullscreen: () -> Unit,
+    onClose: () -> Unit
+) {
+    val isTv = LocalIsTvDevice.current
+    var muted by remember(player) { mutableStateOf(player.volume == 0f) }
+    GlassPanel(
+        modifier = Modifier.width(if (isTv) 336.dp else 248.dp),
+        shape = RoundedCornerShape(16.dp),
+        extraOpacityBoost = 0.62f
+    ) {
+        Column(modifier = Modifier.padding(8.dp)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(16f / 9f)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color.Black)
+                    .then(if (isTv) Modifier else Modifier.clickable { onFullscreen() })
+            ) {
+                ExoSurfaceBox(
+                    player = player,
+                    aspectMode = AspectRatioMode.FIT,
+                    modifier = Modifier.fillMaxSize()
+                )
+                if (isBuffering) {
+                    CircularProgressIndicator(
+                        color = ZuekoCyan,
+                        strokeWidth = 2.dp,
+                        modifier = Modifier.size(26.dp).align(Alignment.Center)
+                    )
+                }
+                Text(
+                    text = "● EN VIVO",
+                    color = ZuekoRose,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(6.dp)
+                        .background(Color.Black.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
+                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Text(
+                text = title,
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            if (subtitle.isNotBlank()) {
+                Text(
+                    text = subtitle,
+                    color = ZuekoTextSecondary,
+                    fontSize = 10.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Spacer(Modifier.height(6.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                GlassButton(
+                    text = "⛶ Completa",
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    onClick = onFullscreen
+                )
+                GlassButton(
+                    text = if (muted) "🔇" else "🔊",
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                    onClick = {
+                        muted = !muted
+                        player.volume = if (muted) 0f else 1f
+                    }
+                )
+                GlassButton(
+                    text = "✕ Cerrar",
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                    onClick = onClose
+                )
+            }
+        }
+    }
+}
+
 @Composable
 private fun VisualZappingSideDrawer(
     channels: List<PlaybackRequest>,
     activeStreamKey: String,
     onSelectChannel: (PlaybackRequest) -> Unit,
     onOpenHudControls: () -> Unit,
-    onCloseDrawer: () -> Unit
+    onCloseDrawer: () -> Unit,
+    guideTabs: List<LiveGuideTab> = emptyList(),
+    onSelectFromTab: ((PlaybackRequest, List<PlaybackRequest>) -> Unit)? = null,
+    onExploreList: (() -> Unit)? = null
 ) {
-    val activeIdx = remember(channels, activeStreamKey) {
-        channels.indexOfFirst { it.streamKey == activeStreamKey }.coerceAtLeast(0)
+    // v1.3.0: tabs come from the VM (TV Colombia + other M3U lists); without them the drawer behaves as before.
+    val tabs = remember(guideTabs, channels) {
+        if (guideTabs.isNotEmpty()) guideTabs else listOf(LiveGuideTab("Canales", channels, isColombia = false))
+    }
+    var selectedTabIdx by remember(tabs, activeStreamKey) {
+        mutableIntStateOf(
+            tabs.indexOfFirst { tab -> tab.channels.any { it.streamKey == activeStreamKey } }.coerceAtLeast(0)
+        )
+    }
+    val currentTab = tabs[selectedTabIdx.coerceIn(0, tabs.lastIndex)]
+    val tabChannels = currentTab.channels
+    val activeIdx = remember(tabChannels, activeStreamKey) {
+        tabChannels.indexOfFirst { it.streamKey == activeStreamKey }.coerceAtLeast(0)
     }
     val listState = rememberLazyListState(
         initialFirstVisibleItemIndex = (activeIdx - 2).coerceAtLeast(0)
     )
     val activeFocusRequester = remember { FocusRequester() }
+    val firstItemFocusRequester = remember { FocusRequester() }
+    val hasActiveInTab = tabChannels.any { it.streamKey == activeStreamKey }
 
-    LaunchedEffect(activeIdx) {
+    LaunchedEffect(activeIdx, selectedTabIdx) {
+        if (selectedTabIdx != tabs.indexOfFirst { tab -> tab.channels.any { it.streamKey == activeStreamKey } }) {
+            listState.scrollToItem(0)
+        }
         delay(80L)
-        runCatching { activeFocusRequester.requestFocus() }
+        runCatching {
+            if (hasActiveInTab) activeFocusRequester.requestFocus() else firstItemFocusRequester.requestFocus()
+        }
     }
 
     GlassPanel(
@@ -2484,10 +2793,12 @@ private fun VisualZappingSideDrawer(
             ) {
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Canales (${channels.size})",
+                        text = "${currentTab.label} (${tabChannels.size})",
                         color = Color.White,
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 16.sp
+                        fontSize = 16.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "↑↓ Elegir • OK Ver • ▶ Cerrar",
@@ -2510,6 +2821,33 @@ private fun VisualZappingSideDrawer(
                 )
             }
 
+            if (tabs.size > 1 || onExploreList != null) {
+                Spacer(Modifier.height(8.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (tabs.size > 1) {
+                        tabs.forEachIndexed { idx, tab ->
+                            GlassFilterChip(
+                                label = tab.label,
+                                selected = idx == selectedTabIdx,
+                                onClick = { selectedTabIdx = idx }
+                            )
+                        }
+                    }
+                }
+                if (onExploreList != null) {
+                    Spacer(Modifier.height(6.dp))
+                    GlassButton(
+                        text = "🗗 Mini-Vista • Explorar lista",
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                        onClick = onExploreList
+                    )
+                }
+            }
+
             Spacer(Modifier.height(10.dp))
 
             LazyColumn(
@@ -2517,15 +2855,21 @@ private fun VisualZappingSideDrawer(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                items(channels, key = { it.streamKey }) { ch ->
+                itemsIndexed(tabChannels, key = { _, it -> it.streamKey }) { index, ch ->
                     val isCurrent = ch.streamKey == activeStreamKey
-                    val itemMod = if (isCurrent) {
-                        Modifier.fillMaxWidth().focusRequester(activeFocusRequester)
-                    } else {
-                        Modifier.fillMaxWidth()
+                    val itemMod = when {
+                        isCurrent -> Modifier.fillMaxWidth().focusRequester(activeFocusRequester)
+                        index == 0 && !hasActiveInTab -> Modifier.fillMaxWidth().focusRequester(firstItemFocusRequester)
+                        else -> Modifier.fillMaxWidth()
                     }
                     GlassFocusableCard(
-                        onClick = { onSelectChannel(ch) },
+                        onClick = {
+                            if (guideTabs.isNotEmpty() && onSelectFromTab != null) {
+                                onSelectFromTab(ch, tabChannels)
+                            } else {
+                                onSelectChannel(ch)
+                            }
+                        },
                         selected = isCurrent,
                         focusScale = 1.02f,
                         shape = RoundedCornerShape(12.dp),

@@ -152,7 +152,10 @@ fun LiveTvScreen(
     m3uFavorites: List<MediaItemEntity> = emptyList(),
     isCheckingDeadChannels: Boolean = false,
     deadCheckProgressText: String = "",
-    onCheckAndHideDeadChannels: () -> Unit = {}
+    onCheckAndHideDeadChannels: () -> Unit = {},
+    // v1.3.0: built-in "🇨🇴 TV Colombia (En Vivo)" (lives ONLY inside Listas M3U)
+    colombiaChannelCount: Int = 0,
+    colombiaContent: @Composable (searchQuery: String) -> Unit = {}
 ) {
     if (m3uSubFilter == M3uExclusiveSubFilter.SERIES_M3U && activeM3uSeriesGroup != null) {
         SeriesDetailView(
@@ -263,6 +266,7 @@ fun LiveTvScreen(
                 ) {
                     items(M3uExclusiveSubFilter.entries, key = { "tv_m3u_sub_${it.name}" }) { sub ->
                         val countSuffix = when (sub) {
+                            M3uExclusiveSubFilter.TV_COLOMBIA -> if (colombiaChannelCount > 0) " ($colombiaChannelCount)" else ""
                             M3uExclusiveSubFilter.LIVE_TV -> if (channels.isNotEmpty()) " (${channels.size})" else ""
                             M3uExclusiveSubFilter.MOVIES_M3U -> if (m3uMovies.isNotEmpty()) " (${m3uMovies.size})" else ""
                             M3uExclusiveSubFilter.SERIES_M3U -> if (m3uSeriesGroups.isNotEmpty()) " (${m3uSeriesGroups.size})" else ""
@@ -270,6 +274,7 @@ fun LiveTvScreen(
                         }
                         GlassFilterChip(
                             label = "${sub.label}$countSuffix",
+                            leadingTextBadge = if (sub == M3uExclusiveSubFilter.TV_COLOMBIA) "🔴" else null,
                             selected = m3uSubFilter == sub && !viewingDeadFolder,
                             onClick = {
                                 if (viewingDeadFolder) onToggleDeadFolder(false)
@@ -644,6 +649,7 @@ fun LiveTvScreen(
                 ) {
                     items(M3uExclusiveSubFilter.entries, key = { "m3u_sub_${it.name}" }) { sub ->
                         val countSuffix = when (sub) {
+                            M3uExclusiveSubFilter.TV_COLOMBIA -> if (colombiaChannelCount > 0) " ($colombiaChannelCount)" else ""
                             M3uExclusiveSubFilter.LIVE_TV -> if (channels.isNotEmpty()) " (${channels.size})" else ""
                             M3uExclusiveSubFilter.MOVIES_M3U -> if (m3uMovies.isNotEmpty()) " (${m3uMovies.size})" else ""
                             M3uExclusiveSubFilter.SERIES_M3U -> if (m3uSeriesGroups.isNotEmpty()) " (${m3uSeriesGroups.size})" else ""
@@ -651,6 +657,7 @@ fun LiveTvScreen(
                         }
                         GlassFilterChip(
                             label = "${sub.label}$countSuffix",
+                            leadingTextBadge = if (sub == M3uExclusiveSubFilter.TV_COLOMBIA) "🔴" else null,
                             selected = m3uSubFilter == sub && !viewingDeadFolder,
                             onClick = {
                                 if (viewingDeadFolder) onToggleDeadFolder(false)
@@ -692,6 +699,10 @@ fun LiveTvScreen(
 
         // 3. Exclusive M3U Content Body
         when (m3uSubFilter) {
+            M3uExclusiveSubFilter.TV_COLOMBIA -> {
+                colombiaContent(m3uSearchQuery)
+            }
+
             M3uExclusiveSubFilter.MOVIES_M3U -> {
                 if (filteredM3uMovies.isEmpty()) {
                     GlassPanel(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {

@@ -1111,7 +1111,9 @@ fun TvAdaptiveCatalogPosterCard(
     tvFixedWidth: Dp? = null,
     mobileFixedWidth: Dp? = null,
     tvPosterHeight: Dp = TvVisualDensitySpec.TV_POSTER_HEIGHT_DP.dp,
-    mobilePosterHeight: Dp = 172.dp
+    mobilePosterHeight: Dp = 172.dp,
+    /** v1.3.0: catalog metadata for the 1.0s D-Pad focus preview strip (TV only, null = disabled). */
+    previewItem: com.zuekotv.app.data.model.VodCatalogCardItem? = null
 ) {
     val isTv = LocalIsTvDevice.current
     val cardShape = RoundedCornerShape(if (isTv) 8.dp else 14.dp)
@@ -1131,6 +1133,9 @@ fun TvAdaptiveCatalogPosterCard(
         focusScale = TvVisualDensitySpec.TV_FOCUS_SCALE,
         modifier = modifier.then(widthMod)
     ) { isFocused ->
+        if (isTv && previewItem != null) {
+            com.zuekotv.app.ui.components.ReportFocusPreview(previewItem, isFocused)
+        }
         Column(modifier = Modifier.fillMaxWidth()) {
             Box(
                 modifier = Modifier

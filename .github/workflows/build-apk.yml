@@ -11,7 +11,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build Android APK & Update Latest Release
+    name: Build Signed Release APK (R8) & Update Latest Release
     runs-on: ubuntu-latest
 
     steps:
@@ -28,14 +28,24 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x ./gradlew
 
-      - name: Build Debug APK
-        run: ./gradlew assembleDebug --no-daemon
+      - name: Run Unit Tests & Build R8-Optimized Release APK (zueko-fixed.jks)
+        run: ./gradlew testDebugUnitTest assembleRelease --no-daemon
 
-      - name: Prepare ZUEKO-TV.apk artifact
+      - name: Verify APK Signature (apksigner) & Prepare ZUEKO-TV.apk
         id: meta
         run: |
-          cp app/build/outputs/apk/debug/app-debug.apk ZUEKO-TV.apk
+          RELEASE_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$RELEASE_APK" ] || [ ! -f "$RELEASE_APK" ]; then
+            echo "ERROR: Release APK not found in app/build/outputs/apk/release"
+            exit 1
+          fi
+          cp "$RELEASE_APK" ZUEKO-TV.apk
           ls -lh ZUEKO-TV.apk
+
+          APKSIGNER_BIN=$(ls -1 "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -n 1)
+          echo "Verifying fixed signature with: $APKSIGNER_BIN"
+          "$APKSIGNER_BIN" verify --verbose --print-certs ZUEKO-TV.apk
+
           VERSION=$(grep 'versionName =' app/build.gradle.kts | head -n1 | sed -E 's/.*"([^"]+)".*/\1/')
           APK_SIZE=$(du -h ZUEKO-TV.apk | cut -f1)
           echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
@@ -54,7 +64,7 @@ jobs:
           APK_SIZE: ${{ steps.meta.outputs.apk_size }}
         run: |
           VERSION_TAG="v${APP_VERSION}"
-          NOTES="Compilación oficial de **ZUEKO TV ${VERSION_TAG}** (${APK_SIZE}) desde commit \`${GITHUB_SHA::7}\`."
+          NOTES="Compilación Release optimizada con R8 de **ZUEKO TV ${VERSION_TAG}** (${APK_SIZE}) firmada con \`zueko-fixed.jks\` desde commit \`${GITHUB_SHA::7}\`."
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
 

@@ -60,11 +60,89 @@ class VodCatalogAddonEngine(
         }
     }
 
-    // --- 1A. Automatic Home Add-on Rows (Ordered by User sortOrder, Live Reactive) ---
+    // --- 1A. Instant Local Cache Readers (0 Network Calls — Turbo TV Lazy Tab Startup) ---
+
+    suspend fun readCachedHomeAddonRowsInstant(
+        enabledAddons: List<VodAddonEntity>
+    ): List<VodCatalogRow> = withContext(Dispatchers.IO) {
+        val activeAddons = enabledAddons
+            .filter { it.isEnabled && it.supportsCatalog }
+            .sortedWith(compareBy<VodAddonEntity> { it.sortOrder }.thenBy { it.installedAt })
+        if (activeAddons.isEmpty()) return@withContext emptyList()
+        val sig = buildHomeAddonsCacheSignature(activeAddons)
+        val candidates = listOf(
+            File(cacheDir, "home_addons_${sig}_cap99.json"),
+            File(cacheDir, "home_addons_${sig}_cap1.json"),
+            File(cacheDir, "home_addons_$sig.json")
+        )
+        val cacheFile = candidates.firstOrNull { it.exists() } ?: return@withContext emptyList()
+        readCachedRows(cacheFile, System.currentTimeMillis(), ignoreExpiry = true).orEmpty()
+    }
+
+    suspend fun readCachedCatalogRowsInstant(
+        mediaType: MediaType,
+        tmdbApiKey: String,
+        enabledAddons: List<VodAddonEntity>,
+        hideBaseCatalog: Boolean = false
+    ): List<VodCatalogRow> = withContext(Dispatchers.IO) {
+        val year = currentDeviceYear()
+        val activeAddons = enabledAddons
+            .filter { it.isEnabled && it.supportsCatalog }
+            .sortedWith(compareBy<VodAddonEntity> { it.sortOrder }.thenBy { it.installedAt })
+        val sig = buildCacheSignature(mediaType, year, tmdbApiKey, activeAddons, hideBaseCatalog)
+        val cacheFile = File(cacheDir, "rows_${mediaType.name.lowercase()}_$sig.json")
+        if (cacheFile.exists()) {
+            readCachedRows(cacheFile, System.currentTimeMillis(), ignoreExpiry = true)?.takeIf { it.isNotEmpty() }
+                ?.let { return@withContext it }
+        }
+        // Fallback to any existing local cache file for this mediaType for instant 0-network startup
+        val prefix = "rows_${mediaType.name.lowercase()}_"
+        val anyLocal = cacheDir.listFiles()
+            ?.filter { it.isFile && it.name.startsWith(prefix) && it.name.endsWith(".json") }
+            ?.maxByOrNull { it.lastModified() }
+        if (anyLocal != null) {
+            readCachedRows(anyLocal, System.currentTimeMillis(), ignoreExpiry = true).orEmpty()
+        } else {
+            emptyList()
+        }
+    }
+
+    suspend fun loadHomeStartupBaseRow(
+        tmdbApiKey: String,
+        hideBaseCatalog: Boolean = false
+    ): List<VodCatalogRow> = withContext(Dispatchers.IO) {
+        if (hideBaseCatalog) return@withContext emptyList()
+        val cacheFile = File(cacheDir, "home_startup_trending_v123.json")
+        val nowMs = System.currentTimeMillis()
+        if (cacheFile.exists()) {
+            readCachedRows(cacheFile, nowMs)?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        }
+        val cleanTmdb = tmdbApiKey.trim()
+        val items = withTimeoutOrNull(5_000L) {
+            if (cleanTmdb.isNotBlank()) {
+                fetchTmdbList("$TMDB_BASE/trending/movie/week?language=es-MX", MediaType.MOVIE, cleanTmdb)
+                    .ifEmpty { fetchStremioMetasList("$CINEMETA_BASE/catalog/movie/top.json", MediaType.MOVIE, rawCatalogType = "movie") }
+            } else {
+                fetchStremioMetasList("$CINEMETA_BASE/catalog/movie/top.json", MediaType.MOVIE, rawCatalogType = "movie")
+            }
+        }.orEmpty()
+        if (items.isNotEmpty()) {
+            val row = listOf(VodCatalogRow("trending_movie", "Tendencias de esta semana", items))
+            runCatching { writeCachedRows(cacheFile, row, nowMs) }
+            row
+        } else if (cacheFile.exists()) {
+            readCachedRows(cacheFile, nowMs, ignoreExpiry = true).orEmpty()
+        } else {
+            emptyList()
+        }
+    }
+
+    // --- 1A-2. Automatic Home Add-on Rows (Ordered by User sortOrder, Live Reactive) ---
 
     suspend fun loadHomeAddonRows(
         enabledAddons: List<VodAddonEntity>,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        maxCatalogsPerAddon: Int = Int.MAX_VALUE
     ): List<VodCatalogRow> = withContext(Dispatchers.IO) {
         val activeAddons = enabledAddons
             .filter { it.isEnabled && it.supportsCatalog }
@@ -72,7 +150,7 @@ class VodCatalogAddonEngine(
 
         if (activeAddons.isEmpty()) return@withContext emptyList()
 
-        val sig = buildHomeAddonsCacheSignature(activeAddons)
+        val sig = buildHomeAddonsCacheSignature(activeAddons) + "_cap${maxCatalogsPerAddon.coerceAtMost(99)}"
         val cacheFile = File(cacheDir, "home_addons_$sig.json")
         val nowMs = System.currentTimeMillis()
 
@@ -87,9 +165,10 @@ class VodCatalogAddonEngine(
             activeAddons.flatMap { addon ->
                 parseCatalogSpecs(addon.catalogSpecsJson)
                     .filter { it.isBrowseable }
+                    .take(maxCatalogsPerAddon.coerceAtLeast(1))
                     .map { spec ->
                         async {
-                            withTimeoutOrNull(10_000L) {
+                            withTimeoutOrNull(5_000L) {
                                 val targetMediaType = resolveDefaultMediaTypeForSpec(spec)
                                 fetchAddonCatalogRow(addon, targetMediaType, spec)
                             }

@@ -82,11 +82,16 @@ fun MoviesCleanGridScreen(
     onRefreshCatalog: () -> Unit,
     onOpenVodCard: (VodCatalogCardItem) -> Unit,
     onOpenUpcomingTrailerOrSheet: (UpcomingReleaseItem) -> Unit,
+    onFilterSelected: (MoviesGridFilterChip) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isTv = LocalIsTvDevice.current
     var activeFilter by rememberSaveable { mutableStateOf(MoviesGridFilterChip.RECENT_RELEASES) }
     val firstCardFocus = remember { FocusRequester() }
+
+    LaunchedEffect(activeFilter) {
+        onFilterSelected(activeFilter)
+    }
 
     val allCatalogCards = remember(movieCatalogRows, m3uMovies) {
         val out = LinkedHashMap<String, VodCatalogCardItem>()

@@ -161,20 +161,25 @@ fun ZuekoTheme(
         com.zuekotv.app.data.model.DeviceUiMode.UNSET -> hardwareIsTv
     }
 
-    val animatedAccent by animateColorAsState(
-        targetValue = dynamicAccentColor,
-        animationSpec = tween(durationMillis = 600),
-        label = "dynamic_accent_anim"
-    )
+    val resolvedAccent = if (effectiveIsTv) {
+        dynamicAccentColor
+    } else {
+        val anim by animateColorAsState(
+            targetValue = dynamicAccentColor,
+            animationSpec = tween(durationMillis = 600),
+            label = "dynamic_accent_anim"
+        )
+        anim
+    }
 
     CompositionLocalProvider(
         LocalGlassOpacity provides glassOpacity,
         LocalIsTvDevice provides effectiveIsTv,
         LocalEnableRealBlur provides enableRealBlur,
-        LocalDynamicAccentColor provides animatedAccent
+        LocalDynamicAccentColor provides resolvedAccent
     ) {
         MaterialTheme(
-            colorScheme = DarkPalette.copy(tertiary = animatedAccent),
+            colorScheme = DarkPalette.copy(tertiary = resolvedAccent),
             typography = if (effectiveIsTv) ZuekoTvTypography else ZuekoTypography,
             content = content
         )

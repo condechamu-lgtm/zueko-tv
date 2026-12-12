@@ -166,173 +166,192 @@ fun CosmicBackgroundLayer(
     }
 
     Box(modifier = modifier.fillMaxSize().background(ZuekoSpaceDark)) {
-        Box(modifier = Modifier.fillMaxSize().then(android12BlurMod)) {
-            Crossfade(
-                targetState = targetSpec,
-                animationSpec = tween(durationMillis = 1200),
-                label = "wallpaper_crossfade"
-            ) { spec ->
-                val sharpFile = remember(spec.customPath, spec.customTimestamp) {
-                    spec.customPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
-                }
+        val renderBackgroundSpec: @Composable (BackgroundVisualSpec) -> Unit = { spec ->
+            val sharpFile = remember(spec.customPath, spec.customTimestamp) {
+                spec.customPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+            }
 
-                Box(modifier = Modifier.fillMaxSize()) {
-                    when {
-                        spec.preset == PresetWallpaper.BUNDLED_IMAGE -> {
-                            val bundled = spec.bundled
-                            val bundledReq = remember(bundled.resId, isTv) {
+            Box(modifier = Modifier.fillMaxSize()) {
+                when {
+                    spec.preset == PresetWallpaper.BUNDLED_IMAGE -> {
+                        val bundled = spec.bundled
+                        val bundledReq = remember(bundled.resId, isTv) {
+                            ImageRequest.Builder(context)
+                                .data(bundled.resId)
+                                .size(if (isTv) 1280 else 1920, if (isTv) 720 else 1080)
+                                .precision(coil.size.Precision.INEXACT)
+                                .bitmapConfig(Bitmap.Config.RGB_565)
+                                .allowRgb565(true)
+                                .allowHardware(true)
+                                .memoryCacheKey("wp_bundled_${bundled.name}_${if (isTv) "tv" else "mob"}")
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = bundledReq,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+
+                        if (!isTv && blurFraction > 0.01f && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && bundledBlurFile != null) {
+                            val bBlurReq = remember(bundledBlurFile.absolutePath, bundled.name) {
                                 ImageRequest.Builder(context)
-                                    .data(bundled.resId)
-                                    .size(if (isTv) 1280 else 1920, if (isTv) 720 else 1080)
-                                    .precision(coil.size.Precision.INEXACT)
+                                    .data(bundledBlurFile)
                                     .bitmapConfig(Bitmap.Config.RGB_565)
-                                    .memoryCacheKey("wp_bundled_${bundled.name}_${if (isTv) "tv" else "mob"}")
+                                    .memoryCacheKey("wp_bundled_blur_${bundled.name}")
                                     .crossfade(false)
                                     .build()
                             }
                             AsyncImage(
-                                model = bundledReq,
+                                model = bBlurReq,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
+                                alpha = blurFraction,
                                 modifier = Modifier.fillMaxSize()
                             )
-
-                            if (!isTv && blurFraction > 0.01f && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && bundledBlurFile != null) {
-                                val bBlurReq = remember(bundledBlurFile.absolutePath, bundled.name) {
-                                    ImageRequest.Builder(context)
-                                        .data(bundledBlurFile)
-                                        .bitmapConfig(Bitmap.Config.RGB_565)
-                                        .memoryCacheKey("wp_bundled_blur_${bundled.name}")
-                                        .crossfade(false)
-                                        .build()
-                                }
-                                AsyncImage(
-                                    model = bBlurReq,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    alpha = blurFraction,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            }
                         }
+                    }
 
-                        spec.preset == PresetWallpaper.CUSTOM_IMAGE && sharpFile != null -> {
-                            val cacheStamp = remember(sharpFile.absolutePath, spec.customTimestamp) {
-                                sharpFile.lastModified().takeIf { it > 0L } ?: spec.customTimestamp
-                            }
-                            val sharpReq = remember(sharpFile.absolutePath, cacheStamp, isTv) {
+                    spec.preset == PresetWallpaper.CUSTOM_IMAGE && sharpFile != null -> {
+                        val cacheStamp = remember(sharpFile.absolutePath, spec.customTimestamp) {
+                            sharpFile.lastModified().takeIf { it > 0L } ?: spec.customTimestamp
+                        }
+                        val sharpReq = remember(sharpFile.absolutePath, cacheStamp, isTv) {
+                            ImageRequest.Builder(context)
+                                .data(sharpFile)
+                                .size(if (isTv) 1280 else 1920, if (isTv) 720 else 1080)
+                                .precision(coil.size.Precision.INEXACT)
+                                .bitmapConfig(Bitmap.Config.RGB_565)
+                                .allowRgb565(true)
+                                .allowHardware(true)
+                                .memoryCacheKey("wp_sharp_${cacheStamp}")
+                                .diskCacheKey("wp_sharp_${cacheStamp}")
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = sharpReq,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
+
+                        if (!isTv && blurFraction > 0.01f && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && customBlurFile != null) {
+                            val blurReq = remember(customBlurFile.absolutePath, spec.customTimestamp) {
                                 ImageRequest.Builder(context)
-                                    .data(sharpFile)
-                                    .size(if (isTv) 1280 else 1920, if (isTv) 720 else 1080)
-                                    .precision(coil.size.Precision.INEXACT)
+                                    .data(customBlurFile)
                                     .bitmapConfig(Bitmap.Config.RGB_565)
-                                    .memoryCacheKey("wp_sharp_${cacheStamp}")
-                                    .diskCacheKey("wp_sharp_${cacheStamp}")
+                                    .memoryCacheKey("wp_blur_${spec.customTimestamp}")
+                                    .diskCacheKey("wp_blur_${spec.customTimestamp}")
                                     .crossfade(false)
                                     .build()
                             }
                             AsyncImage(
-                                model = sharpReq,
+                                model = blurReq,
                                 contentDescription = null,
                                 contentScale = ContentScale.Crop,
+                                alpha = blurFraction,
                                 modifier = Modifier.fillMaxSize()
                             )
+                        }
+                    }
 
-                            if (!isTv && blurFraction > 0.01f && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && customBlurFile != null) {
-                                val blurReq = remember(customBlurFile.absolutePath, spec.customTimestamp) {
-                                    ImageRequest.Builder(context)
-                                        .data(customBlurFile)
-                                        .bitmapConfig(Bitmap.Config.RGB_565)
-                                        .memoryCacheKey("wp_blur_${spec.customTimestamp}")
-                                        .diskCacheKey("wp_blur_${spec.customTimestamp}")
-                                        .crossfade(false)
-                                        .build()
-                                }
-                                AsyncImage(
-                                    model = blurReq,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    alpha = blurFraction,
-                                    modifier = Modifier.fillMaxSize()
+                    isTv -> {
+                        // Ultralight Single-Pass Static Spatial Gradient on Android TV (0 bitmap RAM, 0 GPU radial overdraw)
+                        val tvStaticBrush = remember(spec.preset) {
+                            when (spec.preset) {
+                                PresetWallpaper.PURE_OLED -> Brush.verticalGradient(
+                                    listOf(Color(0xFF010206), Color(0xFF010206))
+                                )
+                                PresetWallpaper.QUANTUM_ABYSS -> Brush.linearGradient(
+                                    listOf(Color(0xFF040611), Color(0xFF0A1730), Color(0xFF060916))
+                                )
+                                PresetWallpaper.AURORA_VIOLET -> Brush.linearGradient(
+                                    listOf(Color(0xFF080517), Color(0xFF1A0D35), Color(0xFF071124))
+                                )
+                                else -> Brush.linearGradient(
+                                    listOf(Color(0xFF050712), Color(0xFF0A1128), Color(0xFF130926))
                                 )
                             }
                         }
+                        Box(modifier = Modifier.fillMaxSize().background(tvStaticBrush))
+                    }
 
-                        else -> {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                val shiftX = (drift - 0.5f) * size.width * 0.08f
-                                val shiftY = (drift - 0.5f) * size.height * 0.08f
-                                when (spec.preset) {
-                                    PresetWallpaper.PURE_OLED -> {
-                                        drawRect(Color(0xFF010206))
-                                    }
-                                    PresetWallpaper.QUANTUM_ABYSS -> {
-                                        drawRect(
-                                            Brush.linearGradient(
-                                                colors = listOf(Color(0xFF040611), Color(0xFF0A1730), Color(0xFF060916)),
-                                                start = Offset.Zero,
-                                                end = Offset(size.width, size.height)
-                                            )
+                    else -> {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val shiftX = (drift - 0.5f) * size.width * 0.08f
+                            val shiftY = (drift - 0.5f) * size.height * 0.08f
+                            when (spec.preset) {
+                                PresetWallpaper.PURE_OLED -> {
+                                    drawRect(Color(0xFF010206))
+                                }
+                                PresetWallpaper.QUANTUM_ABYSS -> {
+                                    drawRect(
+                                        Brush.linearGradient(
+                                            colors = listOf(Color(0xFF040611), Color(0xFF0A1730), Color(0xFF060916)),
+                                            start = Offset.Zero,
+                                            end = Offset(size.width, size.height)
                                         )
-                                        val c = Offset(size.width * 0.80f + shiftX, size.height * 0.24f - shiftY)
-                                        drawCircle(
-                                            brush = Brush.radialGradient(
-                                                colors = listOf(Color(0x4538BDF8), Color.Transparent),
-                                                center = c,
-                                                radius = size.minDimension * 0.62f
-                                            ),
+                                    )
+                                    val c = Offset(size.width * 0.80f + shiftX, size.height * 0.24f - shiftY)
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(Color(0x4538BDF8), Color.Transparent),
                                             center = c,
                                             radius = size.minDimension * 0.62f
+                                        ),
+                                        center = c,
+                                        radius = size.minDimension * 0.62f
+                                    )
+                                }
+                                PresetWallpaper.AURORA_VIOLET -> {
+                                    drawRect(
+                                        Brush.linearGradient(
+                                            colors = listOf(Color(0xFF080517), Color(0xFF1A0D35), Color(0xFF071124)),
+                                            start = Offset.Zero,
+                                            end = Offset(size.width, size.height)
                                         )
-                                    }
-                                    PresetWallpaper.AURORA_VIOLET -> {
-                                        drawRect(
-                                            Brush.linearGradient(
-                                                colors = listOf(Color(0xFF080517), Color(0xFF1A0D35), Color(0xFF071124)),
-                                                start = Offset.Zero,
-                                                end = Offset(size.width, size.height)
-                                            )
-                                        )
-                                        val c = Offset(size.width * 0.26f - shiftX, size.height * 0.26f + shiftY)
-                                        drawCircle(
-                                            brush = Brush.radialGradient(
-                                                colors = listOf(Color(0x52A855F7), Color.Transparent),
-                                                center = c,
-                                                radius = size.minDimension * 0.66f
-                                            ),
+                                    )
+                                    val c = Offset(size.width * 0.26f - shiftX, size.height * 0.26f + shiftY)
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(Color(0x52A855F7), Color.Transparent),
                                             center = c,
                                             radius = size.minDimension * 0.66f
+                                        ),
+                                        center = c,
+                                        radius = size.minDimension * 0.66f
+                                    )
+                                }
+                                else -> {
+                                    drawRect(
+                                        Brush.linearGradient(
+                                            colors = listOf(Color(0xFF050712), Color(0xFF0A1128), Color(0xFF130926)),
+                                            start = Offset.Zero,
+                                            end = Offset(size.width, size.height)
                                         )
-                                    }
-                                    else -> {
-                                        drawRect(
-                                            Brush.linearGradient(
-                                                colors = listOf(Color(0xFF050712), Color(0xFF0A1128), Color(0xFF130926)),
-                                                start = Offset.Zero,
-                                                end = Offset(size.width, size.height)
-                                            )
-                                        )
-                                        val c1 = Offset(size.width * 0.18f + shiftX, size.height * 0.22f + shiftY)
-                                        drawCircle(
-                                            brush = Brush.radialGradient(
-                                                colors = listOf(Color(0x3D38BDF8), Color.Transparent),
-                                                center = c1,
-                                                radius = size.minDimension * 0.56f
-                                            ),
+                                    )
+                                    val c1 = Offset(size.width * 0.18f + shiftX, size.height * 0.22f + shiftY)
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(Color(0x3D38BDF8), Color.Transparent),
                                             center = c1,
                                             radius = size.minDimension * 0.56f
-                                        )
-                                        val c2 = Offset(size.width * 0.84f - shiftX, size.height * 0.76f - shiftY)
-                                        drawCircle(
-                                            brush = Brush.radialGradient(
-                                                colors = listOf(Color(0x42A855F7), Color.Transparent),
-                                                center = c2,
-                                                radius = size.minDimension * 0.60f
-                                            ),
+                                        ),
+                                        center = c1,
+                                        radius = size.minDimension * 0.56f
+                                    )
+                                    val c2 = Offset(size.width * 0.84f - shiftX, size.height * 0.76f - shiftY)
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(Color(0x42A855F7), Color.Transparent),
                                             center = c2,
                                             radius = size.minDimension * 0.60f
-                                        )
-                                    }
+                                        ),
+                                        center = c2,
+                                        radius = size.minDimension * 0.60f
+                                    )
                                 }
                             }
                         }
@@ -341,12 +360,28 @@ fun CosmicBackgroundLayer(
             }
         }
 
-        // User-controlled dark scrim for crystal-clear TV readability
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color(0xFF060812).copy(alpha = settings.backgroundDim))
-        )
+        Box(modifier = Modifier.fillMaxSize().then(android12BlurMod)) {
+            if (isTv) {
+                renderBackgroundSpec(targetSpec)
+            } else {
+                Crossfade(
+                    targetState = targetSpec,
+                    animationSpec = tween(durationMillis = 1200),
+                    label = "wallpaper_crossfade"
+                ) { spec ->
+                    renderBackgroundSpec(spec)
+                }
+            }
+        }
+
+        // User-controlled dark scrim for crystal-clear TV readability (skipped if preset is already static dark gradient on TV with low dim)
+        if (!isTv || targetSpec.preset == PresetWallpaper.BUNDLED_IMAGE || targetSpec.preset == PresetWallpaper.CUSTOM_IMAGE) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color(0xFF060812).copy(alpha = settings.backgroundDim))
+            )
+        }
     }
 }
 
@@ -426,14 +461,19 @@ fun GlassFocusableCard(
 ) {
     val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) focusScale else 1f,
-        animationSpec = if (isTv) tween(durationMillis = 110) else spring(
-            dampingRatio = Spring.DampingRatioNoBouncy,
-            stiffness = Spring.StiffnessMediumLow
-        ),
-        label = "orbital_focus_scale"
-    )
+    val scaleMod = if (isTv) {
+        Modifier
+    } else {
+        val scale by animateFloatAsState(
+            targetValue = if (isFocused) focusScale else 1f,
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            ),
+            label = "orbital_focus_scale"
+        )
+        Modifier.scale(scale)
+    }
     val baseOpacity = if (isTv) 0.80f else (LocalGlassOpacity.current + 0.36f).coerceIn(0.42f, 0.90f)
     val accent = LocalDynamicAccentColor.current
     val latestOnFocused by rememberUpdatedState(onFocused)
@@ -496,7 +536,7 @@ fun GlassFocusableCard(
     Box(
         modifier = modifier
             .zIndex(if (isFocused) 1f else 0f)
-            .scale(scale)
+            .then(scaleMod)
             .then(shadowMod)
             .clip(shape)
             .background(bgBrush)
@@ -543,11 +583,16 @@ fun GlassButton(
 ) {
     val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused && enabled) 1.04f else 1f,
-        animationSpec = tween(110),
-        label = "btn_scale"
-    )
+    val scaleMod = if (isTv) {
+        Modifier
+    } else {
+        val scale by animateFloatAsState(
+            targetValue = if (isFocused && enabled) 1.04f else 1f,
+            animationSpec = tween(110),
+            label = "btn_scale"
+        )
+        Modifier.scale(scale)
+    }
     val shape = RoundedCornerShape(14.dp)
     val baseOpacity = if (isTv) 0.82f else (LocalGlassOpacity.current + 0.42f).coerceIn(0.48f, 0.92f)
     val dynAccent = LocalDynamicAccentColor.current
@@ -590,7 +635,7 @@ fun GlassButton(
         border = borderStroke,
         modifier = modifier
             .zIndex(if (isFocused && enabled) 1f else 0f)
-            .scale(scale)
+            .then(scaleMod)
             .then(shadowMod)
             .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
     ) {
@@ -635,12 +680,18 @@ fun GlassIconButton(
     buttonSize: Dp = 36.dp,
     iconSize: Dp = 18.dp
 ) {
+    val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
     var isFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (isFocused) 1.12f else 1f,
-        animationSpec = tween(130),
-        label = "icon_btn_scale"
-    )
+    val scaleMod = if (isTv) {
+        Modifier
+    } else {
+        val scale by animateFloatAsState(
+            targetValue = if (isFocused) 1.12f else 1f,
+            animationSpec = tween(130),
+            label = "icon_btn_scale"
+        )
+        Modifier.scale(scale)
+    }
     val interactionSource = remember { MutableInteractionSource() }
 
     Box(
@@ -648,7 +699,7 @@ fun GlassIconButton(
         modifier = modifier
             .zIndex(if (isFocused) 1f else 0f)
             .size(buttonSize)
-            .scale(scale)
+            .then(scaleMod)
             .clip(CircleShape)
             .background(
                 if (isFocused) {
@@ -836,6 +887,24 @@ fun GlassTvSlider(
     }
 }
 
+const val TV_TURBO_THUMB_MAX_WIDTH_PX = 180
+const val TV_TURBO_THUMB_MAX_HEIGHT_PX = 270
+
+fun resolveOptimalArtworkDimensions(
+    isTvDevice: Boolean,
+    requestedWidthPx: Int,
+    requestedHeightPx: Int,
+    isHeroBackdrop: Boolean = false
+): Pair<Int, Int> {
+    if (!isTvDevice) return requestedWidthPx to requestedHeightPx
+    return if (isHeroBackdrop) {
+        requestedWidthPx.coerceAtMost(480) to requestedHeightPx.coerceAtMost(270)
+    } else {
+        requestedWidthPx.coerceAtMost(TV_TURBO_THUMB_MAX_WIDTH_PX) to
+            requestedHeightPx.coerceAtMost(TV_TURBO_THUMB_MAX_HEIGHT_PX)
+    }
+}
+
 @Composable
 fun MediaArtwork(
     imageUrl: String,
@@ -843,9 +912,14 @@ fun MediaArtwork(
     modifier: Modifier = Modifier,
     contentScale: ContentScale = ContentScale.Crop,
     maxWidthPx: Int = 300,
-    maxHeightPx: Int = 450
+    maxHeightPx: Int = 450,
+    isHeroBackdrop: Boolean = false
 ) {
     val context = LocalContext.current
+    val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
+    val (targetW, targetH) = remember(isTv, maxWidthPx, maxHeightPx, isHeroBackdrop) {
+        resolveOptimalArtworkDimensions(isTv, maxWidthPx, maxHeightPx, isHeroBackdrop)
+    }
     val initials = remember(title) {
         title.trim()
             .split(" ")
@@ -856,12 +930,13 @@ fun MediaArtwork(
     }
 
     val useOpaqueRgb565 = contentScale == ContentScale.Crop
-    val imageReq = remember(imageUrl, maxWidthPx, maxHeightPx, useOpaqueRgb565) {
+    val imageReq = remember(imageUrl, targetW, targetH, useOpaqueRgb565, isTv) {
         if (imageUrl.isNotBlank()) {
             ImageRequest.Builder(context)
                 .data(imageUrl)
-                .size(maxWidthPx, maxHeightPx)
+                .size(targetW, targetH)
                 .precision(coil.size.Precision.INEXACT)
+                .allowHardware(true)
                 .allowRgb565(useOpaqueRgb565)
                 .apply {
                     if (useOpaqueRgb565) {
@@ -885,7 +960,7 @@ fun MediaArtwork(
             text = initials,
             color = ZuekoSky.copy(alpha = 0.70f),
             fontWeight = FontWeight.ExtraBold,
-            fontSize = 20.sp
+            fontSize = if (isTv) 16.sp else 20.sp
         )
         if (imageReq != null) {
             AsyncImage(

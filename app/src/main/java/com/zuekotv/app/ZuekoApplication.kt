@@ -25,6 +25,7 @@ class ZuekoApplication : Application(), ImageLoaderFactory {
         val turboTv = isTvOrLowRamDevice(this)
         return ImageLoader.Builder(this)
             .okHttpClient { repository.httpClient }
+            .allowHardware(true)
             .allowRgb565(true)
             .crossfade(!turboTv)
             .memoryCache {
@@ -43,16 +44,25 @@ class ZuekoApplication : Application(), ImageLoaderFactory {
     }
 
     companion object {
-        fun isTvOrLowRamDevice(context: Context): Boolean {
+        fun isLeanbackTvDevice(context: Context): Boolean {
             val hasLeanback = runCatching {
                 context.packageManager.hasSystemFeature("android.software.leanback")
             }.getOrDefault(false)
+            val uiModeTv = runCatching {
+                val um = context.getSystemService(Context.UI_MODE_SERVICE) as? android.app.UiModeManager
+                um?.currentModeType == android.content.res.Configuration.UI_MODE_TYPE_TELEVISION
+            }.getOrDefault(false)
+            return hasLeanback || uiModeTv
+        }
+
+        fun isTvOrLowRamDevice(context: Context): Boolean {
+            if (isLeanbackTvDevice(context)) return true
             val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
             val lowRam = am?.isLowRamDevice == true
             val memInfo = ActivityManager.MemoryInfo()
             am?.getMemoryInfo(memInfo)
             val under3Gb = memInfo.totalMem in 1L..(3100L * 1024L * 1024L)
-            return hasLeanback || lowRam || under3Gb
+            return lowRam || under3Gb
         }
     }
 }

@@ -128,12 +128,14 @@ class AppSettingsRepository(private val context: Context) {
         val BACKGROUND_DIM = floatPreferencesKey("background_dim")
         val BACKGROUND_BLUR = floatPreferencesKey("background_blur")
         val PRESET_WALLPAPER = stringPreferencesKey("preset_wallpaper_v120")
+        val PRESET_WALLPAPER_TV = stringPreferencesKey("preset_wallpaper_tv_v123")
         val BUNDLED_WALLPAPER = stringPreferencesKey("bundled_wallpaper_v120")
         val BUNDLED_BLURRED = stringPreferencesKey("bundled_blurred_path")
         val CUSTOM_WALLPAPER = stringPreferencesKey("custom_wallpaper_path")
         val CUSTOM_BLURRED = stringPreferencesKey("custom_blurred_path")
         val WALLPAPER_TIMESTAMP = longPreferencesKey("wallpaper_timestamp")
         val RANDOM_WALLPAPER_ENABLED = booleanPreferencesKey("random_wallpaper_enabled_v120")
+        val RANDOM_WALLPAPER_ENABLED_TV = booleanPreferencesKey("random_wallpaper_enabled_tv_v123")
         val RANDOM_WALLPAPER_INTERVAL = stringPreferencesKey("random_wallpaper_interval_v120")
         val EXCLUDED_WALLPAPER_KEYS = stringPreferencesKey("excluded_wallpaper_keys")
         val ACTIVE_PROFILE_MOOD = stringPreferencesKey("active_profile_mood")
@@ -163,6 +165,7 @@ class AppSettingsRepository(private val context: Context) {
         val modeName = prefs[Keys.DEVICE_UI_MODE] ?: DeviceUiMode.UNSET.name
         val uiMode = runCatching { DeviceUiMode.valueOf(modeName) }
             .getOrDefault(DeviceUiMode.UNSET)
+        val isTvEffective = isEffectiveTvMode(uiMode, com.zuekotv.app.ZuekoApplication.isLeanbackTvDevice(context))
 
         val chViewName = prefs[Keys.CHANNEL_VIEW_MODE] ?: ChannelViewMode.GRID.name
         val chViewMode = runCatching { ChannelViewMode.valueOf(chViewName) }
@@ -192,9 +195,20 @@ class AppSettingsRepository(private val context: Context) {
         val subBg = runCatching { SubtitleBgOption.valueOf(subBgName) }
             .getOrDefault(SubtitleBgOption.DARK)
 
-        val presetName = prefs[Keys.PRESET_WALLPAPER] ?: PresetWallpaper.BUNDLED_IMAGE.name
+        val defaultPreset = defaultWallpaperPresetForDevice(isTvEffective)
+        val presetName = if (isTvEffective) {
+            prefs[Keys.PRESET_WALLPAPER_TV] ?: defaultPreset.name
+        } else {
+            prefs[Keys.PRESET_WALLPAPER] ?: defaultPreset.name
+        }
         val preset = runCatching { PresetWallpaper.valueOf(presetName) }
-            .getOrDefault(PresetWallpaper.BUNDLED_IMAGE)
+            .getOrDefault(defaultPreset)
+
+        val randomEnabled = if (isTvEffective) {
+            prefs[Keys.RANDOM_WALLPAPER_ENABLED_TV] ?: defaultRandomRotationForDevice(true)
+        } else {
+            prefs[Keys.RANDOM_WALLPAPER_ENABLED] ?: defaultRandomRotationForDevice(false)
+        }
 
         val bundledName = prefs[Keys.BUNDLED_WALLPAPER] ?: BundledWallpaper.PACK_01.name
         val bundled = runCatching { BundledWallpaper.valueOf(bundledName) }
@@ -249,7 +263,7 @@ class AppSettingsRepository(private val context: Context) {
             customWallpaperPath = prefs[Keys.CUSTOM_WALLPAPER] ?: "",
             customBlurredPath = prefs[Keys.CUSTOM_BLURRED] ?: "",
             wallpaperTimestamp = prefs[Keys.WALLPAPER_TIMESTAMP] ?: 0L,
-            randomWallpaperEnabled = prefs[Keys.RANDOM_WALLPAPER_ENABLED] ?: true,
+            randomWallpaperEnabled = randomEnabled,
             randomWallpaperInterval = randInterval,
             excludedWallpaperKeys = excludedSet,
             activeProfileMood = prefs[Keys.ACTIVE_PROFILE_MOOD] ?: "Equilibrado",
@@ -388,7 +402,10 @@ class AppSettingsRepository(private val context: Context) {
     }
 
     suspend fun setRandomWallpaperEnabled(enabled: Boolean) {
-        context.dataStore.edit { it[Keys.RANDOM_WALLPAPER_ENABLED] = enabled }
+        context.dataStore.edit {
+            it[Keys.RANDOM_WALLPAPER_ENABLED] = enabled
+            it[Keys.RANDOM_WALLPAPER_ENABLED_TV] = enabled
+        }
     }
 
     suspend fun setRandomWallpaperInterval(interval: RandomWallpaperInterval) {
@@ -402,8 +419,10 @@ class AppSettingsRepository(private val context: Context) {
     suspend fun setPresetWallpaper(preset: PresetWallpaper, keepRandomMode: Boolean = false) {
         context.dataStore.edit {
             it[Keys.PRESET_WALLPAPER] = preset.name
+            it[Keys.PRESET_WALLPAPER_TV] = preset.name
             if (!keepRandomMode) {
                 it[Keys.RANDOM_WALLPAPER_ENABLED] = false
+                it[Keys.RANDOM_WALLPAPER_ENABLED_TV] = false
             }
             it[Keys.WALLPAPER_TIMESTAMP] = System.currentTimeMillis()
         }
@@ -418,8 +437,10 @@ class AppSettingsRepository(private val context: Context) {
             it[Keys.BUNDLED_WALLPAPER] = wallpaper.name
             it[Keys.BUNDLED_BLURRED] = blurredPath
             it[Keys.PRESET_WALLPAPER] = PresetWallpaper.BUNDLED_IMAGE.name
+            it[Keys.PRESET_WALLPAPER_TV] = PresetWallpaper.BUNDLED_IMAGE.name
             if (!keepRandomMode) {
                 it[Keys.RANDOM_WALLPAPER_ENABLED] = false
+                it[Keys.RANDOM_WALLPAPER_ENABLED_TV] = false
             }
             it[Keys.WALLPAPER_TIMESTAMP] = System.currentTimeMillis()
         }
@@ -435,8 +456,10 @@ class AppSettingsRepository(private val context: Context) {
             it[Keys.CUSTOM_WALLPAPER] = rawPath
             it[Keys.CUSTOM_BLURRED] = blurredPath
             it[Keys.PRESET_WALLPAPER] = PresetWallpaper.CUSTOM_IMAGE.name
+            it[Keys.PRESET_WALLPAPER_TV] = PresetWallpaper.CUSTOM_IMAGE.name
             if (!keepRandomMode) {
                 it[Keys.RANDOM_WALLPAPER_ENABLED] = false
+                it[Keys.RANDOM_WALLPAPER_ENABLED_TV] = false
             }
             it[Keys.WALLPAPER_TIMESTAMP] = timestamp
         }
@@ -447,6 +470,7 @@ class AppSettingsRepository(private val context: Context) {
             it[Keys.CUSTOM_WALLPAPER] = ""
             it[Keys.CUSTOM_BLURRED] = ""
             it[Keys.PRESET_WALLPAPER] = PresetWallpaper.COSMIC_NEBULA.name
+            it[Keys.PRESET_WALLPAPER_TV] = PresetWallpaper.COSMIC_NEBULA.name
             it[Keys.WALLPAPER_TIMESTAMP] = System.currentTimeMillis()
         }
     }
@@ -593,12 +617,14 @@ class AppSettingsRepository(private val context: Context) {
             prefs[Keys.BACKGROUND_DIM] = backgroundDim.coerceIn(0.05f, 0.94f)
             prefs[Keys.BACKGROUND_BLUR] = backgroundBlur.coerceIn(0.0f, 1.0f)
             prefs[Keys.PRESET_WALLPAPER] = presetWallpaper
+            prefs[Keys.PRESET_WALLPAPER_TV] = presetWallpaper
             if (bundledWallpaper.isNotBlank()) {
                 runCatching { BundledWallpaper.valueOf(bundledWallpaper) }.getOrNull()?.let {
                     prefs[Keys.BUNDLED_WALLPAPER] = it.name
                 }
             }
             prefs[Keys.RANDOM_WALLPAPER_ENABLED] = randomWallpaperEnabled
+            prefs[Keys.RANDOM_WALLPAPER_ENABLED_TV] = randomWallpaperEnabled
             if (randomWallpaperInterval.isNotBlank()) {
                 runCatching { RandomWallpaperInterval.valueOf(randomWallpaperInterval) }.getOrNull()?.let {
                     prefs[Keys.RANDOM_WALLPAPER_INTERVAL] = it.name
@@ -623,6 +649,18 @@ class AppSettingsRepository(private val context: Context) {
     }
 
     companion object {
+        fun isEffectiveTvMode(uiMode: DeviceUiMode, isLeanbackHardware: Boolean): Boolean {
+            return uiMode == DeviceUiMode.TV || (uiMode == DeviceUiMode.UNSET && isLeanbackHardware)
+        }
+
+        fun defaultWallpaperPresetForDevice(isTvDevice: Boolean): PresetWallpaper {
+            return if (isTvDevice) PresetWallpaper.COSMIC_NEBULA else PresetWallpaper.BUNDLED_IMAGE
+        }
+
+        fun defaultRandomRotationForDevice(isTvDevice: Boolean): Boolean {
+            return !isTvDevice
+        }
+
         fun hashPin(pin: String): String {
             val digest = MessageDigest.getInstance("SHA-256")
             val bytes = digest.digest(("zueko_salt_" + pin.trim()).toByteArray(Charsets.UTF_8))

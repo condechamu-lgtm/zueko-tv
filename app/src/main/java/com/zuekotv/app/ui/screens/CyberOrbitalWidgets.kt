@@ -141,11 +141,7 @@ fun CyberHeroBanner(
                 shape = shape
             )
     ) {
-        AnimatedContent(
-            targetState = hero,
-            transitionSpec = { fadeIn(tween(420)) togetherWith fadeOut(tween(260)) },
-            label = "cyber_hero_crossfade"
-        ) { item ->
+        val renderHeroBackdrop: @Composable (HeroShowcaseItem) -> Unit = { item ->
             Box(modifier = Modifier.fillMaxSize()) {
                 val artUrl = item.backdropUrl.ifBlank { item.posterUrl }
                 if (artUrl.isNotBlank()) {
@@ -153,8 +149,9 @@ fun CyberHeroBanner(
                         imageUrl = artUrl,
                         title = item.title,
                         contentScale = ContentScale.Crop,
-                        maxWidthPx = 960,
-                        maxHeightPx = 540,
+                        maxWidthPx = if (isTv) 480 else 960,
+                        maxHeightPx = if (isTv) 270 else 540,
+                        isHeroBackdrop = true,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -185,6 +182,18 @@ fun CyberHeroBanner(
                             )
                         )
                 )
+            }
+        }
+
+        if (isTv) {
+            renderHeroBackdrop(hero)
+        } else {
+            AnimatedContent(
+                targetState = hero,
+                transitionSpec = { fadeIn(tween(420)) togetherWith fadeOut(tween(260)) },
+                label = "cyber_hero_crossfade"
+            ) { item ->
+                renderHeroBackdrop(item)
             }
         }
 
@@ -1038,8 +1047,8 @@ fun TvAdaptiveCatalogPosterCard(
                     imageUrl = posterUrl,
                     title = title,
                     contentScale = ContentScale.Crop,
-                    maxWidthPx = if (isTv) 220 else 280,
-                    maxHeightPx = if (isTv) 320 else 420,
+                    maxWidthPx = if (isTv) 180 else 280,
+                    maxHeightPx = if (isTv) 270 else 420,
                     modifier = Modifier.fillMaxSize()
                 )
 

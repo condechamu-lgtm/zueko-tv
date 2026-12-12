@@ -1345,8 +1345,8 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(12, BuildConfig.VERSION_CODE)
-        assertEquals("1.2.2", BuildConfig.VERSION_NAME)
+        assertEquals(13, BuildConfig.VERSION_CODE)
+        assertEquals("1.2.3", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
             ?: java.io.File("app/signing/zueko-fixed.jks")
@@ -1392,6 +1392,61 @@ class ZuekoEngineUnitTest {
 
         // Category carousel views (Inicio, Semana Zueko, Por Add-on): >= 3 complete category rows visible simultaneously
         assertTrue(spec.visibleCompleteCategoryCarouselRowsOnTv(extraHeaderHeightDp = 30) >= 3)
+    }
+
+    @Test
+    fun turboTvV123_smartAccordionSideRail_tvStaticBackground_and180x270Thumbnails() {
+        // 1. Smart Accordion Left Rail: expanding one drawer automatically collapses all other drawers
+        var openDrawer: com.zuekotv.app.ui.viewmodel.AppDestination? = null
+        openDrawer = SideRailAccordionController.toggleDrawer(openDrawer, com.zuekotv.app.ui.viewmodel.AppDestination.LIVE_TV)
+        assertEquals(com.zuekotv.app.ui.viewmodel.AppDestination.LIVE_TV, openDrawer)
+        assertTrue(SideRailAccordionController.subItemsFor(openDrawer!!).isNotEmpty())
+
+        // Opening CINE_PRO collapses LIVE_TV automatically
+        openDrawer = SideRailAccordionController.toggleDrawer(openDrawer, com.zuekotv.app.ui.viewmodel.AppDestination.CINE_PRO)
+        assertEquals(com.zuekotv.app.ui.viewmodel.AppDestination.CINE_PRO, openDrawer)
+
+        // Opening SETTINGS collapses CINE_PRO automatically
+        openDrawer = SideRailAccordionController.toggleDrawer(openDrawer, com.zuekotv.app.ui.viewmodel.AppDestination.SETTINGS)
+        assertEquals(com.zuekotv.app.ui.viewmodel.AppDestination.SETTINGS, openDrawer)
+
+        // Toggling same drawer again or clicking HOME collapses open drawer
+        assertEquals(null, SideRailAccordionController.toggleDrawer(openDrawer, com.zuekotv.app.ui.viewmodel.AppDestination.SETTINGS))
+        assertEquals(null, SideRailAccordionController.toggleDrawer(openDrawer, com.zuekotv.app.ui.viewmodel.AppDestination.HOME))
+
+        // 2. Ultralight static default background on Android TV (1-min random rotation OFF by default on TV, ON on Mobile)
+        assertTrue(com.zuekotv.app.data.prefs.AppSettingsRepository.isEffectiveTvMode(com.zuekotv.app.data.model.DeviceUiMode.TV, false))
+        assertTrue(com.zuekotv.app.data.prefs.AppSettingsRepository.isEffectiveTvMode(com.zuekotv.app.data.model.DeviceUiMode.UNSET, true))
+        assertTrue(!com.zuekotv.app.data.prefs.AppSettingsRepository.isEffectiveTvMode(com.zuekotv.app.data.model.DeviceUiMode.MOBILE, true))
+
+        assertEquals(
+            com.zuekotv.app.data.model.PresetWallpaper.COSMIC_NEBULA,
+            com.zuekotv.app.data.prefs.AppSettingsRepository.defaultWallpaperPresetForDevice(isTvDevice = true)
+        )
+        assertEquals(false, com.zuekotv.app.data.prefs.AppSettingsRepository.defaultRandomRotationForDevice(isTvDevice = true))
+
+        assertEquals(
+            com.zuekotv.app.data.model.PresetWallpaper.BUNDLED_IMAGE,
+            com.zuekotv.app.data.prefs.AppSettingsRepository.defaultWallpaperPresetForDevice(isTvDevice = false)
+        )
+        assertEquals(true, com.zuekotv.app.data.prefs.AppSettingsRepository.defaultRandomRotationForDevice(isTvDevice = false))
+
+        // 3. Ultra-fast TV thumbnail dimensions capped strictly at 180x270 px
+        val (tvW, tvH) = com.zuekotv.app.ui.components.resolveOptimalArtworkDimensions(
+            isTvDevice = true,
+            requestedWidthPx = 300,
+            requestedHeightPx = 450
+        )
+        assertEquals(180, tvW)
+        assertEquals(270, tvH)
+
+        val (mobW, mobH) = com.zuekotv.app.ui.components.resolveOptimalArtworkDimensions(
+            isTvDevice = false,
+            requestedWidthPx = 280,
+            requestedHeightPx = 420
+        )
+        assertEquals(280, mobW)
+        assertEquals(420, mobH)
     }
 }
 

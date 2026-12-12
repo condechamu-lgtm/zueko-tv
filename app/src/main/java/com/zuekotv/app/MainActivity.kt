@@ -43,11 +43,14 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.systemBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -60,6 +63,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
@@ -79,6 +85,8 @@ import com.zuekotv.app.data.model.BundledWallpaper
 import com.zuekotv.app.data.model.CineProSubTab
 import com.zuekotv.app.data.model.DeviceUiMode
 import com.zuekotv.app.data.model.MediaType
+import com.zuekotv.app.data.model.SettingsHubSubTab
+import com.zuekotv.app.data.model.SmartFolderKind
 import com.zuekotv.app.ui.components.CosmicBackgroundLayer
 import com.zuekotv.app.ui.components.GlassFocusableCard
 import com.zuekotv.app.ui.components.GlassIconButton
@@ -551,6 +559,22 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                                 if (activeHubAddon != null) viewModel.closeAddonHub()
                                 viewModel.navigateTo(it)
                             },
+                            onSelectSubItem = { subItem ->
+                                if (showVodDetailModal) viewModel.closeVodDetail()
+                                if (activeHubAddon != null) viewModel.closeAddonHub()
+                                subItem.liveFolder?.let { folder ->
+                                    viewModel.selectLiveSmartFolder(
+                                        if (folder == SmartFolderKind.ALL_LISTS) null else folder
+                                    )
+                                }
+                                subItem.cineSubTab?.let { tab ->
+                                    viewModel.selectCineProSubTab(tab)
+                                }
+                                subItem.settingsTab?.let { tab ->
+                                    viewModel.selectSettingsHubSubTab(tab)
+                                }
+                                viewModel.navigateTo(subItem.parent)
+                            },
                             onOpenZuekoAi = { viewModel.openZuekoAiModal() }
                         )
                         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
@@ -866,36 +890,41 @@ private fun DestinationHost(
     viewModel: MainViewModel,
     onStartVoiceDictation: (VoiceTargetScreen) -> Unit
 ) {
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    when (destination) {
+        AppDestination.HOME -> HomeDestinationPane(viewModel = viewModel, onStartVoiceDictation = onStartVoiceDictation)
+        AppDestination.LIVE_TV -> LiveTvDestinationPane(viewModel = viewModel)
+        AppDestination.MOVIES -> MoviesDestinationPane(viewModel = viewModel)
+        AppDestination.CINE_PRO,
+        AppDestination.EXPLORE,
+        AppDestination.SERIES -> CineProDestinationPane(viewModel = viewModel, onStartVoiceDictation = onStartVoiceDictation)
+        AppDestination.PROFILE_AI -> ProfileAiDestinationPane(viewModel = viewModel)
+        AppDestination.SETTINGS,
+        AppDestination.SOURCES -> SettingsDestinationPane(viewModel = viewModel)
+    }
+}
+
+@Composable
+private fun HomeDestinationPane(
+    viewModel: MainViewModel,
+    onStartVoiceDictation: (VoiceTargetScreen) -> Unit
+) {
+    val uiSettingsFlow = remember(viewModel.settings) {
+        viewModel.settings.map { it.withoutWallpaperTickFields() }.distinctUntilChanged()
+    }
+    val settings by uiSettingsFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.settings.value.withoutWallpaperTickFields()
+    )
     val weatherInfo by viewModel.weatherInfo.collectAsStateWithLifecycle()
     val sources by viewModel.sources.collectAsStateWithLifecycle()
-    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
-    val isCleaningM3uWithAi by viewModel.isCleaningM3uWithAi.collectAsStateWithLifecycle()
-
     val liveCount by viewModel.liveCount.collectAsStateWithLifecycle()
     val movieCount by viewModel.movieCount.collectAsStateWithLifecycle()
     val seriesCount by viewModel.seriesCount.collectAsStateWithLifecycle()
-    val deadCount by viewModel.deadChannelCount.collectAsStateWithLifecycle()
 
     val heroShowcaseItems by viewModel.heroShowcaseItems.collectAsStateWithLifecycle()
     val forYouTodayRow by viewModel.forYouTodayRow.collectAsStateWithLifecycle()
     val globalSmartFolders by viewModel.globalSmartFolderSummaries.collectAsStateWithLifecycle()
-    val liveSmartFolders by viewModel.liveSmartFolderSummaries.collectAsStateWithLifecycle()
-    val selectedLiveSmartFolder by viewModel.selectedLiveSmartFolder.collectAsStateWithLifecycle()
-    val openedExploreFolder by viewModel.openedExploreFolder.collectAsStateWithLifecycle()
     val allActiveMediaItems by viewModel.allActiveMediaItems.collectAsStateWithLifecycle()
-    val recentStreamKeys by viewModel.recentStreamKeys.collectAsStateWithLifecycle()
-
-    val cineProSubTab by viewModel.cineProSubTab.collectAsStateWithLifecycle()
-    val settingsHubSubTab by viewModel.settingsHubSubTab.collectAsStateWithLifecycle()
-    val atmosphereCatalog by viewModel.atmosphereCatalog.collectAsStateWithLifecycle()
-    val tasteSnapshot by viewModel.tasteSnapshot.collectAsStateWithLifecycle()
-    val weeklyPlanItems by viewModel.weeklyPlanItems.collectAsStateWithLifecycle()
-    val semanaZuekoRows by viewModel.semanaZuekoRows.collectAsStateWithLifecycle()
-    val topYearMovies by viewModel.topYearMovies.collectAsStateWithLifecycle()
-    val topMonthMovies by viewModel.topMonthMovies.collectAsStateWithLifecycle()
-    val bestRemakes by viewModel.bestRemakes.collectAsStateWithLifecycle()
-    val upcomingReleases by viewModel.upcomingReleases.collectAsStateWithLifecycle()
+    val movieCatalogRows by viewModel.movieCatalogRows.collectAsStateWithLifecycle()
 
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResults by viewModel.searchResults.collectAsStateWithLifecycle()
@@ -905,25 +934,193 @@ private fun DestinationHost(
 
     val enabledCatalogAddons by viewModel.enabledCatalogAddons.collectAsStateWithLifecycle()
     val homeAddonRows by viewModel.homeAddonRows.collectAsStateWithLifecycle()
-
     val continueWatching by viewModel.continueWatching.collectAsStateWithLifecycle()
     val vodWatchlist by viewModel.vodWatchlist.collectAsStateWithLifecycle()
-    val movieWatchlist by viewModel.movieWatchlist.collectAsStateWithLifecycle()
-    val seriesWatchlist by viewModel.seriesWatchlist.collectAsStateWithLifecycle()
+    val weeklyPlanItems by viewModel.weeklyPlanItems.collectAsStateWithLifecycle()
     val favorites by viewModel.favorites.collectAsStateWithLifecycle()
-    val watchProgressMap by viewModel.watchProgressMap.collectAsStateWithLifecycle()
 
+    val todayForYouMood by viewModel.todayForYouMood.collectAsStateWithLifecycle()
+    val todayForYouPicks by viewModel.todayForYouPicks.collectAsStateWithLifecycle()
+    val isLoadingTodayForYou by viewModel.isLoadingTodayForYou.collectAsStateWithLifecycle()
+
+    LaunchedEffect(movieCatalogRows.size, homeAddonRows.size, allActiveMediaItems.size, settings.isLoaded) {
+        if (settings.isLoaded) {
+            viewModel.ensureTodayForYouLoaded()
+        }
+    }
+
+    HomeScreen(
+        cineOnlyMode = settings.cineOnlyMode,
+        smartSearchReady = settings.isSmartSearchReady,
+        searchQuery = searchQuery,
+        onSearchQueryChange = { viewModel.setSearchQuery(it) },
+        searchResults = searchResults,
+        vodCatalogSearchResults = homeVodSearchResults,
+        aiSemanticResults = aiSemanticResults,
+        isAiSearching = isAiSearching,
+        onAskAiSemanticSearch = { viewModel.runSemanticAiSearch() },
+        onStartVoiceDictation = { onStartVoiceDictation(VoiceTargetScreen.HOME) },
+        heroItems = heroShowcaseItems,
+        forYouTodayItems = forYouTodayRow,
+        todayForYouMood = todayForYouMood,
+        todayForYouPicks = todayForYouPicks,
+        isLoadingTodayForYou = isLoadingTodayForYou,
+        onSelectTodayForYouMood = { viewModel.selectTodayForYouMood(it) },
+        onRefreshTodayForYou = { viewModel.refreshTodayForYouPicks(forceNewRotation = true) },
+        onOpenTodayForYouPick = { viewModel.openTodayForYouPick(it) },
+        smartFolders = globalSmartFolders,
+        onPlayHero = { viewModel.playHeroShowcaseItem(it) },
+        onHeroDetailOrAi = { viewModel.openHeroDetailOrAiSummary(it) },
+        onOpenSmartFolder = { viewModel.openSmartFolderFromHome(it) },
+        catalogAddons = enabledCatalogAddons,
+        homeAddonRows = homeAddonRows,
+        onOpenAddonHub = { viewModel.openAddonHub(it) },
+        continueWatching = continueWatching,
+        vodWatchlist = vodWatchlist,
+        weeklyPlanItems = weeklyPlanItems,
+        favorites = favorites,
+        liveCount = liveCount,
+        movieCount = movieCount,
+        seriesCount = seriesCount,
+        sourceCount = sources.size,
+        weatherInfo = weatherInfo,
+        onNavigate = { viewModel.navigateTo(it) },
+        onPlayItem = { viewModel.playMediaItem(it) },
+        onOpenDetail = { viewModel.openItemDetail(it) },
+        onOpenVodCatalogItem = { viewModel.openVodCatalogItem(it) },
+        onResumeProgress = { viewModel.playFromWatchProgress(it) },
+        onRemoveProgress = { viewModel.removeFromContinueWatching(it) },
+        onOpenQrMagic = { viewModel.startQrMagicServer() },
+        onOpenWhatToWatchAi = { viewModel.openWhatToWatchDialog() },
+        onOpenOrbitalRoulette = { viewModel.openOrbitalRoulette() },
+        onOpenAddM3uDialog = { viewModel.openAddM3uQuickDialog() },
+        onLoadDemoCatalog = { viewModel.loadOpenDemoContent() }
+    )
+}
+
+@Composable
+private fun LiveTvDestinationPane(viewModel: MainViewModel) {
+    val uiSettingsFlow = remember(viewModel.settings) {
+        viewModel.settings.map { it.withoutWallpaperTickFields() }.distinctUntilChanged()
+    }
+    val settings by uiSettingsFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.settings.value.withoutWallpaperTickFields()
+    )
+    val liveSmartFolders by viewModel.liveSmartFolderSummaries.collectAsStateWithLifecycle()
+    val selectedLiveSmartFolder by viewModel.selectedLiveSmartFolder.collectAsStateWithLifecycle()
+    val recentStreamKeys by viewModel.recentStreamKeys.collectAsStateWithLifecycle()
     val liveCategories by viewModel.liveCategories.collectAsStateWithLifecycle()
     val selectedLiveCat by viewModel.selectedLiveCategory.collectAsStateWithLifecycle()
     val viewingDeadFolder by viewModel.viewingDeadFolder.collectAsStateWithLifecycle()
+    val deadCount by viewModel.deadChannelCount.collectAsStateWithLifecycle()
     val liveChannels by viewModel.liveChannels.collectAsStateWithLifecycle()
     val epgMap by viewModel.epgMap.collectAsStateWithLifecycle()
+
+    LiveTvScreen(
+        smartFolders = liveSmartFolders,
+        selectedSmartFolder = selectedLiveSmartFolder,
+        onSelectSmartFolder = { viewModel.selectLiveSmartFolder(it) },
+        viewMode = settings.channelViewMode,
+        onSelectViewMode = { viewModel.setChannelViewMode(it) },
+        recentStreamKeys = recentStreamKeys,
+        categories = liveCategories,
+        selectedCategory = selectedLiveCat,
+        viewingDeadFolder = viewingDeadFolder,
+        deadChannelCount = deadCount,
+        channels = liveChannels,
+        epgMap = epgMap,
+        onSelectCategory = { viewModel.selectLiveCategory(it) },
+        onToggleDeadFolder = { viewModel.toggleDeadFolderView(it) },
+        onPlayChannel = { viewModel.playMediaItem(it) },
+        onPlayMultiview = { ch ->
+            val partner = liveChannels.firstOrNull { it.streamKey != ch.streamKey }
+            viewModel.playMediaItem(ch, partner)
+        },
+        onToggleFavorite = { viewModel.toggleFavorite(it) },
+        onSetDeadSignal = { key, dead -> viewModel.markChannelDeadSignal(key, dead) },
+        isCategoryLocked = { viewModel.isCategoryLocked(MediaType.LIVE, it) },
+        onOpenAddM3uDialog = { viewModel.openAddM3uQuickDialog() },
+        onSelectBestLiveUrlForTv = { ch -> viewModel.selectBestLiveM3uUrlForTv(ch) }
+    )
+}
+
+@Composable
+private fun MoviesDestinationPane(viewModel: MainViewModel) {
+    val context = LocalContext.current
+    val movieCatalogRows by viewModel.movieCatalogRows.collectAsStateWithLifecycle()
+    val topYearMovies by viewModel.topYearMovies.collectAsStateWithLifecycle()
+    val topMonthMovies by viewModel.topMonthMovies.collectAsStateWithLifecycle()
+    val bestRemakes by viewModel.bestRemakes.collectAsStateWithLifecycle()
+    val upcomingReleases by viewModel.upcomingReleases.collectAsStateWithLifecycle()
+    val movies by viewModel.movies.collectAsStateWithLifecycle()
+    val isLoadingMovieCatalog by viewModel.isLoadingMovieCatalog.collectAsStateWithLifecycle()
+
+    MoviesCleanGridScreen(
+        movieCatalogRows = movieCatalogRows,
+        topYearMovies = topYearMovies,
+        topMonthMovies = topMonthMovies,
+        bestRemakes = bestRemakes,
+        upcomingReleases = upcomingReleases,
+        m3uMovies = movies,
+        isLoadingCatalog = isLoadingMovieCatalog,
+        onRefreshCatalog = { viewModel.refreshCatalog(MediaType.MOVIE, force = true) },
+        onOpenVodCard = { card ->
+            if (card.id.startsWith("m3u_")) {
+                val m3uKey = card.id.removePrefix("m3u_")
+                movies.firstOrNull { it.streamKey == m3uKey }?.let { viewModel.openItemDetail(it) }
+            } else {
+                viewModel.openVodCatalogItem(card)
+            }
+        },
+        onOpenUpcomingTrailerOrSheet = { upcoming ->
+            val card = upcoming.vodCard
+            if (card != null) {
+                viewModel.openVodCatalogItem(card)
+            } else {
+                val uri = if (upcoming.youtubeTrailerId.isNotBlank()) {
+                    Uri.parse("https://www.youtube.com/watch?v=${upcoming.youtubeTrailerId}")
+                } else {
+                    Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode("${upcoming.title} trailer oficial español")}")
+                }
+                runCatching {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }
+            }
+        },
+        onFilterSelected = { viewModel.ensureMoviesGridFilterLoaded(it) }
+    )
+}
+
+@Composable
+private fun CineProDestinationPane(
+    viewModel: MainViewModel,
+    onStartVoiceDictation: (VoiceTargetScreen) -> Unit
+) {
+    val uiSettingsFlow = remember(viewModel.settings) {
+        viewModel.settings.map { it.withoutWallpaperTickFields() }.distinctUntilChanged()
+    }
+    val settings by uiSettingsFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.settings.value.withoutWallpaperTickFields()
+    )
+    val cineProSubTab by viewModel.cineProSubTab.collectAsStateWithLifecycle()
+    val semanaZuekoRows by viewModel.semanaZuekoRows.collectAsStateWithLifecycle()
+    val weeklyPlanItems by viewModel.weeklyPlanItems.collectAsStateWithLifecycle()
+    val topYearMovies by viewModel.topYearMovies.collectAsStateWithLifecycle()
+    val topMonthMovies by viewModel.topMonthMovies.collectAsStateWithLifecycle()
+    val bestRemakes by viewModel.bestRemakes.collectAsStateWithLifecycle()
+    val upcomingReleases by viewModel.upcomingReleases.collectAsStateWithLifecycle()
+    val globalSmartFolders by viewModel.globalSmartFolderSummaries.collectAsStateWithLifecycle()
+    val openedExploreFolder by viewModel.openedExploreFolder.collectAsStateWithLifecycle()
+    val allActiveMediaItems by viewModel.allActiveMediaItems.collectAsStateWithLifecycle()
+    val recentStreamKeys by viewModel.recentStreamKeys.collectAsStateWithLifecycle()
+    val enabledCatalogAddons by viewModel.enabledCatalogAddons.collectAsStateWithLifecycle()
 
     val movieSectionFilter by viewModel.movieSectionFilter.collectAsStateWithLifecycle()
     val movieCatalogRows by viewModel.movieCatalogRows.collectAsStateWithLifecycle()
     val isLoadingMovieCatalog by viewModel.isLoadingMovieCatalog.collectAsStateWithLifecycle()
     val movieCatalogSearch by viewModel.movieCatalogSearch.collectAsStateWithLifecycle()
     val movieCatalogSearchResults by viewModel.movieCatalogSearchResults.collectAsStateWithLifecycle()
+    val movieWatchlist by viewModel.movieWatchlist.collectAsStateWithLifecycle()
     val movieCategories by viewModel.movieCategories.collectAsStateWithLifecycle()
     val selectedMovieCat by viewModel.selectedMovieCategory.collectAsStateWithLifecycle()
     val movies by viewModel.movies.collectAsStateWithLifecycle()
@@ -933,12 +1130,134 @@ private fun DestinationHost(
     val isLoadingSeriesCatalog by viewModel.isLoadingSeriesCatalog.collectAsStateWithLifecycle()
     val seriesCatalogSearch by viewModel.seriesCatalogSearch.collectAsStateWithLifecycle()
     val seriesCatalogSearchResults by viewModel.seriesCatalogSearchResults.collectAsStateWithLifecycle()
+    val seriesWatchlist by viewModel.seriesWatchlist.collectAsStateWithLifecycle()
     val seriesCategories by viewModel.seriesCategories.collectAsStateWithLifecycle()
     val selectedSeriesCat by viewModel.selectedSeriesCategory.collectAsStateWithLifecycle()
     val seriesGroups by viewModel.seriesGroups.collectAsStateWithLifecycle()
     val activeSeriesGroup by viewModel.activeSeriesGroup.collectAsStateWithLifecycle()
     val activeSeriesEpisodes by viewModel.activeSeriesEpisodes.collectAsStateWithLifecycle()
+    val watchProgressMap by viewModel.watchProgressMap.collectAsStateWithLifecycle()
 
+    LaunchedEffect(cineProSubTab) {
+        viewModel.selectCineProSubTab(cineProSubTab)
+    }
+
+    CineProScreen(
+        activeSubTab = cineProSubTab,
+        onSelectSubTab = { viewModel.selectCineProSubTab(it) },
+        semanaZuekoRows = semanaZuekoRows,
+        weeklyPlanItems = weeklyPlanItems,
+        topYearMovies = topYearMovies,
+        topMonthMovies = topMonthMovies,
+        bestRemakes = bestRemakes,
+        upcomingReleases = upcomingReleases,
+        onRefreshWeeklyCurated = { viewModel.refreshWeeklyCuratedLists() },
+        onOpenOrbitalRoulette = { viewModel.openOrbitalRoulette() },
+        onAddCardToWeeklyPlan = { viewModel.addCardToWeeklyPlan(it) },
+        smartFolders = globalSmartFolders,
+        openedFolder = openedExploreFolder,
+        onOpenFolder = { viewModel.openExploreSmartFolder(it) },
+        viewMode = settings.channelViewMode,
+        onSelectViewMode = { viewModel.setChannelViewMode(it) },
+        allActiveM3uItems = allActiveMediaItems,
+        recentStreamKeys = recentStreamKeys,
+        catalogAddons = enabledCatalogAddons,
+        onOpenAddonHub = { viewModel.openAddonHub(it) },
+        onStartVoiceDictation = { sub ->
+            val target = when (sub) {
+                CineProSubTab.SERIES_CATALOG -> VoiceTargetScreen.SERIES
+                CineProSubTab.MOVIES_CATALOG -> VoiceTargetScreen.MOVIES
+                else -> {
+                    viewModel.openZuekoAiModal()
+                    VoiceTargetScreen.ZUEKO_AI
+                }
+            }
+            onStartVoiceDictation(target)
+        },
+        movieSectionFilter = movieSectionFilter,
+        onSelectMovieSectionFilter = { viewModel.selectMovieSectionFilter(it) },
+        movieCatalogRows = movieCatalogRows,
+        isLoadingMovieCatalog = isLoadingMovieCatalog,
+        movieCatalogSearch = movieCatalogSearch,
+        onMovieCatalogSearchChange = { viewModel.setMovieCatalogSearch(it) },
+        movieCatalogSearchResults = movieCatalogSearchResults,
+        onRefreshMovieCatalog = { viewModel.refreshCatalog(MediaType.MOVIE, force = true) },
+        movieWatchlist = movieWatchlist,
+        movieCategories = movieCategories,
+        selectedMovieCategory = selectedMovieCat,
+        movies = movies,
+        onSelectMovieCategory = { viewModel.selectMovieCategory(it) },
+        seriesSectionFilter = seriesSectionFilter,
+        onSelectSeriesSectionFilter = { viewModel.selectSeriesSectionFilter(it) },
+        seriesCatalogRows = seriesCatalogRows,
+        isLoadingSeriesCatalog = isLoadingSeriesCatalog,
+        seriesCatalogSearch = seriesCatalogSearch,
+        onSeriesCatalogSearchChange = { viewModel.setSeriesCatalogSearch(it) },
+        seriesCatalogSearchResults = seriesCatalogSearchResults,
+        onRefreshSeriesCatalog = { viewModel.refreshCatalog(MediaType.SERIES, force = true) },
+        seriesWatchlist = seriesWatchlist,
+        seriesCategories = seriesCategories,
+        selectedSeriesCategory = selectedSeriesCat,
+        seriesGroups = seriesGroups,
+        activeSeriesGroup = activeSeriesGroup,
+        activeSeriesEpisodes = activeSeriesEpisodes,
+        watchProgressMap = watchProgressMap,
+        onSelectSeriesCategory = { viewModel.selectSeriesCategory(it) },
+        onOpenSeriesGroup = { viewModel.openSeriesGroup(it) },
+        onCloseSeriesGroup = { viewModel.closeSeriesGroup() },
+        onToggleEpisodeWatched = { ep, w -> viewModel.toggleEpisodeWatched(ep, w) },
+        onOpenVodCatalogItem = { viewModel.openVodCatalogItem(it) },
+        onGoToAddonSettings = { viewModel.navigateToVodAddonSettings() },
+        onPlayM3uItem = { viewModel.playMediaItem(it) },
+        onOpenM3uDetail = { viewModel.openItemDetail(it) },
+        onToggleFavoriteM3u = { viewModel.toggleFavorite(it) },
+        isCategoryLocked = { type, cat -> viewModel.isCategoryLocked(type, cat) }
+    )
+}
+
+@Composable
+private fun ProfileAiDestinationPane(viewModel: MainViewModel) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val tasteSnapshot by viewModel.tasteSnapshot.collectAsStateWithLifecycle()
+    val weeklyPlanItems by viewModel.weeklyPlanItems.collectAsStateWithLifecycle()
+    val atmosphereCatalog by viewModel.atmosphereCatalog.collectAsStateWithLifecycle()
+
+    ProfileAiScreen(
+        settings = settings,
+        tasteSnapshot = tasteSnapshot,
+        weeklyPlanItems = weeklyPlanItems,
+        atmosphereCatalog = atmosphereCatalog,
+        onUploadGalleryPhoto = { viewModel.uploadPhotoToDynamicGallery(it) },
+        onOpenQrBridge = { viewModel.startQrMagicServer() },
+        onToggleRandomWallpaper = { viewModel.setRandomWallpaperEnabled(it) },
+        onSelectRandomInterval = { viewModel.setRandomWallpaperInterval(it) },
+        onNextBackgroundNow = { viewModel.rotateRandomWallpaperNow() },
+        onLockCurrentBackground = { viewModel.lockCurrentAtmosphereBackground() },
+        onTogglePhotoInRotation = { viewModel.toggleWallpaperInRotation(it) },
+        onSelectSpecificAtmosphereItem = { viewModel.selectSpecificAtmosphereItem(it) },
+        onDeleteCustomGalleryPhoto = { viewModel.deleteCustomGalleryWallpaper(it) },
+        onUpdateBackgroundDim = { viewModel.updateBackgroundDim(it) },
+        onSelectProfileMood = { viewModel.setActiveProfileMood(it) },
+        onOpenOrbitalRoulette = { viewModel.openOrbitalRoulette() },
+        onResetTasteDna = { viewModel.resetTasteDna() },
+        onCycleWeeklyPriority = { viewModel.cycleWeeklyPlanPriority(it) },
+        onRemoveWeeklyItem = { viewModel.removeWeeklyPlanItem(it) },
+        onRefreshWeeklyEpisodes = { viewModel.refreshWeeklySeriesEpisodes() },
+        onOpenVodItem = { viewModel.openVodCatalogItem(it) },
+        onShowToast = { viewModel.emitToast(it) }
+    )
+}
+
+@Composable
+private fun SettingsDestinationPane(viewModel: MainViewModel) {
+    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val settingsHubSubTab by viewModel.settingsHubSubTab.collectAsStateWithLifecycle()
+    val doctorReport by viewModel.doctorReport.collectAsStateWithLifecycle()
+    val isRunningDoctorAi by viewModel.isRunningDoctorAi.collectAsStateWithLifecycle()
+    val sources by viewModel.sources.collectAsStateWithLifecycle()
+    val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
+    val isCleaningM3uWithAi by viewModel.isCleaningM3uWithAi.collectAsStateWithLifecycle()
+    val atmosphereCatalog by viewModel.atmosphereCatalog.collectAsStateWithLifecycle()
     val vodAddons by viewModel.vodAddons.collectAsStateWithLifecycle()
     val addonDiagnostics by viewModel.addonDiagnostics.collectAsStateWithLifecycle()
     val addonQuickPing by viewModel.addonQuickPing.collectAsStateWithLifecycle()
@@ -950,318 +1269,93 @@ private fun DestinationHost(
     val isTestingGroq by viewModel.isTestingGroq.collectAsStateWithLifecycle()
     val groqConnectionStatus by viewModel.groqConnectionStatus.collectAsStateWithLifecycle()
 
-    val todayForYouMood by viewModel.todayForYouMood.collectAsStateWithLifecycle()
-    val todayForYouPicks by viewModel.todayForYouPicks.collectAsStateWithLifecycle()
-    val isLoadingTodayForYou by viewModel.isLoadingTodayForYou.collectAsStateWithLifecycle()
-    val doctorReport by viewModel.doctorReport.collectAsStateWithLifecycle()
-    val isRunningDoctorAi by viewModel.isRunningDoctorAi.collectAsStateWithLifecycle()
-
-    val context = LocalContext.current
-
-    LaunchedEffect(movieCatalogRows.size, allActiveMediaItems.size, settings.isLoaded) {
-        if (settings.isLoaded) {
-            viewModel.ensureTodayForYouLoaded()
-        }
-    }
-
-    when (destination) {
-        AppDestination.HOME -> HomeScreen(
-            cineOnlyMode = settings.cineOnlyMode,
-            smartSearchReady = settings.isSmartSearchReady,
-            searchQuery = searchQuery,
-            onSearchQueryChange = { viewModel.setSearchQuery(it) },
-            searchResults = searchResults,
-            vodCatalogSearchResults = homeVodSearchResults,
-            aiSemanticResults = aiSemanticResults,
-            isAiSearching = isAiSearching,
-            onAskAiSemanticSearch = { viewModel.runSemanticAiSearch() },
-            onStartVoiceDictation = { onStartVoiceDictation(VoiceTargetScreen.HOME) },
-            heroItems = heroShowcaseItems,
-            forYouTodayItems = forYouTodayRow,
-            todayForYouMood = todayForYouMood,
-            todayForYouPicks = todayForYouPicks,
-            isLoadingTodayForYou = isLoadingTodayForYou,
-            onSelectTodayForYouMood = { viewModel.selectTodayForYouMood(it) },
-            onRefreshTodayForYou = { viewModel.refreshTodayForYouPicks(forceNewRotation = true) },
-            onOpenTodayForYouPick = { viewModel.openTodayForYouPick(it) },
-            smartFolders = globalSmartFolders,
-            onPlayHero = { viewModel.playHeroShowcaseItem(it) },
-            onHeroDetailOrAi = { viewModel.openHeroDetailOrAiSummary(it) },
-            onOpenSmartFolder = { viewModel.openSmartFolderFromHome(it) },
-            catalogAddons = enabledCatalogAddons,
-            homeAddonRows = homeAddonRows,
-            onOpenAddonHub = { viewModel.openAddonHub(it) },
-            continueWatching = continueWatching,
-            vodWatchlist = vodWatchlist,
-            weeklyPlanItems = weeklyPlanItems,
-            favorites = favorites,
-            liveCount = liveCount,
-            movieCount = movieCount,
-            seriesCount = seriesCount,
-            sourceCount = sources.size,
-            weatherInfo = weatherInfo,
-            onNavigate = { viewModel.navigateTo(it) },
-            onPlayItem = { viewModel.playMediaItem(it) },
-            onOpenDetail = { viewModel.openItemDetail(it) },
-            onOpenVodCatalogItem = { viewModel.openVodCatalogItem(it) },
-            onResumeProgress = { viewModel.playFromWatchProgress(it) },
-            onRemoveProgress = { viewModel.removeFromContinueWatching(it) },
-            onOpenQrMagic = { viewModel.startQrMagicServer() },
-            onOpenWhatToWatchAi = { viewModel.openWhatToWatchDialog() },
-            onOpenOrbitalRoulette = { viewModel.openOrbitalRoulette() },
-            onOpenAddM3uDialog = { viewModel.openAddM3uQuickDialog() },
-            onLoadDemoCatalog = { viewModel.loadOpenDemoContent() }
-        )
-
-        AppDestination.LIVE_TV -> LiveTvScreen(
-            smartFolders = liveSmartFolders,
-            selectedSmartFolder = selectedLiveSmartFolder,
-            onSelectSmartFolder = { viewModel.selectLiveSmartFolder(it) },
-            viewMode = settings.channelViewMode,
-            onSelectViewMode = { viewModel.setChannelViewMode(it) },
-            recentStreamKeys = recentStreamKeys,
-            categories = liveCategories,
-            selectedCategory = selectedLiveCat,
-            viewingDeadFolder = viewingDeadFolder,
-            deadChannelCount = deadCount,
-            channels = liveChannels,
-            epgMap = epgMap,
-            onSelectCategory = { viewModel.selectLiveCategory(it) },
-            onToggleDeadFolder = { viewModel.toggleDeadFolderView(it) },
-            onPlayChannel = { viewModel.playMediaItem(it) },
-            onPlayMultiview = { ch ->
-                val partner = liveChannels.firstOrNull { it.streamKey != ch.streamKey }
-                viewModel.playMediaItem(ch, partner)
-            },
-            onToggleFavorite = { viewModel.toggleFavorite(it) },
-            onSetDeadSignal = { key, dead -> viewModel.markChannelDeadSignal(key, dead) },
-            isCategoryLocked = { viewModel.isCategoryLocked(MediaType.LIVE, it) },
-            onOpenAddM3uDialog = { viewModel.openAddM3uQuickDialog() },
-            onSelectBestLiveUrlForTv = { ch -> viewModel.selectBestLiveM3uUrlForTv(ch) }
-        )
-
-        AppDestination.MOVIES -> MoviesCleanGridScreen(
-            movieCatalogRows = movieCatalogRows,
-            topYearMovies = topYearMovies,
-            topMonthMovies = topMonthMovies,
-            bestRemakes = bestRemakes,
-            upcomingReleases = upcomingReleases,
-            m3uMovies = movies,
-            isLoadingCatalog = isLoadingMovieCatalog,
-            onRefreshCatalog = { viewModel.refreshCatalog(MediaType.MOVIE, force = true) },
-            onOpenVodCard = { card ->
-                if (card.id.startsWith("m3u_")) {
-                    val m3uKey = card.id.removePrefix("m3u_")
-                    movies.firstOrNull { it.streamKey == m3uKey }?.let { viewModel.openItemDetail(it) }
-                } else {
-                    viewModel.openVodCatalogItem(card)
-                }
-            },
-            onOpenUpcomingTrailerOrSheet = { upcoming ->
-                val card = upcoming.vodCard
-                if (card != null) {
-                    viewModel.openVodCatalogItem(card)
-                } else {
-                    val uri = if (upcoming.youtubeTrailerId.isNotBlank()) {
-                        Uri.parse("https://www.youtube.com/watch?v=${upcoming.youtubeTrailerId}")
-                    } else {
-                        Uri.parse("https://www.youtube.com/results?search_query=${Uri.encode("${upcoming.title} trailer oficial español")}")
-                    }
-                    runCatching {
-                        context.startActivity(Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                    }
-                }
-            }
-        )
-
-        AppDestination.CINE_PRO,
-        AppDestination.EXPLORE,
-        AppDestination.SERIES -> CineProScreen(
-            activeSubTab = cineProSubTab,
-            onSelectSubTab = { viewModel.selectCineProSubTab(it) },
-            semanaZuekoRows = semanaZuekoRows,
-            weeklyPlanItems = weeklyPlanItems,
-            topYearMovies = topYearMovies,
-            topMonthMovies = topMonthMovies,
-            bestRemakes = bestRemakes,
-            upcomingReleases = upcomingReleases,
-            onRefreshWeeklyCurated = { viewModel.refreshWeeklyCuratedLists() },
-            onOpenOrbitalRoulette = { viewModel.openOrbitalRoulette() },
-            onAddCardToWeeklyPlan = { viewModel.addCardToWeeklyPlan(it) },
-            smartFolders = globalSmartFolders,
-            openedFolder = openedExploreFolder,
-            onOpenFolder = { viewModel.openExploreSmartFolder(it) },
-            viewMode = settings.channelViewMode,
-            onSelectViewMode = { viewModel.setChannelViewMode(it) },
-            allActiveM3uItems = allActiveMediaItems,
-            recentStreamKeys = recentStreamKeys,
-            catalogAddons = enabledCatalogAddons,
-            onOpenAddonHub = { viewModel.openAddonHub(it) },
-            onStartVoiceDictation = { sub ->
-                val target = when (sub) {
-                    CineProSubTab.SERIES_CATALOG -> VoiceTargetScreen.SERIES
-                    CineProSubTab.MOVIES_CATALOG -> VoiceTargetScreen.MOVIES
-                    else -> {
-                        viewModel.openZuekoAiModal()
-                        VoiceTargetScreen.ZUEKO_AI
-                    }
-                }
-                onStartVoiceDictation(target)
-            },
-            movieSectionFilter = movieSectionFilter,
-            onSelectMovieSectionFilter = { viewModel.selectMovieSectionFilter(it) },
-            movieCatalogRows = movieCatalogRows,
-            isLoadingMovieCatalog = isLoadingMovieCatalog,
-            movieCatalogSearch = movieCatalogSearch,
-            onMovieCatalogSearchChange = { viewModel.setMovieCatalogSearch(it) },
-            movieCatalogSearchResults = movieCatalogSearchResults,
-            onRefreshMovieCatalog = { viewModel.refreshCatalog(MediaType.MOVIE, force = true) },
-            movieWatchlist = movieWatchlist,
-            movieCategories = movieCategories,
-            selectedMovieCategory = selectedMovieCat,
-            movies = movies,
-            onSelectMovieCategory = { viewModel.selectMovieCategory(it) },
-            seriesSectionFilter = seriesSectionFilter,
-            onSelectSeriesSectionFilter = { viewModel.selectSeriesSectionFilter(it) },
-            seriesCatalogRows = seriesCatalogRows,
-            isLoadingSeriesCatalog = isLoadingSeriesCatalog,
-            seriesCatalogSearch = seriesCatalogSearch,
-            onSeriesCatalogSearchChange = { viewModel.setSeriesCatalogSearch(it) },
-            seriesCatalogSearchResults = seriesCatalogSearchResults,
-            onRefreshSeriesCatalog = { viewModel.refreshCatalog(MediaType.SERIES, force = true) },
-            seriesWatchlist = seriesWatchlist,
-            seriesCategories = seriesCategories,
-            selectedSeriesCategory = selectedSeriesCat,
-            seriesGroups = seriesGroups,
-            activeSeriesGroup = activeSeriesGroup,
-            activeSeriesEpisodes = activeSeriesEpisodes,
-            watchProgressMap = watchProgressMap,
-            onSelectSeriesCategory = { viewModel.selectSeriesCategory(it) },
-            onOpenSeriesGroup = { viewModel.openSeriesGroup(it) },
-            onCloseSeriesGroup = { viewModel.closeSeriesGroup() },
-            onToggleEpisodeWatched = { ep, w -> viewModel.toggleEpisodeWatched(ep, w) },
-            onOpenVodCatalogItem = { viewModel.openVodCatalogItem(it) },
-            onGoToAddonSettings = { viewModel.navigateToVodAddonSettings() },
-            onPlayM3uItem = { viewModel.playMediaItem(it) },
-            onOpenM3uDetail = { viewModel.openItemDetail(it) },
-            onToggleFavoriteM3u = { viewModel.toggleFavorite(it) },
-            isCategoryLocked = { type, cat -> viewModel.isCategoryLocked(type, cat) }
-        )
-
-        AppDestination.PROFILE_AI -> ProfileAiScreen(
-            settings = settings,
-            tasteSnapshot = tasteSnapshot,
-            weeklyPlanItems = weeklyPlanItems,
-            atmosphereCatalog = atmosphereCatalog,
-            onUploadGalleryPhoto = { viewModel.uploadPhotoToDynamicGallery(it) },
-            onOpenQrBridge = { viewModel.startQrMagicServer() },
-            onToggleRandomWallpaper = { viewModel.setRandomWallpaperEnabled(it) },
-            onSelectRandomInterval = { viewModel.setRandomWallpaperInterval(it) },
-            onNextBackgroundNow = { viewModel.rotateRandomWallpaperNow() },
-            onLockCurrentBackground = { viewModel.lockCurrentAtmosphereBackground() },
-            onTogglePhotoInRotation = { viewModel.toggleWallpaperInRotation(it) },
-            onSelectSpecificAtmosphereItem = { viewModel.selectSpecificAtmosphereItem(it) },
-            onDeleteCustomGalleryPhoto = { viewModel.deleteCustomGalleryWallpaper(it) },
-            onUpdateBackgroundDim = { viewModel.updateBackgroundDim(it) },
-            onSelectProfileMood = { viewModel.setActiveProfileMood(it) },
-            onOpenOrbitalRoulette = { viewModel.openOrbitalRoulette() },
-            onResetTasteDna = { viewModel.resetTasteDna() },
-            onCycleWeeklyPriority = { viewModel.cycleWeeklyPlanPriority(it) },
-            onRemoveWeeklyItem = { viewModel.removeWeeklyPlanItem(it) },
-            onRefreshWeeklyEpisodes = { viewModel.refreshWeeklySeriesEpisodes() },
-            onOpenVodItem = { viewModel.openVodCatalogItem(it) },
-            onShowToast = { viewModel.emitToast(it) }
-        )
-
-        AppDestination.SETTINGS,
-        AppDestination.SOURCES -> SettingsScreen(
-            settings = settings,
-            activeHubTab = settingsHubSubTab,
-            onSelectHubTab = { viewModel.selectSettingsHubSubTab(it) },
-            doctorReport = doctorReport,
-            isRunningDoctorAi = isRunningDoctorAi,
-            onRunDoctorAiNow = { viewModel.runDoctorZuekoAiNow() },
-            onApplyDoctorFix = { viewModel.applyDoctorZuekoFix(it) },
-            onFreeRamAndCacheNow = { viewModel.freeRamAndAllCachesNow() },
-            onToggleTurboTvMode = { viewModel.setTurboTvModeEnabled(it) },
-            m3uSources = sources,
-            isSyncingM3u = isSyncing,
-            isCleaningM3uWithAi = isCleaningM3uWithAi,
-            onAddM3uUrl = { n, u, epg, ua, cua, hrs -> viewModel.addM3uUrl(n, u, epg, ua, cua, hrs) },
-            onAddM3uFile = { n, uri, ua, cua -> viewModel.addM3uFile(n, uri, ua, cua) },
-            onSyncM3uSource = { viewModel.syncSingleSource(it) },
-            onRenameM3uSource = { id, newName -> viewModel.renameM3uSource(id, newName) },
-            onToggleEnableM3uSource = { viewModel.toggleSourceEnabled(it) },
-            onToggleLockM3uSource = { src ->
-                viewModel.requireParentalUnlock { viewModel.toggleSourceParentalLock(src) }
-            },
-            onDeleteM3uSource = { viewModel.deleteSource(it) },
-            onAutoCleanM3uWithAi = { viewModel.autoCleanM3uWithAi() },
-            atmosphereCatalog = atmosphereCatalog,
-            onUploadCustomGalleryWallpaper = { viewModel.uploadPhotoToDynamicGallery(it) },
-            onSelectSpecificAtmosphereItem = { viewModel.selectSpecificAtmosphereItem(it) },
-            onToggleWallpaperInRotation = { viewModel.toggleWallpaperInRotation(it) },
-            onDeleteCustomGalleryPhoto = { viewModel.deleteCustomGalleryWallpaper(it) },
-            onLockCurrentBackground = { viewModel.lockCurrentAtmosphereBackground() },
-            onSelectTorrentMaxCacheMb = { viewModel.setTorrentMaxCacheMb(it) },
-            vodAddons = vodAddons,
-            addonDiagnostics = addonDiagnostics,
-            addonQuickPing = addonQuickPing,
-            testingAddonId = testingAddonId,
-            isInstallingAddon = isInstallingAddon,
-            focusVodAddonsTrigger = focusAddonsTick,
-            torrentCacheBytes = torrentCacheBytes,
-            isCheckingUpdate = isCheckingUpdate,
-            isTestingGroq = isTestingGroq,
-            groqConnectionStatus = groqConnectionStatus,
-            onSelectDeviceUiMode = { viewModel.selectDeviceUiMode(it, showToastFeedback = true) },
-            onToggleCineOnlyMode = { viewModel.setCineOnlyMode(it) },
-            onSelectBufferProfile = { viewModel.setBufferProfile(it) },
-            onSelectPreferredAudioLang = { viewModel.setPreferredAudioLang(it) },
-            onSelectPreferredSubtitleLang = { viewModel.setPreferredSubtitleLang(it) },
-            onSelectTorrentMaxPeers = { viewModel.setTorrentMaxPeers(it) },
-            onClearTorrentCacheNow = { viewModel.clearTorrentCacheNow() },
-            onRefreshTorrentCacheSize = { viewModel.refreshTorrentCacheSize() },
-            onValidateAddonUrlPing = { viewModel.validateAddonManifestPing(it) },
-            onToggleDirectHttpOnlyAddons = { viewModel.setDirectHttpOnlyAddons(it) },
-            onInstallVodAddon = { viewModel.installVodAddon(it) },
-            onToggleVodAddon = { id, enabled -> viewModel.toggleVodAddon(id, enabled) },
-            onMoveVodAddonOrder = { id, up -> viewModel.moveVodAddonOrder(id, up) },
-            onConfigureVodAddon = { viewModel.openAddonConfigure(it) },
-            onOpenAddonHub = { viewModel.openAddonHub(it) },
-            onDeleteVodAddon = { viewModel.deleteVodAddon(it) },
-            onTestVodAddon = { viewModel.testVodAddon(it) },
-            onExplainDiagnosticError = { t, err -> viewModel.explainErrorWithAi(t, err) },
-            onToggleHideBaseCatalog = { viewModel.setHideBaseCatalog(it) },
-            onSaveTmdbApiKey = { viewModel.saveTmdbApiKey(it) },
-            onToggleRandomWallpaper = { viewModel.setRandomWallpaperEnabled(it) },
-            onSelectRandomWallpaperInterval = { viewModel.setRandomWallpaperInterval(it) },
-            onRotateRandomWallpaperNow = { viewModel.rotateRandomWallpaperNow() },
-            onToggleDynamicAccent = { viewModel.setDynamicAccentEnabled(it) },
-            onUpdateGlassOpacity = { viewModel.updateGlassOpacity(it) },
-            onUpdateBackgroundDim = { viewModel.updateBackgroundDim(it) },
-            onUpdateBackgroundBlur = { viewModel.updateBackgroundBlur(it) },
-            onSelectPresetWallpaper = { viewModel.selectPresetWallpaper(it) },
-            onSelectBundledWallpaper = { viewModel.selectBundledWallpaper(it) },
-            onImportGalleryWallpaper = { viewModel.importWallpaperFromGallery(it) },
-            onRemoveCustomWallpaper = { viewModel.removeCustomWallpaper() },
-            onOpenQrMagic = { viewModel.startQrMagicServer() },
-            onToggleRealBlur12 = { viewModel.setRealBlurAndroid12(it) },
-            onRequirePinBeforeAction = { action -> viewModel.requireParentalUnlock(action) },
-            onSaveParentalPin = { viewModel.updateParentalPin(it) },
-            onExportBackup = { uri, incKey -> viewModel.exportBackupToUri(uri, incKey) },
-            onImportBackup = { viewModel.importBackupFromUri(it) },
-            onToggleGroqEnabled = { viewModel.setGroqEnabled(it) },
-            onSaveGroqSettings = { k, m -> viewModel.saveGroqSettings(k, m) },
-            onTestGroqConnection = { k, m -> viewModel.testGroqConnection(k, m) },
-            onUpdateGroqFeatureFlags = { w, syn, sm, st ->
-                viewModel.updateGroqFeatureFlags(w, syn, sm, st)
-            },
-            onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
-            onCheckUpdatesNow = { viewModel.checkUpdatesManually() },
-            onShowToast = { viewModel.emitToast(it) }
-        )
-    }
+    SettingsScreen(
+        settings = settings,
+        activeHubTab = settingsHubSubTab,
+        onSelectHubTab = { viewModel.selectSettingsHubSubTab(it) },
+        doctorReport = doctorReport,
+        isRunningDoctorAi = isRunningDoctorAi,
+        onRunDoctorAiNow = { viewModel.runDoctorZuekoAiNow() },
+        onApplyDoctorFix = { viewModel.applyDoctorZuekoFix(it) },
+        onFreeRamAndCacheNow = { viewModel.freeRamAndAllCachesNow() },
+        onToggleTurboTvMode = { viewModel.setTurboTvModeEnabled(it) },
+        m3uSources = sources,
+        isSyncingM3u = isSyncing,
+        isCleaningM3uWithAi = isCleaningM3uWithAi,
+        onAddM3uUrl = { n, u, epg, ua, cua, hrs -> viewModel.addM3uUrl(n, u, epg, ua, cua, hrs) },
+        onAddM3uFile = { n, uri, ua, cua -> viewModel.addM3uFile(n, uri, ua, cua) },
+        onSyncM3uSource = { viewModel.syncSingleSource(it) },
+        onRenameM3uSource = { id, newName -> viewModel.renameM3uSource(id, newName) },
+        onToggleEnableM3uSource = { viewModel.toggleSourceEnabled(it) },
+        onToggleLockM3uSource = { src ->
+            viewModel.requireParentalUnlock { viewModel.toggleSourceParentalLock(src) }
+        },
+        onDeleteM3uSource = { viewModel.deleteSource(it) },
+        onAutoCleanM3uWithAi = { viewModel.autoCleanM3uWithAi() },
+        atmosphereCatalog = atmosphereCatalog,
+        onUploadCustomGalleryWallpaper = { viewModel.uploadPhotoToDynamicGallery(it) },
+        onSelectSpecificAtmosphereItem = { viewModel.selectSpecificAtmosphereItem(it) },
+        onToggleWallpaperInRotation = { viewModel.toggleWallpaperInRotation(it) },
+        onDeleteCustomGalleryPhoto = { viewModel.deleteCustomGalleryWallpaper(it) },
+        onLockCurrentBackground = { viewModel.lockCurrentAtmosphereBackground() },
+        onSelectTorrentMaxCacheMb = { viewModel.setTorrentMaxCacheMb(it) },
+        vodAddons = vodAddons,
+        addonDiagnostics = addonDiagnostics,
+        addonQuickPing = addonQuickPing,
+        testingAddonId = testingAddonId,
+        isInstallingAddon = isInstallingAddon,
+        focusVodAddonsTrigger = focusAddonsTick,
+        torrentCacheBytes = torrentCacheBytes,
+        isCheckingUpdate = isCheckingUpdate,
+        isTestingGroq = isTestingGroq,
+        groqConnectionStatus = groqConnectionStatus,
+        onSelectDeviceUiMode = { viewModel.selectDeviceUiMode(it, showToastFeedback = true) },
+        onToggleCineOnlyMode = { viewModel.setCineOnlyMode(it) },
+        onSelectBufferProfile = { viewModel.setBufferProfile(it) },
+        onSelectPreferredAudioLang = { viewModel.setPreferredAudioLang(it) },
+        onSelectPreferredSubtitleLang = { viewModel.setPreferredSubtitleLang(it) },
+        onSelectTorrentMaxPeers = { viewModel.setTorrentMaxPeers(it) },
+        onClearTorrentCacheNow = { viewModel.clearTorrentCacheNow() },
+        onRefreshTorrentCacheSize = { viewModel.refreshTorrentCacheSize() },
+        onValidateAddonUrlPing = { viewModel.validateAddonManifestPing(it) },
+        onToggleDirectHttpOnlyAddons = { viewModel.setDirectHttpOnlyAddons(it) },
+        onInstallVodAddon = { viewModel.installVodAddon(it) },
+        onToggleVodAddon = { id, enabled -> viewModel.toggleVodAddon(id, enabled) },
+        onMoveVodAddonOrder = { id, up -> viewModel.moveVodAddonOrder(id, up) },
+        onConfigureVodAddon = { viewModel.openAddonConfigure(it) },
+        onOpenAddonHub = { viewModel.openAddonHub(it) },
+        onDeleteVodAddon = { viewModel.deleteVodAddon(it) },
+        onTestVodAddon = { viewModel.testVodAddon(it) },
+        onExplainDiagnosticError = { t, err -> viewModel.explainErrorWithAi(t, err) },
+        onToggleHideBaseCatalog = { viewModel.setHideBaseCatalog(it) },
+        onSaveTmdbApiKey = { viewModel.saveTmdbApiKey(it) },
+        onToggleRandomWallpaper = { viewModel.setRandomWallpaperEnabled(it) },
+        onSelectRandomWallpaperInterval = { viewModel.setRandomWallpaperInterval(it) },
+        onRotateRandomWallpaperNow = { viewModel.rotateRandomWallpaperNow() },
+        onToggleDynamicAccent = { viewModel.setDynamicAccentEnabled(it) },
+        onUpdateGlassOpacity = { viewModel.updateGlassOpacity(it) },
+        onUpdateBackgroundDim = { viewModel.updateBackgroundDim(it) },
+        onUpdateBackgroundBlur = { viewModel.updateBackgroundBlur(it) },
+        onSelectPresetWallpaper = { viewModel.selectPresetWallpaper(it) },
+        onSelectBundledWallpaper = { viewModel.selectBundledWallpaper(it) },
+        onImportGalleryWallpaper = { viewModel.importWallpaperFromGallery(it) },
+        onRemoveCustomWallpaper = { viewModel.removeCustomWallpaper() },
+        onOpenQrMagic = { viewModel.startQrMagicServer() },
+        onToggleRealBlur12 = { viewModel.setRealBlurAndroid12(it) },
+        onRequirePinBeforeAction = { action -> viewModel.requireParentalUnlock(action) },
+        onSaveParentalPin = { viewModel.updateParentalPin(it) },
+        onExportBackup = { uri, incKey -> viewModel.exportBackupToUri(uri, incKey) },
+        onImportBackup = { viewModel.importBackupFromUri(it) },
+        onToggleGroqEnabled = { viewModel.setGroqEnabled(it) },
+        onSaveGroqSettings = { k, m -> viewModel.saveGroqSettings(k, m) },
+        onTestGroqConnection = { k, m -> viewModel.testGroqConnection(k, m) },
+        onUpdateGroqFeatureFlags = { w, syn, sm, st ->
+            viewModel.updateGroqFeatureFlags(w, syn, sm, st)
+        },
+        onToggleAutoCheckUpdates = { viewModel.setAutoCheckUpdates(it) },
+        onCheckUpdatesNow = { viewModel.checkUpdatesManually() },
+        onShowToast = { viewModel.emitToast(it) }
+    )
 }
 
 private fun iconForDestination(dest: AppDestination): ImageVector = when (dest) {
@@ -1286,30 +1380,114 @@ private fun compactDockLabel(dest: AppDestination): String = when (dest) {
     else -> dest.label
 }
 
+data class SideRailSubItem(
+    val key: String,
+    val label: String,
+    val parent: AppDestination,
+    val liveFolder: SmartFolderKind? = null,
+    val cineSubTab: CineProSubTab? = null,
+    val settingsTab: SettingsHubSubTab? = null
+)
+
 /**
- * Android TV / Horizontal Collapsible Cyber-Orbital Side Rail:
- * Features neon focus rings (`#A855F7` -> `#38BDF8`), smooth spring width transition,
- * automatic expansion on D-Pad focus, `focusGroup()` for seamless Left/Right D-Pad memory,
- * zero heavy GPU shadows on TV (60 FPS), and 3D Saturn logo header.
+ * Smart Accordion Controller for the Left Cyber-Orbital Side Rail (v1.2.3):
+ * - Expanding one left drawer automatically collapses any previously open drawer,
+ *   preventing over-long lists inside Android TV's 540 dp viewport.
+ * - Clicking a non-expandable destination also collapses any open drawer.
+ */
+object SideRailAccordionController {
+    fun hasExpandableDrawer(dest: AppDestination): Boolean {
+        return dest == AppDestination.LIVE_TV ||
+            dest == AppDestination.CINE_PRO ||
+            dest == AppDestination.SETTINGS
+    }
+
+    fun toggleDrawer(
+        currentExpanded: AppDestination?,
+        clickedDest: AppDestination
+    ): AppDestination? {
+        if (!hasExpandableDrawer(clickedDest)) return null
+        return if (currentExpanded == clickedDest) null else clickedDest
+    }
+
+    fun subItemsFor(dest: AppDestination): List<SideRailSubItem> = when (dest) {
+        AppDestination.LIVE_TV -> listOf(
+            SideRailSubItem("live_all", "Todas las Listas", AppDestination.LIVE_TV, liveFolder = SmartFolderKind.ALL_LISTS),
+            SideRailSubItem("live_fav", "Favoritos", AppDestination.LIVE_TV, liveFolder = SmartFolderKind.FAVORITES),
+            SideRailSubItem("live_sports", "Deportes", AppDestination.LIVE_TV, liveFolder = SmartFolderKind.SPORTS),
+            SideRailSubItem("live_movies", "Cine y Series", AppDestination.LIVE_TV, liveFolder = SmartFolderKind.MOVIES_SERIES),
+            SideRailSubItem("live_news", "Noticias", AppDestination.LIVE_TV, liveFolder = SmartFolderKind.NEWS),
+            SideRailSubItem("live_kids", "Infantil", AppDestination.LIVE_TV, liveFolder = SmartFolderKind.KIDS)
+        )
+        AppDestination.CINE_PRO -> listOf(
+            SideRailSubItem("cine_semana", "Semana Zueko", AppDestination.CINE_PRO, cineSubTab = CineProSubTab.SEMANA_ZUEKO),
+            SideRailSubItem("cine_top", "Top Año y Mes", AppDestination.CINE_PRO, cineSubTab = CineProSubTab.TOP_RANKINGS),
+            SideRailSubItem("cine_rank", "Ranking Detallado", AppDestination.CINE_PRO, cineSubTab = CineProSubTab.INTERACTIVE_RANKING),
+            SideRailSubItem("cine_remakes", "Mejores Remakes", AppDestination.CINE_PRO, cineSubTab = CineProSubTab.BEST_REMAKES),
+            SideRailSubItem("cine_upcoming", "Estrenos / Próximos", AppDestination.CINE_PRO, cineSubTab = CineProSubTab.RELEASES_UPCOMING),
+            SideRailSubItem("cine_series", "Series VOD", AppDestination.CINE_PRO, cineSubTab = CineProSubTab.SERIES_CATALOG),
+            SideRailSubItem("cine_folders", "Carpetas 3D", AppDestination.CINE_PRO, cineSubTab = CineProSubTab.FOLDERS_3D)
+        )
+        AppDestination.SETTINGS -> listOf(
+            SideRailSubItem("set_addons", "Complementos Stremio", AppDestination.SETTINGS, settingsTab = SettingsHubSubTab.STREMIO_ADDONS),
+            SideRailSubItem("set_m3u", "Listas M3U", AppDestination.SETTINGS, settingsTab = SettingsHubSubTab.M3U_LISTS),
+            SideRailSubItem("set_qr", "Puente QR Celular↔TV", AppDestination.SETTINGS, settingsTab = SettingsHubSubTab.QR_BRIDGE),
+            SideRailSubItem("set_bg", "Fondos Dinámicos", AppDestination.SETTINGS, settingsTab = SettingsHubSubTab.DYNAMIC_BACKGROUNDS),
+            SideRailSubItem("set_ai", "IA & Sistema", AppDestination.SETTINGS, settingsTab = SettingsHubSubTab.SYSTEM_AI_PLAYER)
+        )
+        else -> emptyList()
+    }
+}
+
+/**
+ * Android TV / Horizontal Collapsible Cyber-Orbital Side Rail (v1.2.3):
+ * - Rigid Two-Zone `Column(Modifier.fillMaxSize())` architecture:
+ *   1. Scrollable Top/Middle Zone (`Modifier.weight(1f).verticalScroll(...)`): holds all navigation sections
+ *      and expandable Smart Accordion drawers (expanding one drawer automatically collapses all others).
+ *   2. Immovable Fixed Footer (below `weight(1f)`): subtle `HorizontalDivider` + fixed bottom container with
+ *      safe `12.dp` bottom padding holding the `"Zueko AI"` button (never inside an overlapping `Box` and
+ *      never inside the drawers block — 100% visible, clickable, and focusable regardless of drawer state).
+ * - Clean D-Pad Focus Wiring: Down from the last visible scrollable item jumps cleanly to `"Zueko AI"`,
+ *   and Up from `"Zueko AI"` returns cleanly to the scrollable zone without ever getting stuck.
  */
 @Composable
 private fun CyberOrbitalSideRail(
     destinations: List<AppDestination>,
     selected: AppDestination,
     onSelect: (AppDestination) -> Unit,
+    onSelectSubItem: (SideRailSubItem) -> Unit,
     onOpenZuekoAi: () -> Unit
 ) {
     val isTv = LocalIsTvDevice.current
     var pinnedExpanded by remember { mutableStateOf(!isTv) }
     var railHasFocus by remember { mutableStateOf(false) }
+    var expandedDrawerDest by remember { mutableStateOf<AppDestination?>(null) }
     val isExpanded = pinnedExpanded || railHasFocus
 
-    val railWidth by animateDpAsState(
-        targetValue = if (isExpanded) 222.dp else 82.dp,
-        animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
-        label = "orbital_rail_width"
-    )
+    // Zero multi-frame layout animation on Android TV for instant 60 FPS D-Pad response
+    val railWidth = if (isTv) {
+        if (isExpanded) 222.dp else 80.dp
+    } else {
+        val animWidth by animateDpAsState(
+            targetValue = if (isExpanded) 222.dp else 82.dp,
+            animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
+            label = "orbital_rail_width"
+        )
+        animWidth
+    }
     val railShape = RoundedCornerShape(26.dp)
+    val navScrollState = rememberScrollState()
+    val lastScrollableItemFocusRequester = remember { FocusRequester() }
+    val bottomAiFocusRequester = remember { FocusRequester() }
+
+    val lastDestination = destinations.lastOrNull()
+    val lastDestSubItems = remember(isExpanded, expandedDrawerDest, lastDestination) {
+        if (isExpanded && lastDestination != null && expandedDrawerDest == lastDestination) {
+            SideRailAccordionController.subItemsFor(lastDestination)
+        } else {
+            emptyList()
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -1339,64 +1517,88 @@ private fun CyberOrbitalSideRail(
             .focusGroup()
             .onFocusChanged { railHasFocus = it.hasFocus }
     ) {
+        // Rigid Two-Zone Column(Modifier.fillMaxSize()): [Header + Scrollable weight(1f)] + [Fixed Bottom AI Footer]
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 10.dp, vertical = 14.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.SpaceBetween
+                .padding(horizontal = 10.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
+            // Compact Top Logo Header
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, bottom = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (isExpanded) Arrangement.SpaceBetween else Arrangement.Center
+            ) {
+                Image(
+                    painter = painterResource(id = R.drawable.zueko_logo),
+                    contentDescription = "ZUEKO TV",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .height(if (isExpanded) 40.dp else 34.dp)
+                        .weight(1f, fill = false)
+                )
+                if (isExpanded) {
+                    GlassIconButton(
+                        icon = if (pinnedExpanded) ZuekoIcons.SidebarCollapse else ZuekoIcons.SidebarExpand,
+                        contentDescription = "Colapsar o Fijar Rail",
+                        tint = ZuekoSky,
+                        buttonSize = 30.dp,
+                        iconSize = 15.dp,
+                        onClick = { pinnedExpanded = !pinnedExpanded }
+                    )
+                }
+            }
+
+            // ZONE 1: Scrollable Navigation Sections & Smart Accordion Drawers (Strictly Modifier.weight(1f))
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.fillMaxWidth()
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth()
+                    .verticalScroll(navScrollState)
+                    .padding(vertical = 4.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = if (isExpanded) Arrangement.SpaceBetween else Arrangement.Center
-                ) {
-                    Image(
-                        painter = painterResource(id = R.drawable.zueko_logo),
-                        contentDescription = "ZUEKO TV",
-                        contentScale = ContentScale.Fit,
-                        modifier = Modifier
-                            .height(if (isExpanded) 46.dp else 36.dp)
-                            .weight(1f, fill = false)
-                    )
-                    if (isExpanded) {
-                        GlassIconButton(
-                            icon = if (pinnedExpanded) ZuekoIcons.SidebarCollapse else ZuekoIcons.SidebarExpand,
-                            contentDescription = "Colapsar o Fijar Rail",
-                            tint = ZuekoSky,
-                            buttonSize = 32.dp,
-                            iconSize = 16.dp,
-                            onClick = { pinnedExpanded = !pinnedExpanded }
-                        )
-                    }
-                }
-
-                Spacer(Modifier.height(2.dp))
-
                 destinations.forEach { dest ->
                     val isSel = selected == dest
+                    val hasDrawer = SideRailAccordionController.hasExpandableDrawer(dest)
+                    val isDrawerOpen = isExpanded && expandedDrawerDest == dest
+                    val subItems = if (isDrawerOpen) SideRailAccordionController.subItemsFor(dest) else emptyList()
+                    val isVeryLastScrollableNode = (dest == lastDestination && lastDestSubItems.isEmpty())
+
                     GlassFocusableCard(
-                        onClick = { onSelect(dest) },
+                        onClick = {
+                            expandedDrawerDest = SideRailAccordionController.toggleDrawer(expandedDrawerDest, dest)
+                            onSelect(dest)
+                        },
                         selected = isSel,
-                        shape = RoundedCornerShape(18.dp),
-                        focusScale = 1.05f,
-                        modifier = Modifier.fillMaxWidth()
+                        shape = RoundedCornerShape(16.dp),
+                        focusScale = 1.04f,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isVeryLastScrollableNode) {
+                                    Modifier
+                                        .focusRequester(lastScrollableItemFocusRequester)
+                                        .focusProperties { down = bottomAiFocusRequester }
+                                } else {
+                                    Modifier
+                                }
+                            )
                     ) { isFocused ->
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = if (isExpanded) 12.dp else 0.dp, vertical = 9.dp),
+                                .padding(horizontal = if (isExpanded) 10.dp else 0.dp, vertical = 7.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = if (isExpanded) Arrangement.Start else Arrangement.Center
                         ) {
                             Box(
                                 modifier = Modifier
-                                    .size(34.dp)
+                                    .size(32.dp)
                                     .clip(CircleShape)
                                     .background(
                                         if (isSel || isFocused) {
@@ -1425,54 +1627,133 @@ private fun CyberOrbitalSideRail(
                                     imageVector = iconForDestination(dest),
                                     contentDescription = dest.label,
                                     tint = if (isSel || isFocused) Color.White else ZuekoTextSecondary,
-                                    modifier = Modifier.size(19.dp)
+                                    modifier = Modifier.size(18.dp)
                                 )
                             }
                             if (isExpanded) {
-                                Spacer(Modifier.width(10.dp))
+                                Spacer(Modifier.width(9.dp))
                                 Text(
                                     text = dest.label,
                                     color = if (isSel || isFocused) Color.White else ZuekoTextSecondary,
                                     fontWeight = if (isSel || isFocused) FontWeight.ExtraBold else FontWeight.Medium,
-                                    fontSize = 13.sp,
+                                    fontSize = 12.5.sp,
                                     maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
                                 )
+                                if (hasDrawer) {
+                                    Text(
+                                        text = if (isDrawerOpen) "▴" else "▾",
+                                        color = if (isDrawerOpen || isFocused) ZuekoSky else ZuekoTextSecondary,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Single-Open Accordion Sub-Drawer (zero animateContentSize on TV)
+                    if (subItems.isNotEmpty()) {
+                        Column(
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = 14.dp, top = 1.dp, bottom = 2.dp)
+                        ) {
+                            subItems.forEachIndexed { subIdx, subItem ->
+                                val isLastSubNode = (dest == lastDestination && subIdx == subItems.lastIndex)
+                                GlassFocusableCard(
+                                    onClick = { onSelectSubItem(subItem) },
+                                    shape = RoundedCornerShape(11.dp),
+                                    focusScale = 1.03f,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .then(
+                                            if (isLastSubNode) {
+                                                Modifier
+                                                    .focusRequester(lastScrollableItemFocusRequester)
+                                                    .focusProperties { down = bottomAiFocusRequester }
+                                            } else {
+                                                Modifier
+                                            }
+                                        )
+                                ) { subFocused ->
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "•",
+                                            color = if (subFocused) Color.White else ZuekoSky,
+                                            fontSize = 11.sp,
+                                            fontWeight = FontWeight.ExtraBold
+                                        )
+                                        Text(
+                                            text = subItem.label,
+                                            color = if (subFocused) Color.White else ZuekoTextSecondary,
+                                            fontSize = 11.5.sp,
+                                            fontWeight = if (subFocused) FontWeight.Bold else FontWeight.Medium,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
                         }
                     }
                 }
             }
 
-            // Bottom Orbital Zueko AI quick button inside Rail
-            GlassFocusableCard(
-                onClick = onOpenZuekoAi,
-                shape = RoundedCornerShape(18.dp),
-                focusScale = 1.05f,
+            // ZONE 2: Immovable Fixed Footer (Subtle HorizontalDivider + Dedicated Fixed Container with 12.dp bottom padding)
+            HorizontalDivider(
+                color = Color.White.copy(alpha = 0.14f),
+                thickness = 1.dp,
                 modifier = Modifier.fillMaxWidth()
-            ) { isFocused ->
-                Row(
+            )
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 8.dp, bottom = 12.dp)
+            ) {
+                GlassFocusableCard(
+                    onClick = onOpenZuekoAi,
+                    shape = RoundedCornerShape(16.dp),
+                    focusScale = 1.04f,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = if (isExpanded) 12.dp else 0.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = if (isExpanded) Arrangement.Start else Arrangement.Center
-                ) {
-                    Icon(
-                        imageVector = ZuekoIcons.SaturnOrb,
-                        contentDescription = "Zueko AI",
-                        tint = if (isFocused) Color.White else ZuekoSky,
-                        modifier = Modifier.size(21.dp)
-                    )
-                    if (isExpanded) {
-                        Spacer(Modifier.width(10.dp))
-                        Text(
-                            text = "Zueko AI",
-                            color = Color.White,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = 13.sp,
-                            maxLines = 1
+                        .focusRequester(bottomAiFocusRequester)
+                        .focusProperties {
+                            up = lastScrollableItemFocusRequester
+                        }
+                ) { isFocused ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = if (isExpanded) 12.dp else 0.dp, vertical = 9.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = if (isExpanded) Arrangement.Start else Arrangement.Center
+                    ) {
+                        Icon(
+                            imageVector = ZuekoIcons.SaturnOrb,
+                            contentDescription = "Zueko AI",
+                            tint = if (isFocused) Color.White else ZuekoSky,
+                            modifier = Modifier.size(20.dp)
                         )
+                        if (isExpanded) {
+                            Spacer(Modifier.width(9.dp))
+                            Text(
+                                text = "Zueko AI",
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 13.sp,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }

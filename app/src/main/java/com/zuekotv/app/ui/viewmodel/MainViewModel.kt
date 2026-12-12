@@ -927,11 +927,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         CineCatalogCurator.buildTopMoviesOfMonth(pool)
     }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val bestRemakes: StateFlow<List<RemakeSpotlightItem>> =
-        MutableStateFlow(CineCatalogCurator.getBestRemakesCatalog()).asStateFlow()
+    private val _bestRemakes = MutableStateFlow<List<RemakeSpotlightItem>>(emptyList())
+    val bestRemakes: StateFlow<List<RemakeSpotlightItem>> = _bestRemakes.asStateFlow()
 
     private val _upcomingReleases = MutableStateFlow<List<UpcomingReleaseItem>>(emptyList())
     val upcomingReleases: StateFlow<List<UpcomingReleaseItem>> = _upcomingReleases.asStateFlow()
+
+    private var moviesFullCatalogLoaded = false
+    private var seriesFullCatalogLoaded = false
+    private var upcomingReleasesLoaded = false
+    private var remakesLoaded = false
+    private var weeklyBadgesLoaded = false
 
     private val _showOrbitalRouletteDialog = MutableStateFlow(false)
     val showOrbitalRouletteDialog: StateFlow<Boolean> = _showOrbitalRouletteDialog.asStateFlow()
@@ -957,9 +963,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.getOrDefault(emptyList())
             _torrentCacheBytes.value = repo.torrentEngine.getCurrentCacheBytes()
             runCatching { repo.dao.restoreAllHiddenCategories() }
+            // Defer heavy M3U network sync if Room SQLite already has cached channels for 0-lag TV startup
+            val hasCachedM3u = runCatching { repo.activeMediaItemsFlow.first().isNotEmpty() }.getOrDefault(false)
+            if (hasCachedM3u) {
+                delay(18_000L)
+            }
             repo.syncDueSources(onStartup = true)
         }
-        // Auto-load & live-refresh Home Add-on Rows + Películas/Series Catalogs + Upcoming Releases
+        // Turbo TV Lazy Tab Startup: Load ONLY Inicio-visible content (instant local disk/Room cache first, 0 background queries for Rankings/Remakes/Series/Weekly)
         viewModelScope.launch {
             combine(
                 repo.settingsRepo.settingsFlow
@@ -972,28 +983,62 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }.distinctUntilChanged()
             ) { cfgKey, addonsKey -> "$cfgKey#$addonsKey" }
                 .collectLatest {
-                    val s = settings.value
-                    launch {
-                        _upcomingReleases.value = runCatching {
-                            CineCatalogCurator.fetchUpcomingReleases(repo.httpClient, s.tmdbApiKey)
-                        }.getOrDefault(_upcomingReleases.value)
-                    }
+                    val curSettings = runCatching { repo.settingsRepo.settingsFlow.first() }.getOrDefault(settings.value)
                     val activeAddons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
-                    if (activeAddons.none { it.supportsCatalog }) {
+
+                    // 1. Instant local cache hydrate (<5 ms, 0 network requests)
+                    val cachedHomeAddons = repo.vodEngine.readCachedHomeAddonRowsInstant(activeAddons)
+                    if (cachedHomeAddons.isNotEmpty()) {
+                        _homeAddonRows.value = cachedHomeAddons
+                    } else if (activeAddons.none { it.supportsCatalog }) {
                         _homeAddonRows.value = emptyList()
-                    } else {
+                    }
+
+                    val cachedMovies = repo.vodEngine.readCachedCatalogRowsInstant(
+                        mediaType = MediaType.MOVIE,
+                        tmdbApiKey = curSettings.tmdbApiKey,
+                        enabledAddons = activeAddons,
+                        hideBaseCatalog = curSettings.hideBaseCatalog
+                    )
+                    if (cachedMovies.isNotEmpty() && _movieCatalogRows.value.isEmpty()) {
+                        _movieCatalogRows.value = cachedMovies
+                    }
+
+                    val cachedSeries = repo.vodEngine.readCachedCatalogRowsInstant(
+                        mediaType = MediaType.SERIES,
+                        tmdbApiKey = curSettings.tmdbApiKey,
+                        enabledAddons = activeAddons,
+                        hideBaseCatalog = curSettings.hideBaseCatalog
+                    )
+                    if (cachedSeries.isNotEmpty() && _seriesCatalogRows.value.isEmpty()) {
+                        _seriesCatalogRows.value = cachedSeries
+                    }
+
+                    // 2. Network fetch ONLY for Inicio-visible rows (max 1 primary catalog per Home addon; single trending row fallback if cache empty)
+                    if (activeAddons.any { it.supportsCatalog } && cachedHomeAddons.isEmpty()) {
                         _homeAddonRows.value = runCatching {
-                            repo.vodEngine.loadHomeAddonRows(activeAddons, forceRefresh = false)
+                            repo.vodEngine.loadHomeAddonRows(
+                                enabledAddons = activeAddons,
+                                forceRefresh = false,
+                                maxCatalogsPerAddon = 1
+                            )
+                        }.getOrDefault(cachedHomeAddons)
+                    }
+
+                    if (_movieCatalogRows.value.isEmpty() && _homeAddonRows.value.isEmpty()) {
+                        val startupRow = runCatching {
+                            repo.vodEngine.loadHomeStartupBaseRow(curSettings.tmdbApiKey, curSettings.hideBaseCatalog)
                         }.getOrDefault(emptyList())
+                        if (startupRow.isNotEmpty()) {
+                            _movieCatalogRows.value = startupRow
+                        }
                     }
-                    loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = false)
-                    loadVodCatalogInternal(MediaType.SERIES, forceRefresh = false)
-                    launch {
-                        runCatching { repo.refreshWeeklySeriesNewEpisodeBadges(s.tmdbApiKey) }
-                    }
+
+                    // If user is already inside another tab when settings/addons change, load only that active tab
+                    ensureActiveTabDataLoaded(_currentDestination.value, _cineProSubTab.value)
                 }
         }
-        // Global BackgroundAtmosphereEngine (1-Min Default Non-Repeating Deck + 5s Coil Preload + Pauses while Video Player is active)
+        // Global BackgroundAtmosphereEngine (Off by default on TV, 1-Min Default on Mobile, Pauses while Video Player is active)
         viewModelScope.launch {
             combine(
                 repo.settingsRepo.settingsFlow
@@ -1075,30 +1120,125 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _showSplash.value = false
     }
 
+    fun ensureMoviesFullCatalogLoaded() {
+        if (moviesFullCatalogLoaded) return
+        moviesFullCatalogLoaded = true
+        viewModelScope.launch {
+            loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = false)
+        }
+    }
+
+    fun ensureSeriesFullCatalogLoaded() {
+        if (seriesFullCatalogLoaded) return
+        seriesFullCatalogLoaded = true
+        viewModelScope.launch {
+            loadVodCatalogInternal(MediaType.SERIES, forceRefresh = false)
+        }
+    }
+
+    fun ensureRemakesLoaded() {
+        if (remakesLoaded && _bestRemakes.value.isNotEmpty()) return
+        remakesLoaded = true
+        _bestRemakes.value = CineCatalogCurator.getBestRemakesCatalog()
+    }
+
+    fun ensureUpcomingReleasesLoaded() {
+        if (upcomingReleasesLoaded && _upcomingReleases.value.isNotEmpty()) return
+        upcomingReleasesLoaded = true
+        viewModelScope.launch {
+            val tmdbKey = settings.value.tmdbApiKey
+            _upcomingReleases.value = runCatching {
+                CineCatalogCurator.fetchUpcomingReleases(repo.httpClient, tmdbKey)
+            }.getOrDefault(_upcomingReleases.value)
+        }
+    }
+
+    fun ensureWeeklyBadgesLoaded() {
+        if (weeklyBadgesLoaded) return
+        weeklyBadgesLoaded = true
+        viewModelScope.launch {
+            runCatching { repo.refreshWeeklySeriesNewEpisodeBadges(settings.value.tmdbApiKey) }
+        }
+    }
+
+    fun ensureMoviesGridFilterLoaded(chip: com.zuekotv.app.data.model.MoviesGridFilterChip) {
+        ensureMoviesFullCatalogLoaded()
+        when (chip) {
+            com.zuekotv.app.data.model.MoviesGridFilterChip.REMAKES -> ensureRemakesLoaded()
+            com.zuekotv.app.data.model.MoviesGridFilterChip.UPCOMING -> ensureUpcomingReleasesLoaded()
+            else -> Unit
+        }
+    }
+
+    private fun ensureActiveTabDataLoaded(dest: AppDestination, subTab: CineProSubTab) {
+        when (dest) {
+            AppDestination.HOME,
+            AppDestination.LIVE_TV,
+            AppDestination.SETTINGS,
+            AppDestination.SOURCES -> Unit
+
+            AppDestination.MOVIES -> {
+                ensureMoviesFullCatalogLoaded()
+            }
+
+            AppDestination.SERIES -> {
+                ensureSeriesFullCatalogLoaded()
+            }
+
+            AppDestination.PROFILE_AI -> {
+                ensureWeeklyBadgesLoaded()
+            }
+
+            AppDestination.CINE_PRO,
+            AppDestination.EXPLORE -> {
+                when (subTab) {
+                    CineProSubTab.SEMANA_ZUEKO -> {
+                        ensureMoviesFullCatalogLoaded()
+                        ensureSeriesFullCatalogLoaded()
+                        ensureWeeklyBadgesLoaded()
+                    }
+                    CineProSubTab.TOP_RANKINGS,
+                    CineProSubTab.INTERACTIVE_RANKING,
+                    CineProSubTab.MOVIES_CATALOG -> {
+                        ensureMoviesFullCatalogLoaded()
+                    }
+                    CineProSubTab.BEST_REMAKES -> {
+                        ensureRemakesLoaded()
+                        ensureMoviesFullCatalogLoaded()
+                    }
+                    CineProSubTab.RELEASES_UPCOMING -> {
+                        ensureUpcomingReleasesLoaded()
+                        ensureMoviesFullCatalogLoaded()
+                    }
+                    CineProSubTab.SERIES_CATALOG -> {
+                        ensureSeriesFullCatalogLoaded()
+                    }
+                    CineProSubTab.FOLDERS_3D -> Unit
+                }
+            }
+        }
+    }
+
     fun navigateTo(dest: AppDestination) {
         _activeSeriesGroup.value = null
-        when (dest) {
+        val targetDest = when (dest) {
             AppDestination.LIVE_TV -> {
-                _currentDestination.value = if (settings.value.cineOnlyMode) AppDestination.HOME else AppDestination.LIVE_TV
+                if (settings.value.cineOnlyMode) AppDestination.HOME else AppDestination.LIVE_TV
             }
-            AppDestination.MOVIES -> {
-                _currentDestination.value = AppDestination.MOVIES
-            }
+            AppDestination.MOVIES -> AppDestination.MOVIES
             AppDestination.SERIES -> {
                 _cineProSubTab.value = CineProSubTab.SERIES_CATALOG
-                _currentDestination.value = AppDestination.CINE_PRO
+                AppDestination.CINE_PRO
             }
             AppDestination.SOURCES -> {
                 _settingsHubSubTab.value = SettingsHubSubTab.M3U_LISTS
-                _currentDestination.value = AppDestination.SETTINGS
+                AppDestination.SETTINGS
             }
-            AppDestination.EXPLORE -> {
-                _currentDestination.value = AppDestination.CINE_PRO
-            }
-            else -> {
-                _currentDestination.value = dest
-            }
+            AppDestination.EXPLORE -> AppDestination.CINE_PRO
+            else -> dest
         }
+        _currentDestination.value = targetDest
+        ensureActiveTabDataLoaded(targetDest, _cineProSubTab.value)
     }
 
     fun setSearchQuery(q: String) {
@@ -1400,14 +1540,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private suspend fun refreshAllAddonAndCatalogRows() {
+        moviesFullCatalogLoaded = false
+        seriesFullCatalogLoaded = false
         val activeAddons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
         _homeAddonRows.value = if (activeAddons.any { it.supportsCatalog }) {
-            runCatching { repo.vodEngine.loadHomeAddonRows(activeAddons, forceRefresh = true) }.getOrDefault(emptyList())
+            runCatching {
+                repo.vodEngine.loadHomeAddonRows(
+                    enabledAddons = activeAddons,
+                    forceRefresh = true,
+                    maxCatalogsPerAddon = 1
+                )
+            }.getOrDefault(emptyList())
         } else {
             emptyList()
         }
-        loadVodCatalogInternal(MediaType.MOVIE, forceRefresh = true)
-        loadVodCatalogInternal(MediaType.SERIES, forceRefresh = true)
+        ensureActiveTabDataLoaded(_currentDestination.value, _cineProSubTab.value)
     }
 
     // --- VOD Catalog Section Filters, Search & Refresh ---
@@ -4084,6 +4231,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectCineProSubTab(tab: CineProSubTab) {
         _cineProSubTab.value = tab
+        ensureActiveTabDataLoaded(AppDestination.CINE_PRO, tab)
     }
 
     fun selectSettingsHubSubTab(tab: SettingsHubSubTab) {

@@ -158,19 +158,25 @@ fun VodDetailScreenModal(
         BestUrlSelectorEngine.readDeviceHealthTelemetry(context)
     }
 
-    LaunchedEffect(meta?.posterUrl, dynamicAccentEnabled) {
-        if (dynamicAccentEnabled && !meta?.posterUrl.isNullOrBlank()) {
+    LaunchedEffect(meta?.posterUrl, dynamicAccentEnabled, isTv) {
+        if (!isTv && dynamicAccentEnabled && !meta?.posterUrl.isNullOrBlank()) {
             posterExtractedAccent = DynamicAccentExtractor.extractForPosterUrl(context, meta!!.posterUrl)
         } else {
             posterExtractedAccent = null
         }
     }
 
-    val animatedModalAccent by animateColorAsState(
-        targetValue = if (dynamicAccentEnabled) (posterExtractedAccent ?: baseThemeAccent) else ZuekoCyan,
-        animationSpec = tween(450),
-        label = "poster_accent_anim"
-    )
+    val targetModalAccent = if (dynamicAccentEnabled) (posterExtractedAccent ?: baseThemeAccent) else ZuekoCyan
+    val animatedModalAccent = if (isTv) {
+        targetModalAccent
+    } else {
+        val anim by animateColorAsState(
+            targetValue = targetModalAccent,
+            animationSpec = tween(450),
+            label = "poster_accent_anim"
+        )
+        anim
+    }
 
     val primaryPlayFocusRequester = remember { FocusRequester() }
     val backButtonFocusRequester = remember { FocusRequester() }
@@ -215,15 +221,17 @@ fun VodDetailScreenModal(
                 .fillMaxSize()
                 .background(ZuekoSpaceDark)
         ) {
-            // Lightweight darkened backdrop without Modifier.blur on Android TV (60 FPS rule)
+            // Skip full-screen alpha backdrop layer on Android TV (zero dynamic alpha layers, pure 60 FPS dark gradient)
             val backdropUrl = meta?.backdropUrl?.ifBlank { meta.posterUrl }.orEmpty()
-            if (backdropUrl.isNotBlank()) {
+            if (!isTv && backdropUrl.isNotBlank()) {
                 val bgReq = remember(backdropUrl) {
                     ImageRequest.Builder(context)
                         .data(backdropUrl)
                         .size(640, 360)
                         .precision(Precision.INEXACT)
                         .bitmapConfig(android.graphics.Bitmap.Config.RGB_565)
+                        .allowRgb565(true)
+                        .allowHardware(true)
                         .crossfade(false)
                         .build()
                 }

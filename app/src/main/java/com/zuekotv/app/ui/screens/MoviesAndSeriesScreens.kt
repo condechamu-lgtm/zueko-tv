@@ -781,7 +781,9 @@ private fun StreamingCatalogRowsView(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 14.dp),
+        verticalArrangement = Arrangement.spacedBy(
+            if (isTv) TvVisualDensitySpec.TV_CATEGORY_ROW_SPACING_DP.dp else 14.dp
+        ),
         contentPadding = PaddingValues(bottom = if (isTv) 20.dp else 88.dp)
     ) {
         if (showSearchField) {
@@ -854,11 +856,18 @@ private fun StreamingCatalogRowsView(
                 val matchingAddon = remember(row.addonId, catalogAddons) {
                     catalogAddons.firstOrNull { it.id == row.addonId }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(
+                        if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
+                    )
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = if (isTv) 1.dp else 2.dp),
+                            .then(
+                                if (isTv) Modifier.height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp)
+                                else Modifier.padding(vertical = 2.dp)
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -878,7 +887,8 @@ private fun StreamingCatalogRowsView(
                                     Text(
                                         text = "ADD-ON",
                                         color = Color.White,
-                                        fontSize = 9.sp,
+                                        fontSize = 8.5.sp,
+                                        lineHeight = 9.5.sp,
                                         fontWeight = FontWeight.ExtraBold
                                     )
                                 }
@@ -887,22 +897,30 @@ private fun StreamingCatalogRowsView(
                                 text = row.title,
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = if (isTv) 13.sp else 15.sp,
+                                fontSize = if (isTv) TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp else 15.sp,
+                                lineHeight = if (isTv) 14.sp else 18.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         if (matchingAddon != null) {
-                            GlassFilterChip(
-                                label = "Ver todo",
-                                selected = false,
-                                onClick = { onOpenAddonHub(matchingAddon) }
-                            )
+                            if (isTv) {
+                                TvSlimInlineHeaderPill(
+                                    label = "Ver todo",
+                                    onClick = { onOpenAddonHub(matchingAddon) }
+                                )
+                            } else {
+                                GlassFilterChip(
+                                    label = "Ver todo",
+                                    selected = false,
+                                    onClick = { onOpenAddonHub(matchingAddon) }
+                                )
+                            }
                         }
                     }
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 3.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 3.dp)
                     ) {
                         items(row.items, key = { "${row.rowId}_${it.primaryMetaId}" }) { item ->
                             CatalogRowPosterCard(

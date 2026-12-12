@@ -239,85 +239,114 @@ fun LiveTvScreen(
         modifier = Modifier
             .fillMaxSize()
             .padding(
-                horizontal = if (isTv) 14.dp else 14.dp,
-                vertical = if (isTv) 6.dp else 10.dp
+                horizontal = 14.dp,
+                vertical = if (isTv) TvVisualDensitySpec.TV_FILTER_BAR_VERTICAL_PAD_DP.dp else 10.dp
             ),
-        verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 9.dp)
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 5.dp else 9.dp)
     ) {
-        // 1. Compact Header: "+ Añadir Lista M3U" + Playlist Manager + Dead Channel Cleaner + "⚡ Mejor URL (IA)" + View Switcher + Internal M3U Search
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .focusGroup(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = when {
-                        viewingDeadFolder -> "Listas M3U • Caídos ($deadChannelCount)"
-                        else -> "Listas M3U • ${m3uSubFilter.label}"
-                    },
-                    fontSize = if (isTv) 16.sp else 20.sp,
-                    fontWeight = FontWeight.ExtraBold,
-                    color = Color.White,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = when {
-                        isCheckingDeadChannels || deadCheckProgressText.isNotBlank() -> deadCheckProgressText
-                        viewingDeadFolder -> "Canales ocultos sin respuesta — toca ↻ para restaurar"
-                        else -> "${m3uSources.size} listas • ${visibleChannels.size} TV • ${m3uMovies.size} Películas • ${m3uSeriesGroups.size} Series"
-                    },
-                    fontSize = if (isTv) 10.5.sp else 11.5.sp,
-                    color = if (isCheckingDeadChannels) ZuekoEmerald else ZuekoTextSecondary,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-
-            val btnPad = if (isTv) {
-                PaddingValues(horizontal = 9.dp, vertical = 5.dp)
-            } else {
-                PaddingValues(horizontal = 11.dp, vertical = 7.dp)
-            }
-
+        if (isTv) {
+            // 1. Unified Single-Line 34.dp Filter & Quick-Actions Bar on Android TV (maximizes viewport for 3+ full rows)
             Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(TvVisualDensitySpec.TV_FILTER_BAR_HEIGHT_DP.dp)
+                    .focusGroup(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
+                LazyRow(
+                    modifier = Modifier
+                        .weight(1f)
+                        .focusGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items(M3uExclusiveSubFilter.entries, key = { "tv_m3u_sub_${it.name}" }) { sub ->
+                        val countSuffix = when (sub) {
+                            M3uExclusiveSubFilter.LIVE_TV -> if (channels.isNotEmpty()) " (${channels.size})" else ""
+                            M3uExclusiveSubFilter.MOVIES_M3U -> if (m3uMovies.isNotEmpty()) " (${m3uMovies.size})" else ""
+                            M3uExclusiveSubFilter.SERIES_M3U -> if (m3uSeriesGroups.isNotEmpty()) " (${m3uSeriesGroups.size})" else ""
+                            M3uExclusiveSubFilter.FAVORITES_M3U -> if (m3uFavorites.isNotEmpty()) " (${m3uFavorites.size})" else ""
+                        }
+                        GlassFilterChip(
+                            label = "${sub.label}$countSuffix",
+                            selected = m3uSubFilter == sub && !viewingDeadFolder,
+                            onClick = {
+                                if (viewingDeadFolder) onToggleDeadFolder(false)
+                                onSelectM3uSubFilter(sub)
+                            }
+                        )
+                    }
+
+                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !viewingDeadFolder) {
+                        items(categoryFolders, key = { "tv_m3u_cat_fld_${it.first?.name ?: "ALL"}" }) { (kind, label) ->
+                            val isSel = (kind == null && (selectedSmartFolder == null || selectedSmartFolder == SmartFolderKind.ALL_LISTS) && selectedCategory.isEmpty()) ||
+                                (kind != null && selectedSmartFolder == kind)
+                            GlassFilterChip(
+                                label = "📁 $label",
+                                selected = isSel,
+                                onClick = {
+                                    onSelectCategory("")
+                                    onSelectSmartFolder(kind)
+                                }
+                            )
+                        }
+
+                        items(categories, key = { "tv_m3u_raw_cat_$it" }) { cat ->
+                            val locked = isCategoryLocked(cat)
+                            GlassFilterChip(
+                                label = cat,
+                                leadingTextBadge = if (locked) "🔒" else null,
+                                selected = selectedCategory == cat,
+                                onClick = {
+                                    onSelectSmartFolder(null)
+                                    onSelectCategory(if (selectedCategory == cat) "" else cat)
+                                }
+                            )
+                        }
+                    }
+                }
+
+                val tvBtnPad = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
+
                 GlassButton(
-                    text = "+ Añadir Lista M3U",
+                    text = "+ Lista M3U",
                     icon = Icons.Default.Add,
                     accent = true,
-                    contentPadding = btnPad,
+                    contentPadding = tvBtnPad,
                     onClick = onOpenAddM3uDialog
                 )
 
-                GlassButton(
-                    text = "Listas (${m3uSources.size})",
-                    icon = ZuekoIcons.Playlists,
-                    accent = showPlaylistManager,
-                    contentPadding = btnPad,
+                GlassFilterChip(
+                    label = "Listas (${m3uSources.size})",
+                    selected = showPlaylistManager,
                     onClick = { showPlaylistManager = !showPlaylistManager }
                 )
 
                 if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && channels.isNotEmpty() && !viewingDeadFolder) {
-                    GlassButton(
-                        text = if (isCheckingDeadChannels) "Verificando..." else "🧹 Verificar y ocultar canales caídos",
-                        icon = ZuekoIcons.SignalOff,
-                        enabled = !isCheckingDeadChannels,
-                        contentPadding = btnPad,
-                        onClick = onCheckAndHideDeadChannels
+                    GlassFilterChip(
+                        label = if (isCheckingDeadChannels) {
+                            deadCheckProgressText.ifBlank { "🧹 Verificando..." }
+                        } else {
+                            "🧹 Caídos"
+                        },
+                        selected = isCheckingDeadChannels,
+                        onClick = { if (!isCheckingDeadChannels) onCheckAndHideDeadChannels() }
+                    )
+                }
+
+                if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && (deadChannelCount > 0 || viewingDeadFolder)) {
+                    GlassFilterChip(
+                        label = if (viewingDeadFolder) "Activos" else "Ocultos ($deadChannelCount)",
+                        selected = viewingDeadFolder,
+                        onClick = { onToggleDeadFolder(!viewingDeadFolder) }
                     )
                 }
 
                 if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && visibleChannels.isNotEmpty()) {
-                    GlassButton(
-                        text = "⚡ Mejor URL (IA)",
-                        icon = ZuekoIcons.SaturnOrb,
-                        contentPadding = btnPad,
+                    GlassFilterChip(
+                        label = "⚡ IA",
+                        selected = false,
                         onClick = { onSelectBestLiveUrlForTv(previewedZappingChannel ?: visibleChannels.firstOrNull()) }
                     )
                 }
@@ -334,22 +363,118 @@ fun LiveTvScreen(
                     icon = Icons.Default.Search,
                     contentDescription = "Buscar solo en M3U",
                     tint = if (showM3uSearch || m3uSearchQuery.isNotBlank()) ZuekoEmerald else ZuekoSky,
-                    buttonSize = if (isTv) 30.dp else 34.dp,
-                    iconSize = if (isTv) 15.dp else 17.dp,
+                    buttonSize = 28.dp,
+                    iconSize = 14.dp,
                     onClick = {
                         showM3uSearch = !showM3uSearch
                         if (!showM3uSearch && m3uSearchQuery.isNotBlank()) m3uSearchQuery = ""
                     }
                 )
-
-                if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV) {
-                    GlassButton(
-                        text = if (viewingDeadFolder) "Activos" else if (deadChannelCount > 0) "Caídos ($deadChannelCount)" else "Caídos",
-                        icon = if (viewingDeadFolder) Icons.Default.Refresh else ZuekoIcons.SignalOff,
-                        accent = viewingDeadFolder,
-                        contentPadding = btnPad,
-                        onClick = { onToggleDeadFolder(!viewingDeadFolder) }
+            }
+        } else {
+            // Mobile Header: "+ Añadir Lista M3U" + Playlist Manager + Dead Channel Cleaner + "⚡ Mejor URL (IA)" + View Switcher + Internal M3U Search
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusGroup(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = when {
+                            viewingDeadFolder -> "Listas M3U • Caídos ($deadChannelCount)"
+                            else -> "Listas M3U • ${m3uSubFilter.label}"
+                        },
+                        fontSize = 20.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    Text(
+                        text = when {
+                            isCheckingDeadChannels || deadCheckProgressText.isNotBlank() -> deadCheckProgressText
+                            viewingDeadFolder -> "Canales ocultos sin respuesta — toca ↻ para restaurar"
+                            else -> "${m3uSources.size} listas • ${visibleChannels.size} TV • ${m3uMovies.size} Películas • ${m3uSeriesGroups.size} Series"
+                        },
+                        fontSize = 11.5.sp,
+                        color = if (isCheckingDeadChannels) ZuekoEmerald else ZuekoTextSecondary,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                val btnPad = PaddingValues(horizontal = 11.dp, vertical = 7.dp)
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    GlassButton(
+                        text = "+ Añadir Lista M3U",
+                        icon = Icons.Default.Add,
+                        accent = true,
+                        contentPadding = btnPad,
+                        onClick = onOpenAddM3uDialog
+                    )
+
+                    GlassButton(
+                        text = "Listas (${m3uSources.size})",
+                        icon = ZuekoIcons.Playlists,
+                        accent = showPlaylistManager,
+                        contentPadding = btnPad,
+                        onClick = { showPlaylistManager = !showPlaylistManager }
+                    )
+
+                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && channels.isNotEmpty() && !viewingDeadFolder) {
+                        GlassButton(
+                            text = if (isCheckingDeadChannels) "Verificando..." else "🧹 Caídos",
+                            icon = ZuekoIcons.SignalOff,
+                            enabled = !isCheckingDeadChannels,
+                            contentPadding = btnPad,
+                            onClick = onCheckAndHideDeadChannels
+                        )
+                    }
+
+                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && visibleChannels.isNotEmpty()) {
+                        GlassButton(
+                            text = "⚡ Mejor URL (IA)",
+                            icon = ZuekoIcons.SaturnOrb,
+                            contentPadding = btnPad,
+                            onClick = { onSelectBestLiveUrlForTv(previewedZappingChannel ?: visibleChannels.firstOrNull()) }
+                        )
+                    }
+
+                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV) {
+                        InstantChannelViewSwitcher(
+                            currentMode = viewMode,
+                            allowSplit = canSplitScreen,
+                            onSelectMode = onSelectViewMode
+                        )
+                    }
+
+                    GlassIconButton(
+                        icon = Icons.Default.Search,
+                        contentDescription = "Buscar solo en M3U",
+                        tint = if (showM3uSearch || m3uSearchQuery.isNotBlank()) ZuekoEmerald else ZuekoSky,
+                        buttonSize = 34.dp,
+                        iconSize = 17.dp,
+                        onClick = {
+                            showM3uSearch = !showM3uSearch
+                            if (!showM3uSearch && m3uSearchQuery.isNotBlank()) m3uSearchQuery = ""
+                        }
+                    )
+
+                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV) {
+                        GlassButton(
+                            text = if (viewingDeadFolder) "Activos" else if (deadChannelCount > 0) "Caídos ($deadChannelCount)" else "Caídos",
+                            icon = if (viewingDeadFolder) Icons.Default.Refresh else ZuekoIcons.SignalOff,
+                            accent = viewingDeadFolder,
+                            contentPadding = btnPad,
+                            onClick = { onToggleDeadFolder(!viewingDeadFolder) }
+                        )
+                    }
                 }
             }
         }
@@ -502,62 +627,64 @@ fun LiveTvScreen(
             }
         }
 
-        // 2. Single-Line Exclusive M3U Sub-Filters + Category Folders (34.dp on Android TV)
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(if (isTv) TvVisualDensitySpec.TV_FILTER_BAR_HEIGHT_DP.dp else 38.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            LazyRow(
+        // 2. Single-Line Exclusive M3U Sub-Filters + Category Folders on Mobile (on TV already merged into Row 1)
+        if (!isTv) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .focusGroup(),
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    .height(38.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                items(M3uExclusiveSubFilter.entries, key = { "m3u_sub_${it.name}" }) { sub ->
-                    val countSuffix = when (sub) {
-                        M3uExclusiveSubFilter.LIVE_TV -> if (channels.isNotEmpty()) " (${channels.size})" else ""
-                        M3uExclusiveSubFilter.MOVIES_M3U -> if (m3uMovies.isNotEmpty()) " (${m3uMovies.size})" else ""
-                        M3uExclusiveSubFilter.SERIES_M3U -> if (m3uSeriesGroups.isNotEmpty()) " (${m3uSeriesGroups.size})" else ""
-                        M3uExclusiveSubFilter.FAVORITES_M3U -> if (m3uFavorites.isNotEmpty()) " (${m3uFavorites.size})" else ""
-                    }
-                    GlassFilterChip(
-                        label = "${sub.label}$countSuffix",
-                        selected = m3uSubFilter == sub && !viewingDeadFolder,
-                        onClick = {
-                            if (viewingDeadFolder) onToggleDeadFolder(false)
-                            onSelectM3uSubFilter(sub)
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusGroup(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    items(M3uExclusiveSubFilter.entries, key = { "m3u_sub_${it.name}" }) { sub ->
+                        val countSuffix = when (sub) {
+                            M3uExclusiveSubFilter.LIVE_TV -> if (channels.isNotEmpty()) " (${channels.size})" else ""
+                            M3uExclusiveSubFilter.MOVIES_M3U -> if (m3uMovies.isNotEmpty()) " (${m3uMovies.size})" else ""
+                            M3uExclusiveSubFilter.SERIES_M3U -> if (m3uSeriesGroups.isNotEmpty()) " (${m3uSeriesGroups.size})" else ""
+                            M3uExclusiveSubFilter.FAVORITES_M3U -> if (m3uFavorites.isNotEmpty()) " (${m3uFavorites.size})" else ""
                         }
-                    )
-                }
-
-                if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !viewingDeadFolder) {
-                    items(categoryFolders, key = { "m3u_cat_fld_${it.first?.name ?: "ALL"}" }) { (kind, label) ->
-                        val isSel = (kind == null && (selectedSmartFolder == null || selectedSmartFolder == SmartFolderKind.ALL_LISTS) && selectedCategory.isEmpty()) ||
-                            (kind != null && selectedSmartFolder == kind)
                         GlassFilterChip(
-                            label = "📁 $label",
-                            selected = isSel,
+                            label = "${sub.label}$countSuffix",
+                            selected = m3uSubFilter == sub && !viewingDeadFolder,
                             onClick = {
-                                onSelectCategory("")
-                                onSelectSmartFolder(kind)
+                                if (viewingDeadFolder) onToggleDeadFolder(false)
+                                onSelectM3uSubFilter(sub)
                             }
                         )
                     }
 
-                    items(categories, key = { "m3u_raw_cat_$it" }) { cat ->
-                        val locked = isCategoryLocked(cat)
-                        GlassFilterChip(
-                            label = cat,
-                            leadingTextBadge = if (locked) "🔒" else null,
-                            selected = selectedCategory == cat,
-                            onClick = {
-                                onSelectSmartFolder(null)
-                                onSelectCategory(if (selectedCategory == cat) "" else cat)
-                            }
-                        )
+                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !viewingDeadFolder) {
+                        items(categoryFolders, key = { "m3u_cat_fld_${it.first?.name ?: "ALL"}" }) { (kind, label) ->
+                            val isSel = (kind == null && (selectedSmartFolder == null || selectedSmartFolder == SmartFolderKind.ALL_LISTS) && selectedCategory.isEmpty()) ||
+                                (kind != null && selectedSmartFolder == kind)
+                            GlassFilterChip(
+                                label = "📁 $label",
+                                selected = isSel,
+                                onClick = {
+                                    onSelectCategory("")
+                                    onSelectSmartFolder(kind)
+                                }
+                            )
+                        }
+
+                        items(categories, key = { "m3u_raw_cat_$it" }) { cat ->
+                            val locked = isCategoryLocked(cat)
+                            GlassFilterChip(
+                                label = cat,
+                                leadingTextBadge = if (locked) "🔒" else null,
+                                selected = selectedCategory == cat,
+                                onClick = {
+                                    onSelectSmartFolder(null)
+                                    onSelectCategory(if (selectedCategory == cat) "" else cat)
+                                }
+                            )
+                        }
                     }
                 }
             }
@@ -882,6 +1009,7 @@ fun InstantChannelViewSwitcher(
     allowSplit: Boolean,
     onSelectMode: (ChannelViewMode) -> Unit
 ) {
+    val isTv = LocalIsTvDevice.current
     val modes = remember(allowSplit) {
         if (allowSplit) ChannelViewMode.entries
         else listOf(ChannelViewMode.GRID, ChannelViewMode.COMPACT_PRO)
@@ -889,8 +1017,11 @@ fun InstantChannelViewSwitcher(
 
     GlassPanel(shape = RoundedCornerShape(50)) {
         Row(
-            modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier.padding(
+                horizontal = if (isTv) 3.dp else 4.dp,
+                vertical = if (isTv) 2.dp else 4.dp
+            ),
+            horizontalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             modes.forEach { mode ->
@@ -907,21 +1038,25 @@ fun InstantChannelViewSwitcher(
                     onClick = { onSelectMode(mode) }
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(
+                            horizontal = if (isTv) 7.dp else 10.dp,
+                            vertical = if (isTv) 3.dp else 6.dp
+                        ),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         Icon(
                             imageVector = icon,
                             contentDescription = mode.label,
                             tint = if (selected) Color.White else ZuekoSky,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(if (isTv) 13.dp else 15.dp)
                         )
                         Text(
                             text = mode.shortLabel,
                             color = if (selected) Color.White else ZuekoTextSecondary,
                             fontWeight = if (selected) FontWeight.ExtraBold else FontWeight.Medium,
-                            fontSize = 11.sp
+                            fontSize = if (isTv) 10.5.sp else 11.sp,
+                            maxLines = 1
                         )
                     }
                 }
@@ -931,8 +1066,10 @@ fun InstantChannelViewSwitcher(
 }
 
 /**
- * View 1: Vista Cuadrícula (Compact 108.dp capsule on Android TV so 3+ full rows fit simultaneously,
- * comfortable 3-column card on Mobile).
+ * View 1: Vista Cuadrícula
+ * - On Android TV: Exact compact density (`103.dp` artwork box in `102..110.dp` + `11.sp` 1-line title = `121.dp <= 138.dp`)
+ *   across 7 columns (`8.dp` spacing) so 3+ complete rows are always visible without scrolling.
+ * - On Mobile: Comfortable 3-column touch capsule with favorite button.
  */
 @Composable
 private fun LiveChannelGridCapsuleCard(
@@ -944,17 +1081,32 @@ private fun LiveChannelGridCapsuleCard(
     onToggleFavorite: () -> Unit
 ) {
     val displayTitle = channel.cleanTitle.ifBlank { channel.title }
+    if (isTv) {
+        TvAdaptiveCatalogPosterCard(
+            title = displayTitle,
+            posterUrl = channel.logoUrl,
+            topStartBadgeText = "#${"%03d".format(channelNumber)}",
+            badgeText = if (channel.isFavorite) "★ VIVO" else "● VIVO",
+            badgeColor = ZuekoEmerald,
+            bottomScrimText = epg?.current?.title?.takeIf { it.isNotBlank() } ?: channel.category.takeIf { it.isNotBlank() },
+            artworkContentScale = ContentScale.Fit,
+            artworkPaddingDp = 12.dp,
+            onClick = onPlay
+        )
+        return
+    }
+
     GlassFocusableCard(
         onClick = onPlay,
-        shape = RoundedCornerShape(if (isTv) 10.dp else 18.dp),
+        shape = RoundedCornerShape(18.dp),
         focusScale = TvVisualDensitySpec.TV_FOCUS_SCALE
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(if (isTv) 7.dp else 11.dp),
+                .padding(11.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(if (isTv) 4.dp else 7.dp)
+            verticalArrangement = Arrangement.spacedBy(7.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -964,7 +1116,7 @@ private fun LiveChannelGridCapsuleCard(
                 Text(
                     text = "#${"%03d".format(channelNumber)}",
                     color = ZuekoSky,
-                    fontSize = if (isTv) 9.sp else 10.sp,
+                    fontSize = 10.sp,
                     fontWeight = FontWeight.ExtraBold
                 )
                 Row(
@@ -977,16 +1129,14 @@ private fun LiveChannelGridCapsuleCard(
                             .clip(CircleShape)
                             .background(ZuekoEmerald)
                     )
-                    if (!isTv) {
-                        GlassIconButton(
-                            icon = if (channel.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                            contentDescription = "Favorito",
-                            tint = if (channel.isFavorite) ZuekoRose else ZuekoTextMuted,
-                            buttonSize = 24.dp,
-                            iconSize = 13.dp,
-                            onClick = onToggleFavorite
-                        )
-                    }
+                    GlassIconButton(
+                        icon = if (channel.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                        contentDescription = "Favorito",
+                        tint = if (channel.isFavorite) ZuekoRose else ZuekoTextMuted,
+                        buttonSize = 24.dp,
+                        iconSize = 13.dp,
+                        onClick = onToggleFavorite
+                    )
                 }
             }
 
@@ -997,32 +1147,30 @@ private fun LiveChannelGridCapsuleCard(
                 maxWidthPx = 160,
                 maxHeightPx = 160,
                 modifier = Modifier
-                    .size(if (isTv) 52.dp else 68.dp)
-                    .clip(RoundedCornerShape(if (isTv) 10.dp else 14.dp))
+                    .size(68.dp)
+                    .clip(RoundedCornerShape(14.dp))
             )
 
             Text(
                 text = displayTitle,
                 color = Color.White,
                 fontWeight = FontWeight.Bold,
-                fontSize = if (isTv) 11.sp else 12.5.sp,
+                fontSize = 12.5.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth()
             )
 
-            if (!isTv) {
-                Text(
-                    text = epg?.current?.title?.takeIf { it.isNotBlank() } ?: channel.category,
-                    color = if (epg?.current != null) ZuekoEmerald else ZuekoTextSecondary,
-                    fontSize = 10.5.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
+            Text(
+                text = epg?.current?.title?.takeIf { it.isNotBlank() } ?: channel.category,
+                color = if (epg?.current != null) ZuekoEmerald else ZuekoTextSecondary,
+                fontSize = 10.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth()
+            )
         }
     }
 }

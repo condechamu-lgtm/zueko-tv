@@ -209,87 +209,145 @@ fun HomeScreen(
             .fillMaxSize()
             .focusGroup(),
         contentPadding = PaddingValues(
-            start = if (isTv) 14.dp else 14.dp,
-            end = if (isTv) 14.dp else 14.dp,
-            top = if (isTv) 4.dp else 10.dp,
-            bottom = if (isTv) 24.dp else 94.dp
+            start = 14.dp,
+            end = 14.dp,
+            top = if (isTv) TvVisualDensitySpec.TV_FILTER_BAR_VERTICAL_PAD_DP.dp else 10.dp,
+            bottom = if (isTv) 20.dp else 94.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 16.dp)
+        verticalArrangement = Arrangement.spacedBy(
+            if (isTv) TvVisualDensitySpec.TV_CATEGORY_ROW_SPACING_DP.dp else 16.dp
+        )
     ) {
-        // 1. Clean Slim Action Strip below Rigid TopStatusBar
+        // 1. Single-Line 34.dp Filter & Quick-Action Strip on Android TV (or spacious FlowRow on Mobile)
         item(key = "home_header", contentType = "home_action_bar") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .focusGroup(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = headerSubtitle,
-                    fontSize = if (isTv) 11.5.sp else 12.5.sp,
-                    color = dynAccent,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(end = 8.dp)
-                )
-
-                val btnPad = if (isTv) {
-                    PaddingValues(horizontal = 10.dp, vertical = 5.dp)
-                } else {
-                    PaddingValues(horizontal = 12.dp, vertical = 8.dp)
-                }
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+            if (isTv) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(TvVisualDensitySpec.TV_FILTER_BAR_HEIGHT_DP.dp)
+                        .focusGroup(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    GlassButton(
-                        text = "✨ ¿Qué ver hoy? (IA)",
-                        icon = ZuekoIcons.Sparkles,
-                        accent = true,
-                        contentPadding = btnPad,
-                        onClick = onRefreshTodayForYou,
-                        modifier = Modifier.focusRequester(initialHomeFocus)
-                    )
-                    GlassButton(
-                        text = "Ruleta Orbital IA",
-                        icon = ZuekoIcons.SaturnOrb,
-                        contentPadding = btnPad,
+                    LazyRow(
+                        modifier = Modifier
+                            .weight(1f)
+                            .focusGroup(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        items(
+                            items = TodayForYouMood.entries,
+                            key = { "tv_top_mood_${it.name}" },
+                            contentType = { "tv_top_mood_chip" }
+                        ) { mood ->
+                            val chipLabel = if (mood == TodayForYouMood.AUTO) "✨ Hoy: ${mood.label}" else mood.label
+                            GlassFilterChip(
+                                label = chipLabel,
+                                selected = todayForYouMood == mood,
+                                onClick = { onSelectTodayForYouMood(mood) },
+                                modifier = if (mood == TodayForYouMood.AUTO) {
+                                    Modifier.focusRequester(initialHomeFocus)
+                                } else {
+                                    Modifier
+                                }
+                            )
+                        }
+                        item(key = "tv_top_refresh_today") {
+                            GlassFilterChip(
+                                label = if (isLoadingTodayForYou) "⏳ IA..." else "🔄 Otras",
+                                selected = false,
+                                onClick = onRefreshTodayForYou
+                            )
+                        }
+                    }
+
+                    GlassFilterChip(
+                        label = "🪐 Ruleta IA",
+                        selected = false,
                         onClick = onOpenOrbitalRoulette
                     )
-                    GlassButton(
-                        text = "Listas M3U",
-                        icon = ZuekoIcons.Playlists,
-                        contentPadding = btnPad,
-                        onClick = { onNavigate(AppDestination.LIVE_TV) }
-                    )
-                    GlassButton(
-                        text = "QR Celular",
-                        icon = ZuekoIcons.QrCode,
-                        contentPadding = btnPad,
+                    if (!cineOnlyMode) {
+                        GlassFilterChip(
+                            label = "📡 Listas M3U",
+                            selected = false,
+                            onClick = { onNavigate(AppDestination.LIVE_TV) }
+                        )
+                    }
+                    GlassFilterChip(
+                        label = "📱 QR",
+                        selected = false,
                         onClick = onOpenQrMagic
                     )
-                    if (isTv) {
-                        GlassIconButton(
-                            icon = Icons.Default.Search,
-                            contentDescription = "Teclado de búsqueda",
-                            tint = if (tvSearchExpanded || searchQuery.isNotBlank()) ZuekoEmerald else ZuekoSky,
-                            buttonSize = 28.dp,
-                            iconSize = 15.dp,
-                            onClick = {
-                                tvSearchExpanded = !tvSearchExpanded
-                                if (!tvSearchExpanded && searchQuery.isNotBlank()) onSearchQueryChange("")
-                            }
+                    GlassIconButton(
+                        icon = Icons.Default.Search,
+                        contentDescription = "Teclado de búsqueda",
+                        tint = if (tvSearchExpanded || searchQuery.isNotBlank()) ZuekoEmerald else ZuekoSky,
+                        buttonSize = 28.dp,
+                        iconSize = 14.dp,
+                        onClick = {
+                            tvSearchExpanded = !tvSearchExpanded
+                            if (!tvSearchExpanded && searchQuery.isNotBlank()) onSearchQueryChange("")
+                        }
+                    )
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusGroup(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = headerSubtitle,
+                        fontSize = 12.5.sp,
+                        color = dynAccent,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(end = 8.dp)
+                    )
+
+                    val btnPad = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        GlassButton(
+                            text = "✨ ¿Qué ver hoy? (IA)",
+                            icon = ZuekoIcons.Sparkles,
+                            accent = true,
+                            contentPadding = btnPad,
+                            onClick = onRefreshTodayForYou,
+                            modifier = Modifier.focusRequester(initialHomeFocus)
+                        )
+                        GlassButton(
+                            text = "Ruleta Orbital IA",
+                            icon = ZuekoIcons.SaturnOrb,
+                            contentPadding = btnPad,
+                            onClick = onOpenOrbitalRoulette
+                        )
+                        GlassButton(
+                            text = "Listas M3U",
+                            icon = ZuekoIcons.Playlists,
+                            contentPadding = btnPad,
+                            onClick = { onNavigate(AppDestination.LIVE_TV) }
+                        )
+                        GlassButton(
+                            text = "QR Celular",
+                            icon = ZuekoIcons.QrCode,
+                            contentPadding = btnPad,
+                            onClick = onOpenQrMagic
                         )
                     }
                 }
             }
         }
 
-        // 2. Dynamic Cinematic Cyber-Orbital Hero Banner (100% Pure Stremio)
-        if (pureHeroItems.isNotEmpty() && searchQuery.trim().length < 2) {
+        // 2. Dynamic Cinematic Cyber-Orbital Hero Banner on Mobile (skipped on Android TV so 3+ complete rows always fit without scrolling)
+        if (!isTv && pureHeroItems.isNotEmpty() && searchQuery.trim().length < 2) {
             item(key = "home_cyber_hero_banner") {
                 CyberHeroBanner(
                     items = pureHeroItems,
@@ -571,20 +629,35 @@ fun HomeScreen(
             }
         }
 
-        // 5. "Continuar viendo" (Compact 13.sp header + compact card height on TV)
+        // 5. "Continuar viendo" (17.dp header + 103.dp artwork + 18.dp 1-line 11.sp title = 121.dp <= 138.dp on TV)
         if (continueWatching.isNotEmpty()) {
             item(key = "home_continue_section", contentType = "continue_row") {
-                Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
-                    Text(
-                        text = "Continuar viendo",
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = if (isTv) 13.sp else 17.sp,
-                        color = Color.White,
-                        modifier = Modifier.padding(vertical = 1.dp)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(
+                        if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
                     )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isTv) Modifier.height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp)
+                                else Modifier.padding(vertical = 1.dp)
+                            ),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Continuar viendo",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = if (isTv) TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp else 17.sp,
+                            lineHeight = if (isTv) 14.sp else 20.sp,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp),
                         modifier = Modifier.focusGroup()
                     ) {
                         items(
@@ -604,77 +677,92 @@ fun HomeScreen(
             }
         }
 
-        // 5-TODAY. Sección Dedicada "✨ ¿Qué ver hoy? (IA)" (Compact TV density directly below "Continuar viendo")
+        // 5-TODAY. Sección Dedicada "✨ ¿Qué ver hoy? (IA)" (Compact 140.dp total row on TV so 3+ complete rows fit on Inicio!)
         if (searchQuery.trim().length < 2) {
             item(key = "home_what_to_watch_today_section", contentType = "today_ai_section") {
-                GlassPanel(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(if (isTv) 14.dp else 20.dp),
-                    borderAlpha = 0.50f,
-                    extraOpacityBoost = 0.14f
-                ) {
+                if (isTv) {
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(
-                                horizontal = if (isTv) 10.dp else 14.dp,
-                                vertical = if (isTv) 6.dp else 12.dp
-                            ),
-                        verticalArrangement = Arrangement.spacedBy(if (isTv) 5.dp else 10.dp)
+                        verticalArrangement = Arrangement.spacedBy(TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp)
                     ) {
-                        if (isTv) {
-                            // Single-line compact TV header + mood chips + refresh button
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
                             Row(
-                                modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
                                 Icon(
                                     imageVector = ZuekoIcons.SaturnOrb,
                                     contentDescription = null,
                                     tint = ZuekoSky,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(14.dp)
                                 )
                                 Text(
-                                    text = "✨ ¿Qué ver hoy? (IA)",
+                                    text = "✨ ¿Qué ver hoy? (IA) · ${todayForYouMood.label}",
                                     color = Color.White,
                                     fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.sp,
-                                    maxLines = 1
+                                    fontSize = TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp,
+                                    lineHeight = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                                 if (isLoadingTodayForYou) {
                                     CircularProgressIndicator(
                                         color = ZuekoSky,
-                                        modifier = Modifier.size(13.dp),
-                                        strokeWidth = 1.8.dp
+                                        modifier = Modifier.size(12.dp),
+                                        strokeWidth = 1.6.dp
                                     )
                                 }
-
-                                LazyRow(
-                                    modifier = Modifier.weight(1f).focusGroup(),
-                                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    items(
-                                        items = TodayForYouMood.entries,
-                                        key = { "today_mood_${it.name}" },
-                                        contentType = { "today_mood_chip" }
-                                    ) { mood ->
-                                        GlassFilterChip(
-                                            label = mood.label,
-                                            selected = todayForYouMood == mood,
-                                            onClick = { onSelectTodayForYouMood(mood) }
-                                        )
-                                    }
-                                }
-
-                                GlassFilterChip(
-                                    label = "🔄 Otras opciones",
-                                    selected = false,
-                                    onClick = onRefreshTodayForYou
-                                )
                             }
-                        } else {
+
+                            TvSlimInlineHeaderPill(
+                                label = "🔄 Otras opciones",
+                                onClick = onRefreshTodayForYou
+                            )
+                        }
+
+                        if (pureTodayPicks.isNotEmpty()) {
+                            LazyRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                                modifier = Modifier.focusGroup()
+                            ) {
+                                items(
+                                    items = pureTodayPicks,
+                                    key = { "today_pick_${it.key}" },
+                                    contentType = { "today_pick_card" }
+                                ) { pick ->
+                                    TvAdaptiveCatalogPosterCard(
+                                        title = pick.title,
+                                        posterUrl = pick.posterUrl.ifBlank { pick.backdropUrl },
+                                        topStartBadgeText = pick.sourceBadge,
+                                        badgeText = pick.rating.takeIf { it.isNotBlank() }?.let { "★ $it" },
+                                        bottomScrimText = pick.reasonTodayEs,
+                                        tvFixedWidth = 112.dp,
+                                        onClick = { onOpenTodayForYouPick(pick) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    GlassPanel(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        borderAlpha = 0.50f,
+                        extraOpacityBoost = 0.14f
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalAlignment = Alignment.CenterVertically,
@@ -742,93 +830,93 @@ fun HomeScreen(
                                     )
                                 }
                             }
-                        }
 
-                        if (pureTodayPicks.isNotEmpty()) {
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
-                                modifier = Modifier.focusGroup()
-                            ) {
-                                items(
-                                    items = pureTodayPicks,
-                                    key = { "today_pick_${it.key}" },
-                                    contentType = { "today_pick_card" }
-                                ) { pick ->
-                                    GlassFocusableCard(
-                                        onClick = { onOpenTodayForYouPick(pick) },
-                                        shape = RoundedCornerShape(if (isTv) 10.dp else 14.dp),
-                                        focusScale = 1.05f,
-                                        modifier = Modifier.width(if (isTv) 224.dp else 236.dp)
-                                    ) { isFocused ->
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(if (isTv) 6.dp else 9.dp),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            MediaArtwork(
-                                                imageUrl = pick.posterUrl.ifBlank { pick.backdropUrl },
-                                                title = pick.title,
-                                                maxWidthPx = 180,
-                                                maxHeightPx = 270,
+                            if (pureTodayPicks.isNotEmpty()) {
+                                LazyRow(
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                    contentPadding = PaddingValues(horizontal = 2.dp, vertical = 2.dp),
+                                    modifier = Modifier.focusGroup()
+                                ) {
+                                    items(
+                                        items = pureTodayPicks,
+                                        key = { "today_pick_${it.key}" },
+                                        contentType = { "today_pick_card" }
+                                    ) { pick ->
+                                        GlassFocusableCard(
+                                            onClick = { onOpenTodayForYouPick(pick) },
+                                            shape = RoundedCornerShape(14.dp),
+                                            focusScale = 1.05f,
+                                            modifier = Modifier.width(236.dp)
+                                        ) { isFocused ->
+                                            Row(
                                                 modifier = Modifier
-                                                    .width(if (isTv) 64.dp else 72.dp)
-                                                    .height(if (isTv) 94.dp else 106.dp)
-                                                    .clip(RoundedCornerShape(8.dp))
-                                            )
-
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(3.dp)
+                                                    .fillMaxWidth()
+                                                    .padding(9.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically
                                             ) {
-                                                Row(
-                                                    verticalAlignment = Alignment.CenterVertically,
-                                                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                MediaArtwork(
+                                                    imageUrl = pick.posterUrl.ifBlank { pick.backdropUrl },
+                                                    title = pick.title,
+                                                    maxWidthPx = 180,
+                                                    maxHeightPx = 270,
+                                                    modifier = Modifier
+                                                        .width(72.dp)
+                                                        .height(106.dp)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                )
+
+                                                Column(
+                                                    modifier = Modifier.weight(1f),
+                                                    verticalArrangement = Arrangement.spacedBy(3.dp)
                                                 ) {
+                                                    Row(
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                                                    ) {
+                                                        Text(
+                                                            text = pick.sourceBadge,
+                                                            color = ZuekoViolet,
+                                                            fontSize = 9.sp,
+                                                            fontWeight = FontWeight.ExtraBold,
+                                                            maxLines = 1
+                                                        )
+                                                        if (pick.rating.isNotBlank()) {
+                                                            Text(
+                                                                text = "★ ${pick.rating}",
+                                                                color = ZuekoAmber,
+                                                                fontSize = 9.5.sp,
+                                                                fontWeight = FontWeight.Bold
+                                                            )
+                                                        }
+                                                    }
+
                                                     Text(
-                                                        text = pick.sourceBadge,
-                                                        color = ZuekoViolet,
-                                                        fontSize = 9.sp,
+                                                        text = pick.title,
+                                                        color = Color.White,
                                                         fontWeight = FontWeight.ExtraBold,
+                                                        fontSize = 13.sp,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+
+                                                    Text(
+                                                        text = pick.reasonTodayEs,
+                                                        color = if (isFocused) Color.White else ZuekoSky,
+                                                        fontSize = 10.5.sp,
+                                                        lineHeight = 14.sp,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+
+                                                    Text(
+                                                        text = "OK → ⚡ Mejor URL TV (IA)",
+                                                        color = ZuekoEmerald,
+                                                        fontWeight = FontWeight.ExtraBold,
+                                                        fontSize = 9.5.sp,
                                                         maxLines = 1
                                                     )
-                                                    if (pick.rating.isNotBlank()) {
-                                                        Text(
-                                                            text = "★ ${pick.rating}",
-                                                            color = ZuekoAmber,
-                                                            fontSize = 9.5.sp,
-                                                            fontWeight = FontWeight.Bold
-                                                        )
-                                                    }
                                                 }
-
-                                                Text(
-                                                    text = pick.title,
-                                                    color = Color.White,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = if (isTv) 11.5.sp else 13.sp,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-
-                                                Text(
-                                                    text = pick.reasonTodayEs,
-                                                    color = if (isFocused) Color.White else ZuekoSky,
-                                                    fontSize = if (isTv) 9.5.sp else 10.5.sp,
-                                                    lineHeight = if (isTv) 12.sp else 14.sp,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-
-                                                Text(
-                                                    text = "OK → ⚡ Mejor URL TV (IA)",
-                                                    color = ZuekoEmerald,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 9.5.sp,
-                                                    maxLines = 1
-                                                )
                                             }
                                         }
                                     }
@@ -840,41 +928,60 @@ fun HomeScreen(
             }
         }
 
-        // 5A. "Mi Plan de la Semana" (13.sp header + <=105.dp posters on TV)
+        // 5A. "Mi Plan de la Semana" (17.dp header + 103.dp posters on TV)
         if (weeklyPlanItems.isNotEmpty() && searchQuery.trim().length < 2) {
             item(key = "home_weekly_plan_section") {
-                Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(
+                        if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
+                    )
+                ) {
                     Row(
-                        modifier = Modifier.fillMaxWidth().padding(vertical = 1.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isTv) Modifier.height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp)
+                                else Modifier.padding(vertical = 1.dp)
+                            ),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
                             Icon(
                                 imageVector = ZuekoIcons.SaturnOrb,
                                 contentDescription = null,
                                 tint = ZuekoEmerald,
-                                modifier = Modifier.size(if (isTv) 15.dp else 18.dp)
+                                modifier = Modifier.size(if (isTv) 14.dp else 18.dp)
                             )
                             Text(
                                 text = "Mi Plan de la Semana (${weeklyPlanItems.size})",
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = if (isTv) 13.sp else 17.sp,
-                                color = Color.White
+                                fontSize = if (isTv) TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp else 17.sp,
+                                lineHeight = if (isTv) 14.sp else 20.sp,
+                                color = Color.White,
+                                maxLines = 1
                             )
                         }
-                        GlassFilterChip(
-                            label = "Gestionar Plan",
-                            selected = false,
-                            onClick = { onNavigate(AppDestination.PROFILE_AI) }
-                        )
+                        if (isTv) {
+                            TvSlimInlineHeaderPill(
+                                label = "Gestionar Plan",
+                                accentColor = ZuekoEmerald,
+                                onClick = { onNavigate(AppDestination.PROFILE_AI) }
+                            )
+                        } else {
+                            GlassFilterChip(
+                                label = "Gestionar Plan",
+                                selected = false,
+                                onClick = { onNavigate(AppDestination.PROFILE_AI) }
+                            )
+                        }
                     }
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
                     ) {
                         items(weeklyPlanItems, key = { "wplan_${it.itemKey}" }) { plan ->
                             val tierLabel = when (plan.priorityTier) {
@@ -923,28 +1030,39 @@ fun HomeScreen(
         // 5B. Smart Personalized Row "Para ti hoy" (100% Pure Stremio)
         if (pureForYouTodayItems.isNotEmpty() && searchQuery.trim().length < 2) {
             item(key = "home_for_you_today_section") {
-                Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(
+                        if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
+                    )
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(vertical = 1.dp)
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isTv) Modifier.height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp)
+                                else Modifier.padding(vertical = 1.dp)
+                            )
                     ) {
                         Icon(
                             imageVector = ZuekoIcons.SaturnOrb,
                             contentDescription = null,
                             tint = ZuekoSky,
-                            modifier = Modifier.size(if (isTv) 15.dp else 18.dp)
+                            modifier = Modifier.size(if (isTv) 14.dp else 18.dp)
                         )
                         Text(
                             text = "Para ti hoy",
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (isTv) 13.sp else 17.sp,
-                            color = Color.White
+                            fontSize = if (isTv) TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp else 17.sp,
+                            lineHeight = if (isTv) 14.sp else 20.sp,
+                            color = Color.White,
+                            maxLines = 1
                         )
                     }
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
                     ) {
                         items(pureForYouTodayItems, key = { "fyt_${it.mediaType}_${it.primaryMetaId}" }) { card ->
                             CompactVodCatalogCard(
@@ -961,23 +1079,34 @@ fun HomeScreen(
         // 7. "Mi Lista" (100% Pure Stremio Watchlist)
         if (totalMyListCount > 0) {
             item(key = "home_mylist_section") {
-                Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(
+                        if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
+                    )
+                ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        modifier = Modifier.padding(vertical = 1.dp)
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isTv) Modifier.height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp)
+                                else Modifier.padding(vertical = 1.dp)
+                            )
                     ) {
-                        Icon(Icons.Default.Star, contentDescription = null, tint = dynAccent, modifier = Modifier.size(if (isTv) 15.dp else 18.dp))
-                        Spacer(Modifier.width(6.dp))
+                        Icon(Icons.Default.Star, contentDescription = null, tint = dynAccent, modifier = Modifier.size(if (isTv) 14.dp else 18.dp))
+                        Spacer(Modifier.width(5.dp))
                         Text(
                             text = "Mi Lista ($totalMyListCount)",
                             fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (isTv) 13.sp else 17.sp,
-                            color = Color.White
+                            fontSize = if (isTv) TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp else 17.sp,
+                            lineHeight = if (isTv) 14.sp else 20.sp,
+                            color = Color.White,
+                            maxLines = 1
                         )
                     }
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
                     ) {
                         items(vodWatchlist, key = { "wl_${it.imdbId}" }) { wl ->
                             VodWatchlistHomeCard(
@@ -1008,54 +1137,24 @@ fun HomeScreen(
             }
         }
 
-        // 8. "Mis Complementos" Dedicated Hub Tiles Row
-        if (catalogAddons.isNotEmpty()) {
-            item(key = "home_addons_hub_section") {
-                Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        modifier = Modifier.padding(vertical = 1.dp)
-                    ) {
-                        Icon(
-                            imageVector = ZuekoIcons.AddonPuzzle,
-                            contentDescription = null,
-                            tint = ZuekoViolet,
-                            modifier = Modifier.size(if (isTv) 15.dp else 18.dp)
-                        )
-                        Text(
-                            text = "Mis Complementos (${catalogAddons.size})",
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (isTv) 13.sp else 17.sp,
-                            color = Color.White
-                        )
-                    }
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                    ) {
-                        items(catalogAddons, key = { "hub_tile_${it.id}" }) { addon ->
-                            AddonQuickHubTile(
-                                addon = addon,
-                                onClick = { onOpenAddonHub(addon) }
-                            )
-                        }
-                    }
-                }
-            }
-        }
-
-        // 9. Automatic Pure Stremio Addon Catalog Rows (13.sp header + <=105.dp posters -> 3+ category rows visible at once!)
+        // 8. Automatic Pure Stremio Addon Catalog Rows (17.dp header + 103.dp posters + 18.dp 1-line title -> 3+ complete rows visible at once!)
         if (pureHomeAddonRows.isNotEmpty()) {
             items(pureHomeAddonRows, key = { "home_row_${it.rowId}" }) { row ->
                 val matchingAddon = remember(row.addonId, catalogAddons) {
                     catalogAddons.firstOrNull { it.id == row.addonId }
                 }
-                Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(
+                        if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
+                    )
+                ) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 1.dp),
+                            .then(
+                                if (isTv) Modifier.height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp)
+                                else Modifier.padding(vertical = 1.dp)
+                            ),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -1074,7 +1173,8 @@ fun HomeScreen(
                                 Text(
                                     text = "STREMIO",
                                     color = Color.White,
-                                    fontSize = 9.sp,
+                                    fontSize = 8.5.sp,
+                                    lineHeight = 9.5.sp,
                                     fontWeight = FontWeight.ExtraBold
                                 )
                             }
@@ -1082,23 +1182,31 @@ fun HomeScreen(
                                 text = row.title,
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = if (isTv) 13.sp else 16.sp,
+                                fontSize = if (isTv) TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp else 16.sp,
+                                lineHeight = if (isTv) 14.sp else 19.sp,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
                         if (matchingAddon != null) {
-                            GlassFilterChip(
-                                label = "Ver todo",
-                                selected = false,
-                                onClick = { onOpenAddonHub(matchingAddon) }
-                            )
+                            if (isTv) {
+                                TvSlimInlineHeaderPill(
+                                    label = "Ver todo",
+                                    onClick = { onOpenAddonHub(matchingAddon) }
+                                )
+                            } else {
+                                GlassFilterChip(
+                                    label = "Ver todo",
+                                    selected = false,
+                                    onClick = { onOpenAddonHub(matchingAddon) }
+                                )
+                            }
                         }
                     }
 
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
                     ) {
                         items(row.items, key = { "${row.rowId}_${it.primaryMetaId}" }) { item ->
                             CompactVodCatalogCard(
@@ -1112,13 +1220,61 @@ fun HomeScreen(
             }
         }
 
+        // 9. "Mis Complementos" Dedicated Hub Tiles Row
+        if (catalogAddons.isNotEmpty()) {
+            item(key = "home_addons_hub_section") {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(
+                        if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
+                    )
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isTv) Modifier.height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp)
+                                else Modifier.padding(vertical = 1.dp)
+                            )
+                    ) {
+                        Icon(
+                            imageVector = ZuekoIcons.AddonPuzzle,
+                            contentDescription = null,
+                            tint = ZuekoViolet,
+                            modifier = Modifier.size(if (isTv) 14.dp else 18.dp)
+                        )
+                        Text(
+                            text = "Mis Complementos (${catalogAddons.size})",
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = if (isTv) TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp else 17.sp,
+                            lineHeight = if (isTv) 14.sp else 20.sp,
+                            color = Color.White,
+                            maxLines = 1
+                        )
+                    }
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
+                    ) {
+                        items(catalogAddons, key = { "hub_tile_${it.id}" }) { addon ->
+                            AddonQuickHubTile(
+                                addon = addon,
+                                onClick = { onOpenAddonHub(addon) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
         // 10. Quick Access Strip (Pure Stremio Sections + Single Dedicated Shortcut Card to Exclusive "Listas M3U")
         item(key = "home_quick_access_section") {
             Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 4.dp else 10.dp)) {
                 Text(
                     text = "Accesos rápidos",
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = if (isTv) 13.sp else 17.sp,
+                    fontSize = if (isTv) TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp else 17.sp,
                     color = Color.White,
                     modifier = Modifier.padding(vertical = 1.dp)
                 )
@@ -1236,14 +1392,103 @@ private fun ContinueWatchingCard(
         if (wp.addonName.isNotBlank()) "$base • ${wp.addonName}" else base
     }
 
+    if (isTv) {
+        val displayTitle = wp.seriesName.takeIf { it.isNotBlank() && wp.isNextUp } ?: wp.title
+        GlassFocusableCard(
+            onClick = onResume,
+            shape = RoundedCornerShape(8.dp),
+            focusScale = TvVisualDensitySpec.TV_FOCUS_SCALE,
+            modifier = Modifier.width(126.dp)
+        ) { isFocused ->
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(TvVisualDensitySpec.TV_POSTER_HEIGHT_DP.dp)
+                        .clip(RoundedCornerShape(topStart = 8.dp, topEnd = 8.dp))
+                ) {
+                    MediaArtwork(
+                        imageUrl = wp.backdropUrl.ifBlank { wp.logoUrl },
+                        title = displayTitle,
+                        maxWidthPx = 220,
+                        maxHeightPx = 180,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(3.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(if (wp.isNextUp) ZuekoEmerald.copy(alpha = 0.92f) else Color(0xDD060913))
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                    ) {
+                        Text(
+                            text = if (wp.isNextUp && wp.seasonNumber > 0) {
+                                "S${wp.seasonNumber}E${wp.episodeNumber}"
+                            } else if (wp.isNextUp) {
+                                "SIGUIENTE"
+                            } else {
+                                formatDurationMs(wp.positionMs)
+                            },
+                            color = if (wp.isNextUp) Color(0xFF020617) else ZuekoCyan,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 8.5.sp,
+                            maxLines = 1
+                        )
+                    }
+                    GlassIconButton(
+                        icon = Icons.Default.Close,
+                        contentDescription = "Quitar",
+                        onClick = onDismiss,
+                        buttonSize = 20.dp,
+                        iconSize = 11.dp,
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(3.dp)
+                    )
+                    if (!wp.isNextUp) {
+                        LinearProgressIndicator(
+                            progress = { fraction },
+                            color = ZuekoCyan,
+                            trackColor = Color.Black.copy(alpha = 0.65f),
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .fillMaxWidth()
+                                .height(3.dp)
+                        )
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(TvVisualDensitySpec.TV_TITLE_ROW_HEIGHT_DP.dp)
+                        .background(Color(0xE6080B15))
+                        .padding(horizontal = 5.dp),
+                    contentAlignment = Alignment.CenterStart
+                ) {
+                    Text(
+                        text = displayTitle,
+                        color = Color.White,
+                        fontWeight = if (isFocused) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        fontSize = 11.sp,
+                        lineHeight = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+        return
+    }
+
     GlassFocusableCard(
         onClick = onResume,
-        shape = RoundedCornerShape(if (isTv) 10.dp else 16.dp),
+        shape = RoundedCornerShape(16.dp),
         focusScale = 1.05f,
-        modifier = Modifier.width(if (isTv) 184.dp else 248.dp)
+        modifier = Modifier.width(248.dp)
     ) {
         Column {
-            Box(modifier = Modifier.fillMaxWidth().height(if (isTv) 82.dp else 124.dp)) {
+            Box(modifier = Modifier.fillMaxWidth().height(124.dp)) {
                 MediaArtwork(
                     imageUrl = wp.backdropUrl.ifBlank { wp.logoUrl },
                     title = wp.title,
@@ -1272,8 +1517,8 @@ private fun ContinueWatchingCard(
                     icon = Icons.Default.Close,
                     contentDescription = "Quitar",
                     onClick = onDismiss,
-                    buttonSize = if (isTv) 22.dp else 28.dp,
-                    iconSize = if (isTv) 12.dp else 14.dp,
+                    buttonSize = 28.dp,
+                    iconSize = 14.dp,
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(4.dp)
@@ -1291,23 +1536,20 @@ private fun ContinueWatchingCard(
                 }
             }
             Column(
-                modifier = Modifier.padding(
-                    horizontal = if (isTv) 7.dp else 11.dp,
-                    vertical = if (isTv) 4.dp else 9.dp
-                )
+                modifier = Modifier.padding(horizontal = 11.dp, vertical = 9.dp)
             ) {
                 Text(
                     text = wp.seriesName.takeIf { it.isNotBlank() && wp.isNextUp } ?: wp.title,
                     color = Color.White,
                     fontWeight = FontWeight.Bold,
-                    fontSize = if (isTv) 11.sp else 13.5.sp,
+                    fontSize = 13.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
                 Text(
                     text = statusLine,
                     color = if (wp.isNextUp) ZuekoEmerald else ZuekoCyan,
-                    fontSize = if (isTv) 9.5.sp else 11.5.sp,
+                    fontSize = 11.5.sp,
                     fontWeight = FontWeight.Medium,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis

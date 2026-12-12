@@ -967,31 +967,32 @@ fun ZuekoAiAssistantDialog(
 }
 
 /**
- * Deterministic Android TV 1080p (`960 × 540 dp`) Visual Density Specification (v1.2.2):
+ * Deterministic Android TV 1080p (`960 × 540 dp`) Visual Density Specification:
  * Guarantees that at least 3 complete rows are simultaneously visible without scrolling across
- * Películas PRO, Series, Rankings, Remakes, Estrenos, Por Estrenar, Inicio, Add-on Hubs, and Folders.
+ * Películas PRO, Series, Listas M3U, Inicio, Rankings, Remakes, Estrenos, Por Estrenar, Add-on Hubs, and Folders.
  */
 object TvVisualDensitySpec {
     const val TV_VIEWPORT_HEIGHT_DP = 540
     const val TOP_STATUS_BAR_HEIGHT_DP = 52
     const val TV_FILTER_BAR_HEIGHT_DP = 34
-    const val TV_FILTER_BAR_VERTICAL_PAD_DP = 4
-    const val TV_GRID_COLUMNS = 7
+    const val TV_FILTER_BAR_VERTICAL_PAD_DP = 3
+    const val TV_GRID_COLUMNS = 7 // 7..8 columns on Android TV
     const val MOBILE_GRID_COLUMNS = 3
     const val TV_GRID_SPACING_DP = 8
-    const val TV_POSTER_HEIGHT_DP = 105 // 102.dp .. 110.dp window
-    const val TV_TITLE_ROW_HEIGHT_DP = 21 // 11.sp single-line title
-    const val TV_CARD_TOTAL_HEIGHT_DP = TV_POSTER_HEIGHT_DP + TV_TITLE_ROW_HEIGHT_DP // 126.dp <= 138.dp
-    const val TV_CAROUSEL_CARD_WIDTH_DP = 98
+    const val TV_POSTER_HEIGHT_DP = 103 // Strictly inside 102.dp .. 110.dp window
+    const val TV_TITLE_ROW_HEIGHT_DP = 18 // 11.sp single-line title
+    const val TV_CARD_TOTAL_HEIGHT_DP = TV_POSTER_HEIGHT_DP + TV_TITLE_ROW_HEIGHT_DP // 121.dp <= 138.dp
+    const val TV_CAROUSEL_CARD_WIDTH_DP = 96 // Fits 7..8 cards across a row with 8.dp spacing
     const val TV_CATEGORY_TITLE_SP = 13
-    const val TV_CATEGORY_HEADER_HEIGHT_DP = 19 // 13.sp + minimal 4.dp padding
-    const val TV_CATEGORY_ROW_SPACING_DP = 6
+    const val TV_CATEGORY_HEADER_HEIGHT_DP = 17 // 13.sp single-line header
+    const val TV_CATEGORY_HEADER_GAP_DP = 2
+    const val TV_CATEGORY_ROW_SPACING_DP = 5
     const val TV_FOCUS_SCALE = 1.06f
 
     fun availableHeightBelowTopBarDp(): Int = TV_VIEWPORT_HEIGHT_DP - TOP_STATUS_BAR_HEIGHT_DP // 488 dp
 
     fun heightOfThreeCompleteGridRowsDp(): Int =
-        (3 * TV_CARD_TOTAL_HEIGHT_DP) + (2 * TV_GRID_SPACING_DP) // 3 * 126 + 16 = 394 dp
+        (3 * TV_CARD_TOTAL_HEIGHT_DP) + (2 * TV_GRID_SPACING_DP) // 3 * 121 + 16 = 379 dp
 
     fun visibleCompleteGridRowsOnTv(extraHeaderHeightDp: Int = 0): Int {
         val usable = availableHeightBelowTopBarDp() -
@@ -1002,26 +1003,92 @@ object TvVisualDensitySpec {
         return (usable + TV_GRID_SPACING_DP) / (TV_CARD_TOTAL_HEIGHT_DP + TV_GRID_SPACING_DP)
     }
 
+    fun visibleCompleteM3uGridRowsOnTv(): Int {
+        // Listas M3U uses a single 34.dp unified filter & action bar on Android TV + 5.dp gap
+        return visibleCompleteGridRowsOnTv(extraHeaderHeightDp = 5)
+    }
+
+    fun singleCategoryRowHeightDp(): Int =
+        TV_CATEGORY_HEADER_HEIGHT_DP + TV_CATEGORY_HEADER_GAP_DP + TV_CARD_TOTAL_HEIGHT_DP // 17 + 2 + 121 = 140 dp
+
     fun heightOfThreeCompleteCategoryCarouselRowsDp(): Int {
-        val singleCategoryRow = TV_CATEGORY_HEADER_HEIGHT_DP + TV_CARD_TOTAL_HEIGHT_DP // 19 + 126 = 145 dp
-        return (3 * singleCategoryRow) + (2 * TV_CATEGORY_ROW_SPACING_DP) // 435 + 12 = 447 dp
+        val singleRow = singleCategoryRowHeightDp()
+        return (3 * singleRow) + (2 * TV_CATEGORY_ROW_SPACING_DP) // 3 * 140 + 10 = 430 dp
     }
 
     fun visibleCompleteCategoryCarouselRowsOnTv(extraHeaderHeightDp: Int = 0): Int {
         val usable = availableHeightBelowTopBarDp() - extraHeaderHeightDp
         if (usable <= 0) return 0
-        val singleCategoryRow = TV_CATEGORY_HEADER_HEIGHT_DP + TV_CARD_TOTAL_HEIGHT_DP
-        return (usable + TV_CATEGORY_ROW_SPACING_DP) / (singleCategoryRow + TV_CATEGORY_ROW_SPACING_DP)
+        val singleRow = singleCategoryRowHeightDp()
+        return (usable + TV_CATEGORY_ROW_SPACING_DP) / (singleRow + TV_CATEGORY_ROW_SPACING_DP)
+    }
+
+    fun visibleCompleteHomeRowsOnTv(): Int {
+        // Inicio on Android TV uses a single 34.dp quick-action/mood bar + 3.dp top pad + 5.dp gap = 42.dp
+        val chromeAboveRows = TV_FILTER_BAR_HEIGHT_DP + TV_FILTER_BAR_VERTICAL_PAD_DP + TV_CATEGORY_ROW_SPACING_DP
+        return visibleCompleteCategoryCarouselRowsOnTv(extraHeaderHeightDp = chromeAboveRows)
     }
 }
 
 /**
- * Surgical Android TV / Mobile Adaptive Poster Card (v1.2.2):
+ * Ultra-slim `17.dp` D-Pad focusable inline action pill for Android TV row headers
+ * ("Ver todo", "🔄 Otras opciones", "Gestionar Plan") so row headers never exceed `17.dp`.
+ */
+@Composable
+fun TvSlimInlineHeaderPill(
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    selected: Boolean = false,
+    accentColor: Color = ZuekoSky
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(50)
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp)
+            .clip(shape)
+            .background(
+                when {
+                    isFocused -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.45f), ZuekoViolet.copy(alpha = 0.45f)))
+                    selected -> Brush.linearGradient(listOf(accentColor.copy(alpha = 0.28f), ZuekoViolet.copy(alpha = 0.24f)))
+                    else -> Brush.linearGradient(listOf(ZuekoCyberGlassElevated.copy(alpha = 0.78f), ZuekoCyberGlass.copy(alpha = 0.78f)))
+                }
+            )
+            .border(
+                width = if (isFocused) 1.6.dp else 0.9.dp,
+                brush = if (isFocused) {
+                    Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet))
+                } else {
+                    Brush.linearGradient(listOf(accentColor.copy(alpha = 0.65f), ZuekoViolet.copy(alpha = 0.55f)))
+                },
+                shape = shape
+            )
+            .onFocusChanged { isFocused = it.isFocused }
+            .focusable()
+            .clickable(onClick = onClick)
+            .padding(horizontal = 8.dp)
+    ) {
+        Text(
+            text = label,
+            color = if (isFocused || selected) Color.White else accentColor,
+            fontSize = 9.5.sp,
+            lineHeight = 10.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1
+        )
+    }
+}
+
+/**
+ * Surgical Android TV / Mobile Adaptive Poster Card:
  * - On Android TV (`isTvDevice`):
- *   - Poster height = `105.dp` (`102..110.dp`), `ContentScale.Crop`, `8.dp` rounded corners.
- *   - Discreet corner badge (`badgeText`) for rating/year + optional top-start medal (`#1..#N` or `topStartBadgeText`).
- *   - Exactly 1 line of title (`11.sp`, `maxLines = 1`, `TextOverflow.Ellipsis`), total card height = `126.dp` (`<= 138.dp`).
- *   - Smooth `1.06f` focus scale with neon `#A855F7`/`#38BDF8` ring & `zIndex(1f)` (never clips neighbors).
+ *   - Poster height = `103.dp` (`102..110.dp`), `8.dp` rounded corners.
+ *   - Discreet corner badge (`badgeText`) for rating/year/live + optional top-start medal (`#1..#N` or `topStartBadgeText`).
+ *   - Optional discreet bottom scrim (`bottomScrimText`) or progress bar (`progressFraction`) inside the `103.dp` artwork.
+ *   - Exactly 1 line of title (`11.sp`, `maxLines = 1`, `TextOverflow.Ellipsis`), total card height = `121.dp` (`<= 138.dp`).
+ *   - Neon `#A855F7`/`#38BDF8` focus ring & `zIndex(1f)` (never clips neighbors).
  * - On Mobile:
  *   - Comfortable 3-column standard height (`172.dp` poster + title + optional 1-line subtitle).
  */
@@ -1032,9 +1099,14 @@ fun TvAdaptiveCatalogPosterCard(
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
     badgeText: String? = null,
+    badgeColor: Color = ZuekoAmber,
     topStartBadgeText: String? = null,
     medalNumber: Int? = null,
     showNewEpisodeRibbon: Boolean = false,
+    bottomScrimText: String? = null,
+    progressFraction: Float? = null,
+    artworkContentScale: ContentScale = ContentScale.Crop,
+    artworkPaddingDp: Dp = 0.dp,
     mobileSubtitle: String = "",
     tvFixedWidth: Dp? = null,
     mobileFixedWidth: Dp? = null,
@@ -1065,14 +1137,17 @@ fun TvAdaptiveCatalogPosterCard(
                     .fillMaxWidth()
                     .height(if (isTv) tvPosterHeight else mobilePosterHeight)
                     .clip(posterTopShape)
+                    .background(Color(0xFF0A0F1E))
             ) {
                 MediaArtwork(
                     imageUrl = posterUrl,
                     title = title,
-                    contentScale = ContentScale.Crop,
+                    contentScale = artworkContentScale,
                     maxWidthPx = if (isTv) 180 else 280,
                     maxHeightPx = if (isTv) 270 else 420,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .then(if (artworkPaddingDp > 0.dp) Modifier.padding(artworkPaddingDp) else Modifier)
                 )
 
                 if (medalNumber != null) {
@@ -1136,7 +1211,7 @@ fun TvAdaptiveCatalogPosterCard(
                     ) {
                         Text(
                             text = badgeText,
-                            color = ZuekoAmber,
+                            color = badgeColor,
                             fontSize = if (isTv) 8.5.sp else 10.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1
@@ -1161,6 +1236,39 @@ fun TvAdaptiveCatalogPosterCard(
                             maxLines = 1
                         )
                     }
+                } else if (!bottomScrimText.isNullOrBlank()) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .background(Color(0xDF050812))
+                            .padding(
+                                horizontal = 4.dp,
+                                vertical = if (progressFraction != null) 4.dp else 2.dp
+                            )
+                    ) {
+                        Text(
+                            text = bottomScrimText,
+                            color = if (isFocused) Color.White else ZuekoSky,
+                            fontSize = if (isTv) 8.5.sp else 9.5.sp,
+                            lineHeight = if (isTv) 10.sp else 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = if (isFocused && isTv) 2 else 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                if (progressFraction != null) {
+                    LinearProgressIndicator(
+                        progress = { progressFraction.coerceIn(0.02f, 1f) },
+                        color = ZuekoCyan,
+                        trackColor = Color.Black.copy(alpha = 0.65f),
+                        modifier = Modifier
+                            .align(Alignment.BottomCenter)
+                            .fillMaxWidth()
+                            .height(3.dp)
+                    )
                 }
             }
 

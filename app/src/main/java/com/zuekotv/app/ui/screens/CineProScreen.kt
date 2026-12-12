@@ -407,46 +407,72 @@ private fun SemanaZuekoSection(
             top = 2.dp,
             bottom = if (isTv) 20.dp else 92.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 14.dp)
+        verticalArrangement = Arrangement.spacedBy(
+            if (isTv) TvVisualDensitySpec.TV_CATEGORY_ROW_SPACING_DP.dp else 14.dp
+        )
     ) {
-        item(key = "semana_slim_hdr") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (isTv) 30.dp else 38.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Text(
-                    text = "📅 Semana Zueko ($weekTag) • Tendencias + ADN Cinéfilo",
-                    color = ZuekoSky,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = if (isTv) 12.5.sp else 14.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                GlassFilterChip(
-                    label = "↻ Actualizar Semana",
-                    selected = false,
-                    onClick = onRefreshWeekly
-                )
+        if (!isTv) {
+            item(key = "semana_slim_hdr") {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(38.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "📅 Semana Zueko ($weekTag) • Tendencias + ADN Cinéfilo",
+                        color = ZuekoSky,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 14.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    GlassFilterChip(
+                        label = "↻ Actualizar Semana",
+                        selected = false,
+                        onClick = onRefreshWeekly
+                    )
+                }
             }
         }
 
         if (weeklyPlanItems.isNotEmpty()) {
             item(key = "weekly_plan_quick_row") {
-                Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
-                    Text(
-                        text = "⭐ Mi Plan de la Semana (${weeklyPlanItems.size})",
-                        color = ZuekoSky,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = if (isTv) 13.sp else 15.sp,
-                        modifier = Modifier.padding(vertical = 1.dp)
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(
+                        if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
                     )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .then(
+                                if (isTv) Modifier.height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp)
+                                else Modifier.padding(vertical = 1.dp)
+                            ),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "⭐ Mi Plan de la Semana (${weeklyPlanItems.size})",
+                            color = ZuekoSky,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = if (isTv) TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp else 15.sp,
+                            lineHeight = if (isTv) 14.sp else 18.sp,
+                            maxLines = 1
+                        )
+                        if (isTv) {
+                            TvSlimInlineHeaderPill(
+                                label = "↻ Semana $weekTag",
+                                onClick = onRefreshWeekly
+                            )
+                        }
+                    }
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
                     ) {
                         items(weeklyPlanItems, key = { "wp_cine_${it.itemKey}" }) { plan ->
                             val tierLabel = runCatching { WeeklyPriorityTier.valueOf(plan.priorityTier).label }
@@ -481,20 +507,42 @@ private fun SemanaZuekoSection(
             }
         }
 
-        items(semanaRows, key = { "semana_row_${it.rowId}" }) { row ->
-            Column(verticalArrangement = Arrangement.spacedBy(if (isTv) 3.dp else 8.dp)) {
-                Text(
-                    text = row.title,
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = if (isTv) 13.sp else 15.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(vertical = 1.dp)
+        itemsIndexed(semanaRows, key = { _, row -> "semana_row_${row.rowId}" }) { idx, row ->
+            Column(
+                verticalArrangement = Arrangement.spacedBy(
+                    if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
                 )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(
+                            if (isTv) Modifier.height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp)
+                            else Modifier.padding(vertical = 1.dp)
+                        ),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = row.title,
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = if (isTv) TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp else 15.sp,
+                        lineHeight = if (isTv) 14.sp else 18.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (isTv && weeklyPlanItems.isEmpty() && idx == 0) {
+                        TvSlimInlineHeaderPill(
+                            label = "↻ Semana $weekTag",
+                            onClick = onRefreshWeekly
+                        )
+                    }
+                }
                 LazyRow(
                     horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
                 ) {
                     items(row.items, key = { "${row.rowId}_${it.effectiveId}" }) { item ->
                         CinePosterActionCard(

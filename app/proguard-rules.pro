@@ -1,5 +1,5 @@
 # ==============================================================================
-# ZUEKO TV v1.3.1 — R8 / ProGuard Production Rules (Zero Force-Closes on Android TV & Mobile)
+# ZUEKO TV v1.4.0 PRO — R8 / ProGuard Production Rules (Zero Force-Closes on Android TV & Mobile)
 # ==============================================================================
 
 -keepattributes Signature, InnerClasses, EnclosingMethod, RuntimeVisibleAnnotations
@@ -19,11 +19,10 @@
     public static ** valueOf(java.lang.String);
 }
 
-# 1. ZUEKO TV DTOs, JSON Models, Application & Player Controller
+# 1. ZUEKO TV DTOs, JSON Models, WallpaperTransformConfig, Application, Player Controller & Puente QR
 -keep class com.zuekotv.app.ZuekoApplication { *; }
--keep class com.zuekotv.app.ui.player.MainPlayerController { *; }
--keep class com.zuekotv.app.ui.player.MainPlayerController$* { *; }
--keep class com.zuekotv.app.ui.player.PlaybackMemorySnapshot { *; }
+-keep class com.zuekotv.app.ui.player.** { *; }
+-keep class com.zuekotv.app.data.model.WallpaperTransformConfig { *; }
 -keep class com.zuekotv.app.data.model.** { *; }
 -keep class com.zuekotv.app.data.stremio.** { *; }
 -keep class com.zuekotv.app.data.ai.** { *; }
@@ -38,7 +37,7 @@
 -keep class com.zuekotv.app.util.** { *; }
 -keep class com.zuekotv.app.BuildConfig { *; }
 
-# 1B. v1.3.0 / v1.3.1 — 🇨🇴 TV Colombia engine/repository (parsed JSON snapshot cache, multi-signal failover models)
+# 1B. v1.4.0 — TV Colombia + TV Latina + TV Premium multi-source IPTV engine & JSON snapshot cache
 -keep class com.zuekotv.app.data.live.** { *; }
 
 # 2. Room Database v7, @Entity, @Dao, Migrations & KSP Generated Implementations
@@ -85,10 +84,13 @@
 -keep interface coil.** { *; }
 -keep class * implements coil.ImageLoaderFactory { *; }
 
-# 7. libtorrent4j Native JNI & SWIG Classes (arm64-v8a & armeabi-v7a)
+# 7. libtorrent4j & FrostWire Native JNI / SWIG Classes (arm64-v8a & armeabi-v7a)
 -keep class org.libtorrent4j.** { *; }
 -keep interface org.libtorrent4j.** { *; }
 -dontwarn org.libtorrent4j.**
+-keep class com.frostwire.** { *; }
+-keep interface com.frostwire.** { *; }
+-dontwarn com.frostwire.**
 
 # 8. ZXing QR Generator & WorkManager CoroutineWorker
 -keep class com.google.zxing.** { *; }

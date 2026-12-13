@@ -23,6 +23,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -32,7 +33,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
@@ -43,6 +43,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,9 +61,12 @@ import com.zuekotv.app.data.local.WatchProgressEntity
 import com.zuekotv.app.data.model.VodCatalogCardItem
 import com.zuekotv.app.data.model.VodCatalogRow
 import com.zuekotv.app.data.model.VodSectionFilter
+import com.zuekotv.app.ui.components.DynamicStremioHeroBanner
+import com.zuekotv.app.ui.components.FluidWaveCatalogRow
 import com.zuekotv.app.ui.components.GlassButton
 import com.zuekotv.app.ui.components.GlassFilterChip
 import com.zuekotv.app.ui.components.GlassFocusableCard
+import com.zuekotv.app.ui.components.SaturnOrbitLoader
 import com.zuekotv.app.ui.components.GlassIconButton
 import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.MediaArtwork
@@ -329,7 +333,9 @@ fun SeriesScreen(
     onCloseSeriesGroup: () -> Unit,
     onPlayEpisode: (MediaItemEntity) -> Unit,
     onToggleEpisodeWatched: (MediaItemEntity, Boolean) -> Unit,
-    isCategoryLocked: (String) -> Boolean
+    isCategoryLocked: (String) -> Boolean,
+    onPlayBestUrlAi: (VodCatalogCardItem) -> Unit = onOpenCatalogItem,
+    onToggleMyList: (VodCatalogCardItem) -> Unit = {}
 ) {
     val isTv = LocalIsTvDevice.current
     val pureCatalogRows = remember(catalogRows) {
@@ -345,6 +351,7 @@ fun SeriesScreen(
     }
     var showInlineSearch by remember { mutableStateOf(false) }
     var selectedRowIdFilter by remember { mutableStateOf("") }
+    var useFluidWavesMode by rememberSaveable { mutableStateOf(true) }
 
     Column(
         modifier = Modifier
@@ -355,7 +362,7 @@ fun SeriesScreen(
             ),
         verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 10.dp)
     ) {
-        // Slim Single-Line Filter Bar (34.dp on TV, 100% Pure Stremio)
+        // Slim Single-Line Filter Bar (34.dp on TV, 100% Pure Stremio + Image 2 Fluid Waves Toggle)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -408,6 +415,14 @@ fun SeriesScreen(
                 }
             }
 
+            if (effectiveSectionFilter != VodSectionFilter.MY_LIST) {
+                GlassFilterChip(
+                    label = if (useFluidWavesMode) "🌊 Ondas 3 Filas" else "▦ Cuadrícula",
+                    selected = useFluidWavesMode,
+                    onClick = { useFluidWavesMode = !useFluidWavesMode }
+                )
+            }
+
             GlassIconButton(
                 icon = Icons.Default.Search,
                 contentDescription = "Buscar serie",
@@ -454,7 +469,11 @@ fun SeriesScreen(
                     isLoading = isLoadingCatalog,
                     isTv = isTv,
                     onOpenItem = onOpenCatalogItem,
-                    onGoToAddonSettings = onGoToAddonSettings
+                    onGoToAddonSettings = onGoToAddonSettings,
+                    useFluidWavesMode = useFluidWavesMode,
+                    watchlistItems = watchlistItems,
+                    onPlayBestUrlAi = onPlayBestUrlAi,
+                    onToggleMyList = onToggleMyList
                 )
             }
 
@@ -532,9 +551,9 @@ fun SeriesScreen(
 }
 
 /**
- * Continuous Multi-Row Catalog Grid for Películas PRO and Series (v1.2.2):
- * Displays all active catalog titles in a 7-column grid on Android TV (3+ full rows visible simultaneously)
- * and a comfortable 3-column grid on mobile.
+ * v1.4.0 PRO Multi-Row Catalog View for Películas PRO and Series:
+ * - `useFluidWavesMode = true` (Image 2 Default): Dynamic Hero Banner updating on D-Pad focus + 3+ Fluid Wave rows.
+ * - `useFluidWavesMode = false`: 7-column poster grid on Android TV / 3-column on Mobile.
  */
 @Composable
 private fun ContinuousMultiRowCatalogGrid(
@@ -549,18 +568,24 @@ private fun ContinuousMultiRowCatalogGrid(
     isLoading: Boolean,
     isTv: Boolean,
     onOpenItem: (VodCatalogCardItem) -> Unit,
-    onGoToAddonSettings: () -> Unit
+    onGoToAddonSettings: () -> Unit,
+    useFluidWavesMode: Boolean = true,
+    watchlistItems: List<VodWatchlistEntity> = emptyList(),
+    onPlayBestUrlAi: (VodCatalogCardItem) -> Unit = onOpenItem,
+    onToggleMyList: (VodCatalogCardItem) -> Unit = {}
 ) {
     val dynAccent = LocalDynamicAccentColor.current
-    val gridItems = remember(rows, selectedRowIdFilter, searchQuery, searchResults) {
+    val sourceRows = remember(rows, selectedRowIdFilter) {
+        if (selectedRowIdFilter.isNotBlank()) {
+            rows.filter { it.rowId == selectedRowIdFilter }
+        } else {
+            rows
+        }
+    }
+    val gridItems = remember(sourceRows, searchQuery, searchResults) {
         if (searchQuery.trim().length >= 2) {
             searchResults
         } else {
-            val sourceRows = if (selectedRowIdFilter.isNotBlank()) {
-                rows.filter { it.rowId == selectedRowIdFilter }
-            } else {
-                rows
-            }
             val dedup = LinkedHashMap<String, VodCatalogCardItem>()
             for (r in sourceRows) {
                 for (item in r.items) {
@@ -568,6 +593,33 @@ private fun ContinuousMultiRowCatalogGrid(
                 }
             }
             dedup.values.toList()
+        }
+    }
+
+    var focusedCard by remember(gridItems.firstOrNull()?.effectiveId) {
+        mutableStateOf(gridItems.firstOrNull())
+    }
+
+    val waveRows = remember(sourceRows, gridItems, searchQuery) {
+        if (searchQuery.trim().length < 2 && sourceRows.count { it.items.isNotEmpty() } >= 3) {
+            sourceRows.filter { it.items.isNotEmpty() }
+        } else if (gridItems.isEmpty()) {
+            emptyList()
+        } else {
+            val chunkSize = ((gridItems.size + 2) / 3).coerceAtLeast(6)
+            gridItems.chunked(chunkSize).mapIndexed { idx, slice ->
+                val title = when (idx) {
+                    0 -> if (searchQuery.trim().length >= 2) "Resultados Destacados" else "Tendencias & Destacados Stremio"
+                    1 -> "Selección en Onda Neón"
+                    else -> "Más Catálogos Recomendados"
+                }
+                VodCatalogRow(
+                    rowId = "wave_cont_$idx",
+                    title = title,
+                    items = slice,
+                    addonName = "STREMIO"
+                )
+            }
         }
     }
 
@@ -592,7 +644,7 @@ private fun ContinuousMultiRowCatalogGrid(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        CircularProgressIndicator(color = dynAccent, modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                        SaturnOrbitLoader(size = 28.dp)
                         Text("Cargando catálogos y add-ons...", color = Color.White, fontSize = 13.sp)
                     }
                 }
@@ -621,6 +673,50 @@ private fun ContinuousMultiRowCatalogGrid(
                                 onClick = onGoToAddonSettings
                             )
                         }
+                    }
+                }
+            }
+
+            useFluidWavesMode -> {
+                val heroTarget = focusedCard ?: gridItems.firstOrNull()
+                val heroInWatchlist = remember(heroTarget?.effectiveId, watchlistItems) {
+                    val id = heroTarget?.imdbId?.ifBlank { heroTarget.effectiveId }.orEmpty()
+                    id.isNotBlank() && watchlistItems.any { it.imdbId == id }
+                }
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(
+                        start = 4.dp,
+                        end = 4.dp,
+                        top = 2.dp,
+                        bottom = if (isTv) 22.dp else 90.dp
+                    ),
+                    verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 14.dp)
+                ) {
+                    if (heroTarget != null) {
+                        item(key = "series_dynamic_hero") {
+                            DynamicStremioHeroBanner(
+                                focusedCard = heroTarget,
+                                isInWatchlist = heroInWatchlist,
+                                onPlayNow = onOpenItem,
+                                onPlayBestUrlAi = onPlayBestUrlAi,
+                                onToggleMyList = onToggleMyList
+                            )
+                        }
+                    }
+                    itemsIndexed(
+                        items = waveRows,
+                        key = { _, row -> "ser_fluid_wave_${row.rowId}" }
+                    ) { rowIdx, row ->
+                        FluidWaveCatalogRow(
+                            title = row.title,
+                            badge = row.addonName.ifBlank { "SERIES STREMIO" },
+                            items = row.items,
+                            rowIndex = rowIdx,
+                            isTv = isTv,
+                            onFocusedCard = { focusedCard = it },
+                            onOpenCard = onOpenItem
+                        )
                     }
                 }
             }
@@ -821,7 +917,7 @@ private fun StreamingCatalogRowsView(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        CircularProgressIndicator(color = dynAccent, modifier = Modifier.size(22.dp), strokeWidth = 2.5.dp)
+                        SaturnOrbitLoader(size = 24.dp)
                         Text("Cargando catálogos y add-ons...", color = Color.White, fontSize = 13.sp)
                     }
                 }

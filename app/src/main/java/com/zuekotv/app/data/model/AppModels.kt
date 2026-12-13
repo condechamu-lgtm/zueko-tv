@@ -882,3 +882,181 @@ data class PlaybackRequest(
     val isMultiSignalLive: Boolean = false,
     val silentFailoverMs: Long = 0L
 )
+
+// ==========================================================================================
+// v1.4.0 PRO — Hybrid Visual Styles, Per-Style Wallpapers & GPU WallpaperTransformConfig
+// ==========================================================================================
+
+enum class HomeVisualStyleMode(val label: String, val shortLabel: String) {
+    HYBRID_ORBIT_WAVES("🪐 Modo Híbrido (Órbita + Ondas)", "🪐 Híbrido"),
+    ORBIT_ONLY("🌌 Solo Órbita Infinita", "🌌 Órbita"),
+    WAVES_ONLY("🌊 Solo Ondas 3 Filas", "🌊 Ondas")
+}
+
+enum class WallpaperVisualStyle(val label: String, val defaultAtmosphereDesc: String) {
+    ORBIT_INFINITE("🌌 Órbita Infinita", "Fondo cósmico espacial profundo"),
+    FLUID_WAVES_SATURN("🪐 Ondas Fluidas", "Fondo espacial con Saturno luminoso"),
+    M3U_NEON_SPHERES("🌐 Esferas M3U", "Fondo estelar oscuro neón")
+}
+
+enum class WallpaperFitMode(val label: String) {
+    COVER("Cubrir"),
+    FIT("Ajustar")
+}
+
+enum class StyleWallpaperSourceKind(val label: String) {
+    STYLE_DEFAULT("Predeterminado del estilo"),
+    BUNDLED_WEBP("Galería WebP integrada"),
+    CUSTOM_IMAGE("Imagen personalizada")
+}
+
+@Immutable
+data class StyleWallpaperBinding(
+    val sourceKind: StyleWallpaperSourceKind = StyleWallpaperSourceKind.STYLE_DEFAULT,
+    val bundledWallpaperName: String = BundledWallpaper.PACK_01.name,
+    val customImagePath: String = ""
+) {
+    fun toJson(): org.json.JSONObject = org.json.JSONObject()
+        .put("kind", sourceKind.name)
+        .put("bundled", bundledWallpaperName)
+        .put("custom", customImagePath)
+
+    companion object {
+        fun fromJson(obj: org.json.JSONObject?): StyleWallpaperBinding {
+            if (obj == null) return StyleWallpaperBinding()
+            val kind = runCatching {
+                StyleWallpaperSourceKind.valueOf(obj.optString("kind", StyleWallpaperSourceKind.STYLE_DEFAULT.name))
+            }.getOrDefault(StyleWallpaperSourceKind.STYLE_DEFAULT)
+            return StyleWallpaperBinding(
+                sourceKind = kind,
+                bundledWallpaperName = obj.optString("bundled", BundledWallpaper.PACK_01.name),
+                customImagePath = obj.optString("custom", "")
+            )
+        }
+
+        fun encodeMap(map: Map<WallpaperVisualStyle, StyleWallpaperBinding>): String {
+            val root = org.json.JSONObject()
+            map.forEach { (style, binding) -> root.put(style.name, binding.toJson()) }
+            return root.toString()
+        }
+
+        fun decodeMap(raw: String): Map<WallpaperVisualStyle, StyleWallpaperBinding> {
+            if (raw.isBlank()) return emptyMap()
+            return runCatching {
+                val root = org.json.JSONObject(raw)
+                val out = LinkedHashMap<WallpaperVisualStyle, StyleWallpaperBinding>()
+                WallpaperVisualStyle.entries.forEach { style ->
+                    root.optJSONObject(style.name)?.let { obj ->
+                        out[style] = fromJson(obj)
+                    }
+                }
+                out
+            }.getOrDefault(emptyMap())
+        }
+    }
+}
+
+@Immutable
+data class WallpaperTransformConfig(
+    val zoom: Float = 1.0f,
+    val offsetX: Float = 0.0f,
+    val offsetY: Float = 0.0f,
+    val flipHorizontal: Boolean = false,
+    val flipVertical: Boolean = false,
+    val rotationDegrees: Float = 0.0f,
+    val fitMode: WallpaperFitMode = WallpaperFitMode.COVER,
+    val veilDarkness: Float = 0.45f,
+    val sideVignette: Boolean = true
+) {
+    fun clamped(): WallpaperTransformConfig {
+        val safeZoom = if (zoom.isFinite()) zoom.coerceIn(MIN_ZOOM, MAX_ZOOM) else 1.0f
+        val safeOx = if (offsetX.isFinite()) offsetX.coerceIn(MIN_OFFSET, MAX_OFFSET) else 0.0f
+        val safeOy = if (offsetY.isFinite()) offsetY.coerceIn(MIN_OFFSET, MAX_OFFSET) else 0.0f
+        val safeRot = if (rotationDegrees.isFinite()) {
+            val mod = rotationDegrees % 360f
+            if (mod < 0f) mod + 360f else mod
+        } else 0.0f
+        val safeVeil = if (veilDarkness.isFinite()) veilDarkness.coerceIn(MIN_VEIL, MAX_VEIL) else 0.45f
+        return copy(
+            zoom = safeZoom,
+            offsetX = safeOx,
+            offsetY = safeOy,
+            rotationDegrees = safeRot,
+            veilDarkness = safeVeil
+        )
+    }
+
+    fun rotate90(): WallpaperTransformConfig = copy(rotationDegrees = rotationDegrees + 90f).clamped()
+    fun nudgeRotation(deltaDeg: Float): WallpaperTransformConfig = copy(rotationDegrees = rotationDegrees + deltaDeg).clamped()
+    fun nudgeZoom(delta: Float): WallpaperTransformConfig = copy(zoom = zoom + delta).clamped()
+    fun nudgeOffset(dx: Float, dy: Float): WallpaperTransformConfig =
+        copy(offsetX = offsetX + dx, offsetY = offsetY + dy).clamped()
+
+    fun toJson(): org.json.JSONObject {
+        val c = clamped()
+        return org.json.JSONObject()
+            .put("zoom", c.zoom.toDouble())
+            .put("ox", c.offsetX.toDouble())
+            .put("oy", c.offsetY.toDouble())
+            .put("fh", c.flipHorizontal)
+            .put("fv", c.flipVertical)
+            .put("rot", c.rotationDegrees.toDouble())
+            .put("fit", c.fitMode.name)
+            .put("veil", c.veilDarkness.toDouble())
+            .put("vig", c.sideVignette)
+    }
+
+    companion object {
+        const val MIN_ZOOM = 0.5f
+        const val MAX_ZOOM = 3.0f
+        const val MIN_OFFSET = -1.0f
+        const val MAX_OFFSET = 1.0f
+        const val MIN_VEIL = 0.15f
+        const val MAX_VEIL = 0.85f
+
+        fun fromJson(obj: org.json.JSONObject?): WallpaperTransformConfig {
+            if (obj == null) return WallpaperTransformConfig()
+            val fit = runCatching {
+                WallpaperFitMode.valueOf(obj.optString("fit", WallpaperFitMode.COVER.name))
+            }.getOrDefault(WallpaperFitMode.COVER)
+            return WallpaperTransformConfig(
+                zoom = obj.optDouble("zoom", 1.0).toFloat(),
+                offsetX = obj.optDouble("ox", 0.0).toFloat(),
+                offsetY = obj.optDouble("oy", 0.0).toFloat(),
+                flipHorizontal = obj.optBoolean("fh", false),
+                flipVertical = obj.optBoolean("fv", false),
+                rotationDegrees = obj.optDouble("rot", 0.0).toFloat(),
+                fitMode = fit,
+                veilDarkness = obj.optDouble("veil", 0.45).toFloat(),
+                sideVignette = obj.optBoolean("vig", true)
+            ).clamped()
+        }
+
+        fun encodeMap(map: Map<String, WallpaperTransformConfig>): String {
+            val root = org.json.JSONObject()
+            map.forEach { (key, cfg) ->
+                if (key.isNotBlank()) {
+                    root.put(key, cfg.toJson())
+                }
+            }
+            return root.toString()
+        }
+
+        fun decodeMap(raw: String): Map<String, WallpaperTransformConfig> {
+            if (raw.isBlank()) return emptyMap()
+            return runCatching {
+                val root = org.json.JSONObject(raw)
+                val out = LinkedHashMap<String, WallpaperTransformConfig>()
+                val keys = root.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    root.optJSONObject(k)?.let { obj ->
+                        out[k] = fromJson(obj)
+                    }
+                }
+                out
+            }.getOrDefault(emptyMap())
+        }
+    }
+}
+

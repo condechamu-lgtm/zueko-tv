@@ -155,7 +155,12 @@ fun HomeScreen(
     onOpenWhatToWatchAi: () -> Unit,
     onOpenOrbitalRoulette: () -> Unit = onOpenWhatToWatchAi,
     onOpenAddM3uDialog: () -> Unit = { onNavigate(AppDestination.SOURCES) },
-    onLoadDemoCatalog: () -> Unit
+    onLoadDemoCatalog: () -> Unit,
+    visualStyleMode: com.zuekotv.app.data.model.HomeVisualStyleMode =
+        com.zuekotv.app.data.model.HomeVisualStyleMode.HYBRID_ORBIT_WAVES,
+    onSelectVisualStyleMode: (com.zuekotv.app.data.model.HomeVisualStyleMode) -> Unit = {},
+    onPlayVodBestUrlAi: (VodCatalogCardItem) -> Unit = { onOpenVodCatalogItem(it) },
+    onToggleVodMyList: (VodCatalogCardItem) -> Unit = {}
 ) {
     val isTv = LocalIsTvDevice.current
     val dynAccent = LocalDynamicAccentColor.current
@@ -175,6 +180,19 @@ fun HomeScreen(
     val pureAiSearch = remember(aiSemanticResults) {
         com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(aiSemanticResults)
     }
+    val orbitalPlanetCandidates = remember(pureHeroItems, pureForYouTodayItems, homeAddonRows) {
+        val merged = buildList {
+            pureHeroItems.mapNotNull { it.vodCard }.forEach { add(it) }
+            addAll(pureForYouTodayItems)
+            homeAddonRows.forEach { addAll(it.items.take(8)) }
+        }.distinctBy { it.effectiveId }
+        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(merged).take(14)
+    }
+    var focusedStremioCard by remember(orbitalPlanetCandidates.firstOrNull()?.effectiveId) {
+        mutableStateOf(orbitalPlanetCandidates.firstOrNull())
+    }
+    val showOrbitSection = visualStyleMode != com.zuekotv.app.data.model.HomeVisualStyleMode.WAVES_ONLY
+    val showWaveRows = visualStyleMode != com.zuekotv.app.data.model.HomeVisualStyleMode.ORBIT_ONLY
     val totalMyListCount = vodWatchlist.size
     val initialHomeFocus = remember { FocusRequester() }
     var globalSearchTab by remember {
@@ -212,16 +230,16 @@ fun HomeScreen(
             .fillMaxSize()
             .focusGroup(),
         contentPadding = PaddingValues(
-            start = 14.dp,
-            end = 14.dp,
+            start = if (isTv) 18.dp else 14.dp,
+            end = if (isTv) 24.dp else 14.dp,
             top = if (isTv) TvVisualDensitySpec.TV_FILTER_BAR_VERTICAL_PAD_DP.dp else 10.dp,
-            bottom = if (isTv) 20.dp else 94.dp
+            bottom = if (isTv) 24.dp else 94.dp
         ),
         verticalArrangement = Arrangement.spacedBy(
             if (isTv) TvVisualDensitySpec.TV_CATEGORY_ROW_SPACING_DP.dp else 16.dp
         )
     ) {
-        // 1. Single-Line 34.dp Filter & Quick-Action Strip on Android TV (or spacious FlowRow on Mobile)
+        // 1. Single-Line Filter, Visual Style Mode Selector (🪐 Híbrido / 🌌 Órbita / 🌊 Ondas) & Quick-Actions Strip
         item(key = "home_header", contentType = "home_action_bar") {
             if (isTv) {
                 Row(
@@ -232,6 +250,11 @@ fun HomeScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    com.zuekotv.app.ui.components.VisualStyleModeSelectorStrip(
+                        activeMode = visualStyleMode,
+                        onSelectMode = onSelectVisualStyleMode
+                    )
+
                     LazyRow(
                         modifier = Modifier
                             .weight(1f)
@@ -295,22 +318,28 @@ fun HomeScreen(
                     )
                 }
             } else {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .focusGroup(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = headerSubtitle,
-                        fontSize = 12.5.sp,
-                        color = dynAccent,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.padding(end = 8.dp)
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusGroup(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = headerSubtitle,
+                            fontSize = 12.5.sp,
+                            color = dynAccent,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(end = 8.dp)
+                        )
+                        com.zuekotv.app.ui.components.VisualStyleModeSelectorStrip(
+                            activeMode = visualStyleMode,
+                            onSelectMode = onSelectVisualStyleMode
+                        )
+                    }
 
                     val btnPad = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
 
@@ -349,15 +378,36 @@ fun HomeScreen(
             }
         }
 
-        // 2. Dynamic Cinematic Cyber-Orbital Hero Banner on Mobile (skipped on Android TV so 3+ complete rows always fit without scrolling)
-        if (!isTv && pureHeroItems.isNotEmpty() && searchQuery.trim().length < 2) {
-            item(key = "home_cyber_hero_banner") {
-                CyberHeroBanner(
-                    items = pureHeroItems,
-                    selectedIndex = selectedHeroIndex.coerceIn(0, (pureHeroItems.size - 1).coerceAtLeast(0)),
-                    onSelectIndex = { selectedHeroIndex = it },
-                    onPlayHero = onPlayHero,
-                    onOpenAiSummaryOrDetail = onHeroDetailOrAi
+        // 2A. Dynamic Stremio Hero Banner (Updates live on D-Pad focus with ▶ Reproducir, ⚡ Mejor URL IA, + Mi Lista)
+        if (focusedStremioCard != null && searchQuery.trim().length < 2) {
+            item(key = "home_dynamic_stremio_hero", contentType = "dynamic_hero") {
+                val activeCard = focusedStremioCard
+                val inMyList = remember(activeCard?.effectiveId, vodWatchlist) {
+                    val k = activeCard?.imdbId?.ifBlank { activeCard.effectiveId }.orEmpty()
+                    k.isNotBlank() && vodWatchlist.any { it.imdbId == k }
+                }
+                com.zuekotv.app.ui.components.DynamicStremioHeroBanner(
+                    focusedCard = activeCard,
+                    isInWatchlist = inMyList,
+                    onPlayNow = { onOpenVodCatalogItem(it) },
+                    onPlayBestUrlAi = { onPlayVodBestUrlAi(it) },
+                    onToggleMyList = { onToggleVodMyList(it) }
+                )
+            }
+        }
+
+        // 2B. Image 1 — Infinite 3D Orbital Planet Carousel (active in 🪐 Modo Híbrido and 🌌 Solo Órbita Infinita)
+        if (showOrbitSection && orbitalPlanetCandidates.isNotEmpty() && searchQuery.trim().length < 2) {
+            item(key = "home_infinite_orbital_planets", contentType = "orbital_carousel") {
+                com.zuekotv.app.ui.components.InfiniteOrbitalPlanetCarousel(
+                    items = orbitalPlanetCandidates,
+                    onFocusedItemChanged = { focusedStremioCard = it },
+                    onOpenItem = { onOpenVodCatalogItem(it) },
+                    carouselHeight = if (visualStyleMode == com.zuekotv.app.data.model.HomeVisualStyleMode.ORBIT_ONLY) {
+                        276.dp
+                    } else {
+                        218.dp
+                    }
                 )
             }
         }
@@ -477,7 +527,7 @@ fun HomeScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                CircularProgressIndicator(color = dynAccent, modifier = Modifier.size(20.dp), strokeWidth = 2.5.dp)
+                                com.zuekotv.app.ui.components.SaturnOrbitLoader(size = 24.dp, primaryColor = dynAccent)
                                 Text(
                                     text = "Buscando títulos exactos con IA en catálogos Stremio...",
                                     color = Color.White,
@@ -715,11 +765,7 @@ fun HomeScreen(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 if (isLoadingTodayForYou) {
-                                    CircularProgressIndicator(
-                                        color = ZuekoSky,
-                                        modifier = Modifier.size(12.dp),
-                                        strokeWidth = 1.6.dp
-                                    )
+                                    com.zuekotv.app.ui.components.SaturnOrbitLoader(size = 15.dp)
                                 }
                             }
 
@@ -789,11 +835,7 @@ fun HomeScreen(
                                             fontSize = 17.sp
                                         )
                                         if (isLoadingTodayForYou) {
-                                            CircularProgressIndicator(
-                                                color = ZuekoSky,
-                                                modifier = Modifier.size(15.dp),
-                                                strokeWidth = 2.dp
-                                            )
+                                            com.zuekotv.app.ui.components.SaturnOrbitLoader(size = 18.dp)
                                         }
                                     }
                                     Text(
@@ -1030,57 +1072,23 @@ fun HomeScreen(
             }
         }
 
-        // 5B. Smart Personalized Row "Para ti hoy" (100% Pure Stremio)
-        if (pureForYouTodayItems.isNotEmpty() && searchQuery.trim().length < 2) {
+        // 5B. Smart Personalized Row "Para ti hoy" (100% Pure Stremio Fluid Wave Row)
+        if (showWaveRows && pureForYouTodayItems.isNotEmpty() && searchQuery.trim().length < 2) {
             item(key = "home_for_you_today_section") {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(
-                        if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
-                    )
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (isTv) Modifier.height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp)
-                                else Modifier.padding(vertical = 1.dp)
-                            )
-                    ) {
-                        Icon(
-                            imageVector = ZuekoIcons.SaturnOrb,
-                            contentDescription = null,
-                            tint = ZuekoSky,
-                            modifier = Modifier.size(if (isTv) 14.dp else 18.dp)
-                        )
-                        Text(
-                            text = "Para ti hoy",
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (isTv) TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp else 17.sp,
-                            lineHeight = if (isTv) 14.sp else 20.sp,
-                            color = Color.White,
-                            maxLines = 1
-                        )
-                    }
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
-                    ) {
-                        items(pureForYouTodayItems, key = { "fyt_${it.mediaType}_${it.primaryMetaId}" }) { card ->
-                            CompactVodCatalogCard(
-                                card = card,
-                                isTv = isTv,
-                                onClick = { onOpenVodCatalogItem(card) }
-                            )
-                        }
-                    }
-                }
+                com.zuekotv.app.ui.components.FluidWaveCatalogRow(
+                    title = "Para ti hoy",
+                    badge = "ADN IA",
+                    items = pureForYouTodayItems,
+                    rowIndex = 0,
+                    isTv = isTv,
+                    onFocusedCard = { focusedStremioCard = it },
+                    onOpenCard = { onOpenVodCatalogItem(it) }
+                )
             }
         }
 
         // 7. "Mi Lista" (100% Pure Stremio Watchlist)
-        if (totalMyListCount > 0) {
+        if (showWaveRows && totalMyListCount > 0) {
             item(key = "home_mylist_section") {
                 Column(
                     verticalArrangement = Arrangement.spacedBy(
@@ -1140,9 +1148,8 @@ fun HomeScreen(
             }
         }
 
-        // 8. v1.2.4: ALL catalogs of ALL active add-ons (one row per manifest catalog, NO cap), lazily fetched per viewport.
-        //    Each row requests its page only when it is composed (visible / 1 row of look-ahead); light placeholders meanwhile.
-        if (homeCatalogSlots.isNotEmpty()) {
+        // 8. v1.4.0: ALL catalogs of ALL active add-ons (one row per manifest catalog, NO cap), lazily fetched per viewport in Fluid Wave style.
+        if (showWaveRows && homeCatalogSlots.isNotEmpty()) {
             items(
                 items = homeCatalogSlots,
                 key = { "home_row_${it.key}" },
@@ -1229,9 +1236,10 @@ fun HomeScreen(
                         // Index-based keys + a SINGLE card call site: the focused placeholder is reused in place by the
                         // real card when the page arrives, so D-Pad focus never gets lost while a row is loading.
                         val displayCount = if (rowItems.isNotEmpty()) rowItems.size else HOME_ROW_PLACEHOLDER_COUNT
+                        val rowPaletteSeed = remember(slot.key) { kotlin.math.abs(slot.key.hashCode()) % 4 }
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
+                            horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 2.dp else 4.dp)
                         ) {
                             items(
                                 count = displayCount,
@@ -1239,9 +1247,15 @@ fun HomeScreen(
                                 contentType = { "home_catalog_card" }
                             ) { idx ->
                                 val card = rowItems.getOrNull(idx) ?: HomeRowPlaceholderCard
-                                CompactVodCatalogCard(
+                                com.zuekotv.app.ui.components.FluidWaveCatalogCard(
                                     card = card,
+                                    paletteIndex = rowPaletteSeed + idx,
                                     isTv = isTv,
+                                    onFocused = { focusedCard ->
+                                        if (focusedCard !== HomeRowPlaceholderCard) {
+                                            focusedStremioCard = focusedCard
+                                        }
+                                    },
                                     onClick = {
                                         if (card !== HomeRowPlaceholderCard) onOpenVodCatalogItem(card)
                                     }

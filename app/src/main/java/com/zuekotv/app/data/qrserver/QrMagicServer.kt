@@ -32,7 +32,8 @@ class QrMagicServer(
     private val onRemoteCommand: suspend (cmd: String, arg: String) -> Result<String> = { _, _ -> Result.success("OK") },
     /** v1.3.1: Automatic crash log (`filesDir/last_crash.txt`) surfaced in Puente QR for immediate diagnostics. */
     private val onReadLastCrash: suspend () -> String = { "" },
-    private val onClearLastCrash: suspend () -> Result<String> = { Result.success("Limpio") }
+    private val onClearLastCrash: suspend () -> Result<String> = { Result.success("Limpio") },
+    private val onAddExternalPremiumM3uUrl: suspend (url: String) -> Result<String> = { Result.success("URL vinculada") }
 ) {
     private var serverSocket: ServerSocket? = null
     private var acceptJob: Job? = null
@@ -327,6 +328,20 @@ class QrMagicServer(
                     )
                 }
 
+                method == "POST" && path == "/api/premium-m3u" -> {
+                    val json = runCatching { JSONObject(bodyString) }.getOrDefault(JSONObject())
+                    val url = json.optString("url").trim()
+                    if (!url.startsWith("http", ignoreCase = true)) {
+                        writeJson(output, 400, false, "Ingresa una URL http:// o https:// válida")
+                        return
+                    }
+                    val res = runCatching { onAddExternalPremiumM3uUrl(url) }.getOrElse { Result.failure(it) }
+                    res.fold(
+                        onSuccess = { msg -> writeJson(output, 200, true, msg) },
+                        onFailure = { err -> writeJson(output, 500, false, err.message ?: "Error vinculando URL") }
+                    )
+                }
+
                 else -> {
                     writeJson(output, 404, false, "Ruta no encontrada")
                 }
@@ -578,6 +593,13 @@ async function applyConfig(btn) {
     <label>Busca películas, series o canales M3U sin usar el teclado del control remoto</label>
     <input id="remoteQuery" placeholder="Ej: Dune, ESPN, película de ciencia ficción..." />
     <button onclick="sendSearchToTv(this)">Buscar en el TV ahora</button>
+  </div>
+
+  <div class="card">
+    <h2>⭐ Vincular URL M3U Remota a TV Premium / Personalizada</h2>
+    <label>Sincronización automática cada 12h en la Fila 3 de Esferas Neón M3U</label>
+    <input id="premM3uUrl" placeholder="https://ejemplo.com/mi-lista-premium.m3u8" />
+    <button onclick="sendPremiumM3uUrl(this)">Vincular a ⭐ TV Premium en el TV</button>
   </div>
 
   <div class="card">
@@ -833,6 +855,11 @@ function sendBackupJson(btn) {
     backupJson: reader.result
   }, btn);
   reader.readAsText(f);
+}
+function sendPremiumM3uUrl(btn) {
+  const u = (document.getElementById('premM3uUrl').value || '').trim();
+  if (!u) return showToast('Pega una URL M3U remota válida', false);
+  postJson('/api/premium-m3u', { url: u }, btn);
 }
 </script>
 </body>

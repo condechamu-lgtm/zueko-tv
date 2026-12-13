@@ -13,8 +13,8 @@ android {
         applicationId = "com.zuekotv.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 18
-        versionName = "1.3.1"
+        versionCode = 19
+        versionName = "1.4.0"
 
         ndk {
             abiFilters += listOf("armeabi-v7a", "arm64-v8a")
@@ -99,6 +99,13 @@ android {
             excludes += "/META-INF/DEPENDENCIES"
             excludes += "/META-INF/INDEX.LIST"
         }
+    }
+}
+
+androidComponents {
+    onVariants { variant ->
+        variant.signingConfig?.enableV1Signing?.set(true)
+        variant.signingConfig?.enableV2Signing?.set(true)
     }
 }
 

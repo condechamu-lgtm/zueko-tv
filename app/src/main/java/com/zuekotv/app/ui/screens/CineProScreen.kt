@@ -70,6 +70,8 @@ import com.zuekotv.app.data.model.VodCatalogRow
 import com.zuekotv.app.data.model.VodSectionFilter
 import com.zuekotv.app.data.model.WeeklyPriorityTier
 import com.zuekotv.app.data.stremio.CineCatalogCurator
+import com.zuekotv.app.ui.components.DynamicStremioHeroBanner
+import com.zuekotv.app.ui.components.FluidWaveCatalogRow
 import com.zuekotv.app.ui.components.GlassButton
 import com.zuekotv.app.ui.components.GlassFilterChip
 import com.zuekotv.app.ui.components.GlassFocusableCard
@@ -87,7 +89,7 @@ import com.zuekotv.app.ui.theme.ZuekoViolet
 import java.util.Calendar
 
 /**
- * Tab 3: "Cine & Rankings PRO" + "Semana Zueko"
+ * Tab 3: "Cine & Rankings PRO" + "Semana Zueko" + "Series"
  * Directly linked to Stremio Add-on hybrid playback (Torrent P2P + Direct HTTP + Debrid).
  */
 @OptIn(ExperimentalLayoutApi::class)
@@ -155,7 +157,9 @@ fun CineProScreen(
     onPlayM3uItem: (MediaItemEntity) -> Unit,
     onOpenM3uDetail: (MediaItemEntity) -> Unit,
     onToggleFavoriteM3u: (MediaItemEntity) -> Unit,
-    isCategoryLocked: (MediaType, String) -> Boolean
+    isCategoryLocked: (MediaType, String) -> Boolean,
+    onPlayVodBestUrlAi: (VodCatalogCardItem) -> Unit = onOpenVodCatalogItem,
+    onToggleVodMyList: (VodCatalogCardItem) -> Unit = {}
 ) {
     val context = LocalContext.current
     val isTv = LocalIsTvDevice.current
@@ -231,10 +235,13 @@ fun CineProScreen(
                     SemanaZuekoSection(
                         semanaRows = pureSemanaRows,
                         weeklyPlanItems = weeklyPlanItems,
+                        vodWatchlist = movieWatchlist + seriesWatchlist,
                         isTv = isTv,
                         onRefreshWeekly = onRefreshWeeklyCurated,
                         onOpenOrbitalRoulette = onOpenOrbitalRoulette,
                         onOpenVodItem = onOpenVodCatalogItem,
+                        onPlayBestUrlAi = onPlayVodBestUrlAi,
+                        onToggleMyList = onToggleVodMyList,
                         onAddToWeeklyPlan = onAddCardToWeeklyPlan
                     )
                 }
@@ -340,7 +347,9 @@ fun CineProScreen(
                         onCloseSeriesGroup = onCloseSeriesGroup,
                         onPlayEpisode = onPlayM3uItem,
                         onToggleEpisodeWatched = onToggleEpisodeWatched,
-                        isCategoryLocked = { isCategoryLocked(MediaType.SERIES, it) }
+                        isCategoryLocked = { isCategoryLocked(MediaType.SERIES, it) },
+                        onPlayBestUrlAi = onPlayVodBestUrlAi,
+                        onToggleMyList = onToggleVodMyList
                     )
                 }
 
@@ -391,13 +400,22 @@ fun CineProScreen(
 private fun SemanaZuekoSection(
     semanaRows: List<VodCatalogRow>,
     weeklyPlanItems: List<WeeklyPlanItemEntity>,
+    vodWatchlist: List<VodWatchlistEntity> = emptyList(),
     isTv: Boolean,
     onRefreshWeekly: () -> Unit,
     onOpenOrbitalRoulette: () -> Unit,
     onOpenVodItem: (VodCatalogCardItem) -> Unit,
+    onPlayBestUrlAi: (VodCatalogCardItem) -> Unit = onOpenVodItem,
+    onToggleMyList: (VodCatalogCardItem) -> Unit = {},
     onAddToWeeklyPlan: (VodCatalogCardItem) -> Unit
 ) {
     val weekTag = remember { CineCatalogCurator.currentIsoWeekTag() }
+    val firstAvailableCard = remember(semanaRows) {
+        semanaRows.firstNotNullOfOrNull { it.items.firstOrNull() }
+    }
+    var focusedSemanaCard by remember(firstAvailableCard?.effectiveId) {
+        mutableStateOf(firstAvailableCard)
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -407,10 +425,25 @@ private fun SemanaZuekoSection(
             top = 2.dp,
             bottom = if (isTv) 20.dp else 92.dp
         ),
-        verticalArrangement = Arrangement.spacedBy(
-            if (isTv) TvVisualDensitySpec.TV_CATEGORY_ROW_SPACING_DP.dp else 14.dp
-        )
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 14.dp)
     ) {
+        val heroTarget = focusedSemanaCard ?: firstAvailableCard
+        if (heroTarget != null) {
+            item(key = "semana_dynamic_hero") {
+                val inWatchlist = remember(heroTarget.effectiveId, vodWatchlist) {
+                    val id = heroTarget.imdbId.ifBlank { heroTarget.effectiveId }
+                    id.isNotBlank() && vodWatchlist.any { it.imdbId == id }
+                }
+                DynamicStremioHeroBanner(
+                    focusedCard = heroTarget,
+                    isInWatchlist = inWatchlist,
+                    onPlayNow = onOpenVodItem,
+                    onPlayBestUrlAi = onPlayBestUrlAi,
+                    onToggleMyList = onToggleMyList
+                )
+            }
+        }
+
         if (!isTv) {
             item(key = "semana_slim_hdr") {
                 Row(
@@ -440,121 +473,47 @@ private fun SemanaZuekoSection(
 
         if (weeklyPlanItems.isNotEmpty()) {
             item(key = "weekly_plan_quick_row") {
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(
-                        if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
-                    )
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .then(
-                                if (isTv) Modifier.height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp)
-                                else Modifier.padding(vertical = 1.dp)
-                            ),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "⭐ Mi Plan de la Semana (${weeklyPlanItems.size})",
-                            color = ZuekoSky,
-                            fontWeight = FontWeight.ExtraBold,
-                            fontSize = if (isTv) TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp else 15.sp,
-                            lineHeight = if (isTv) 14.sp else 18.sp,
-                            maxLines = 1
+                val planCards = remember(weeklyPlanItems) {
+                    weeklyPlanItems.map { plan ->
+                        VodCatalogCardItem(
+                            id = plan.imdbId.ifBlank { plan.itemKey },
+                            imdbId = plan.imdbId,
+                            rawCatalogType = plan.rawType,
+                            mediaType = plan.mediaType,
+                            title = plan.title,
+                            posterUrl = plan.posterUrl,
+                            backdropUrl = plan.backdropUrl,
+                            year = plan.year,
+                            rating = plan.rating,
+                            genre = plan.genres,
+                            sourceAddonId = plan.sourceAddonId
                         )
-                        if (isTv) {
-                            TvSlimInlineHeaderPill(
-                                label = "↻ Semana $weekTag",
-                                onClick = onRefreshWeekly
-                            )
-                        }
-                    }
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
-                    ) {
-                        items(weeklyPlanItems, key = { "wp_cine_${it.itemKey}" }) { plan ->
-                            val tierLabel = runCatching { WeeklyPriorityTier.valueOf(plan.priorityTier).label }
-                                .getOrDefault("Semana")
-                            val card = VodCatalogCardItem(
-                                id = plan.imdbId.ifBlank { plan.itemKey },
-                                imdbId = plan.imdbId,
-                                rawCatalogType = plan.rawType,
-                                mediaType = plan.mediaType,
-                                title = plan.title,
-                                posterUrl = plan.posterUrl,
-                                backdropUrl = plan.backdropUrl,
-                                year = plan.year,
-                                rating = plan.rating,
-                                genre = plan.genres,
-                                sourceAddonId = plan.sourceAddonId
-                            )
-                            TvAdaptiveCatalogPosterCard(
-                                title = plan.title,
-                                posterUrl = plan.posterUrl.ifBlank { plan.backdropUrl },
-                                badgeText = plan.rating.takeIf { it.isNotBlank() }?.let { "★ $it" } ?: plan.year.takeIf { it.isNotBlank() },
-                                topStartBadgeText = tierLabel,
-                                showNewEpisodeRibbon = plan.hasNewEpisodeBadge,
-                                mobileSubtitle = tierLabel,
-                                tvFixedWidth = TvVisualDensitySpec.TV_CAROUSEL_CARD_WIDTH_DP.dp,
-                                mobileFixedWidth = 132.dp,
-                                onClick = { onOpenVodItem(card) }
-                            )
-                        }
                     }
                 }
+                FluidWaveCatalogRow(
+                    title = "⭐ Mi Plan de la Semana (${weeklyPlanItems.size})",
+                    badge = "SEMANA $weekTag",
+                    items = planCards,
+                    rowIndex = 0,
+                    isTv = isTv,
+                    onFocusedCard = { focusedSemanaCard = it },
+                    onOpenCard = onOpenVodItem,
+                    onSeeAll = onRefreshWeekly
+                )
             }
         }
 
         itemsIndexed(semanaRows, key = { _, row -> "semana_row_${row.rowId}" }) { idx, row ->
-            Column(
-                verticalArrangement = Arrangement.spacedBy(
-                    if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
-                )
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .then(
-                            if (isTv) Modifier.height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp)
-                            else Modifier.padding(vertical = 1.dp)
-                        ),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = row.title,
-                        color = Color.White,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = if (isTv) TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp else 15.sp,
-                        lineHeight = if (isTv) 14.sp else 18.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (isTv && weeklyPlanItems.isEmpty() && idx == 0) {
-                        TvSlimInlineHeaderPill(
-                            label = "↻ Semana $weekTag",
-                            onClick = onRefreshWeekly
-                        )
-                    }
-                }
-                LazyRow(
-                    horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
-                ) {
-                    items(row.items, key = { "${row.rowId}_${it.effectiveId}" }) { item ->
-                        CinePosterActionCard(
-                            item = item,
-                            medalNumber = null,
-                            isCarouselItem = true,
-                            onClick = { onOpenVodItem(item) },
-                            onAddWeekly = { onAddToWeeklyPlan(item) }
-                        )
-                    }
-                }
-            }
+            FluidWaveCatalogRow(
+                title = row.title,
+                badge = "SEMANA $weekTag",
+                items = row.items,
+                rowIndex = idx + 1,
+                isTv = isTv,
+                onFocusedCard = { focusedSemanaCard = it },
+                onOpenCard = onOpenVodItem,
+                onSeeAll = if (idx == 0) onRefreshWeekly else null
+            )
         }
     }
 }

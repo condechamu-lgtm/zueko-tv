@@ -1,0 +1,69 @@
+#EXTM3U
+# =====================================================================================
+#  ZUEKO TV PRO v1.4.0 · 🌎 TV Latina (En Vivo) — plantilla editable (override remoto)
+#
+#  Sincronizado automáticamente cada 12 horas desde:
+#    https://raw.githubusercontent.com/condechamu-lgtm/zueko-tv/main/playlists/latam-default.m3u
+#  en conjunto con iptv-org (latam.m3u + spa.m3u) y m3u.cl (total.m3u), y empaquetado
+#  dentro del APK como semilla offline instantánea.
+#
+#  Países soportados en filtros 1-toque: CO, MX, AR, CL, PE, EC, ES
+#  Géneros: Noticias | Cine | Deportes | Documentales | Música | Infantil | Entretenimiento
+# =====================================================================================
+
+#EXTINF:-1 tvg-id="CanalOnce.mx" tvg-country="MX" tvg-logo="https://i.imgur.com/8nLFCVP.png" group-title="Entretenimiento",Canal Once México (1080p) | MX
+https://vivo.canaloncelive.tv/alivepkgr3/ngrp:cepro_all/playlist.m3u8
+
+#EXTINF:-1 tvg-id="Canal22.mx" tvg-country="MX" tvg-logo="" group-title="Cine",Canal 22 Cultura y Cine (720p) | MX
+https://streamingcws20.com:1936/canal22/canal22/playlist.m3u8
+
+#EXTINF:-1 tvg-id="MilenioTV.mx" tvg-country="MX" tvg-logo="" group-title="Noticias",Milenio Televisión (1080p) | MX
+https://mdstrm.com/live-stream-playlist/6100c74820410b082707a227.m3u8
+
+#EXTINF:-1 tvg-id="TVPublica.ar" tvg-country="AR" tvg-logo="" group-title="Entretenimiento",TV Pública Argentina (1080p) | AR
+https://cntlnk-main-edge-access.secure.footprint.net/entrypoint/c7_vivo01_dai_source-20001_all.m3u8
+
+#EXTINF:-1 tvg-id="TN.ar" tvg-country="AR" tvg-logo="" group-title="Noticias",Todo Noticias TN (1080p) | AR
+https://live-01-01-tn.vodgc.net/TN24/index.m3u8
+
+#EXTINF:-1 tvg-id="Encuentro.ar" tvg-country="AR" tvg-logo="" group-title="Documentales",Canal Encuentro (720p) | AR
+https://cntlnk-main-edge-access.secure.footprint.net/entrypoint/encuentro_vivo01_source-20001_all.m3u8
+
+#EXTINF:-1 tvg-id="Pakapaka.ar" tvg-country="AR" tvg-logo="" group-title="Infantil",Pakapaka Infantil (720p) | AR
+https://cntlnk-main-edge-access.secure.footprint.net/entrypoint/pakapaka_vivo01_source-20001_all.m3u8
+
+#EXTINF:-1 tvg-id="DeporTV.ar" tvg-country="AR" tvg-logo="" group-title="Deportes",DeporTV Argentina (1080p) | AR
+https://cntlnk-main-edge-access.secure.footprint.net/entrypoint/deportv_vivo01_source-20001_all.m3u8
+
+#EXTINF:-1 tvg-id="T13.cl" tvg-country="CL" tvg-logo="" group-title="Noticias",Teletrece T13 En Vivo (1080p) | CL
+https://t13-24-7-v2-cl.dps.live/hls/t13.m3u8
+
+#EXTINF:-1 tvg-id="24Horas.cl" tvg-country="CL" tvg-logo="" group-title="Noticias",24 Horas TVN Chile (720p) | CL
+https://mdstrm.com/live-stream-playlist/57d1a22064f5d85712b20dab.m3u8
+
+#EXTINF:-1 tvg-id="NTV.cl" tvg-country="CL" tvg-logo="" group-title="Infantil",NTV Chile Infantil (1080p) | CL
+https://mdstrm.com/live-stream-playlist/5aaabe912c56420918184c6d.m3u8
+
+#EXTINF:-1 tvg-id="TVPeru.pe" tvg-country="PE" tvg-logo="" group-title="Entretenimiento",TV Perú HD (1080p) | PE
+https://cdnhd.iblups.com/hls/777b4d4cc0984575a7d14f6ee57dbcaf.m3u8
+
+#EXTINF:-1 tvg-id="TVPeruNoticias.pe" tvg-country="PE" tvg-logo="" group-title="Noticias",TV Perú Noticias (720p) | PE
+https://cdnhd.iblups.com/hls/853f72c3a41943c89e4a1f6215c13763.m3u8
+
+#EXTINF:-1 tvg-id="Ecuavisa.ec" tvg-country="EC" tvg-logo="" group-title="Entretenimiento",Ecuador TV Pública (720p) | EC
+https://samson.streamerr.co:8081/ectv/index.m3u8
+
+#EXTINF:-1 tvg-id="RTVE24H.es" tvg-country="ES" tvg-logo="" group-title="Noticias",RTVE 24 Horas España (1080p) | ES
+https://ztnr.rtve.es/ztnr/1694255.m3u8
+
+#EXTINF:-1 tvg-id="RTVE24H.es" tvg-country="ES" tvg-logo="" group-title="Noticias",RTVE 24 Horas España (720p) | ES
+https://rtvelivestream.akamaized.net/rtvesec/24h/24h_main_dvr.m3u8
+
+#EXTINF:-1 tvg-id="DWEspanol.es" tvg-country="ES" tvg-logo="" group-title="Documentales",DW Español Documentales (1080p) | ES
+https://dwamdstream104.akamaized.net/hls/live/2015530/dwstream104/index.m3u8
+
+#EXTINF:-1 tvg-id="SenalColombia.co" tvg-country="CO" tvg-logo="https://i.imgur.com/Y9x16vl.png" group-title="Entretenimiento",Señal Colombia (1080p) | CO
+https://streaming.rtvc.gov.co/TV_Senal_Colombia_live/smil:live.smil/playlist.m3u8
+
+#EXTINF:-1 tvg-id="HitTVMusica.es" tvg-country="ES" tvg-logo="" group-title="Música",Hit TV Música Latina (1080p) | ES
+https://kissfm-cires21-video.secure.footprint.net/hittv/master.m3u8

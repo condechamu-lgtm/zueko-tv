@@ -261,7 +261,7 @@ fun VodDetailScreenModal(
             if (isLoadingMeta && meta == null) {
                 Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        CircularProgressIndicator(color = animatedModalAccent)
+                        com.zuekotv.app.ui.components.SaturnOrbitLoader(size = 42.dp)
                         Spacer(Modifier.height(12.dp))
                         Text("Cargando ficha cinematográfica...", color = Color.White, fontSize = 14.sp)
                     }
@@ -533,11 +533,7 @@ fun VodDetailScreenModal(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
-                                    CircularProgressIndicator(
-                                        color = animatedModalAccent,
-                                        modifier = Modifier.size(20.dp),
-                                        strokeWidth = 2.4.dp
-                                    )
+                                    com.zuekotv.app.ui.components.SaturnOrbitLoader(size = 24.dp)
                                     Text(
                                         text = "Consultando flujos HTTP Directos, Debrid y Torrents en paralelo (timeout 4s)...",
                                         color = Color.White,
@@ -971,11 +967,7 @@ private fun RightFixedBestUrlAiDrawer(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            CircularProgressIndicator(
-                                color = ZuekoEmerald,
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.2.dp
-                            )
+                            com.zuekotv.app.ui.components.SaturnOrbitLoader(size = 22.dp)
                             Text(
                                 text = "Evaluando latencia HTTP y descartando archivos pesados...",
                                 color = Color.White,

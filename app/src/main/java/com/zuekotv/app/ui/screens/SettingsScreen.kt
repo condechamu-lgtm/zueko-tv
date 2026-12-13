@@ -35,7 +35,7 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.CircularProgressIndicator
+import com.zuekotv.app.ui.components.SaturnOrbitLoader
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -197,6 +197,10 @@ fun SettingsScreen(
     lastCrashReport: String = "",
     onRefreshLastCrash: () -> Unit = {},
     onClearLastCrash: () -> Unit = {},
+    onOpenWallpaperProStudio: () -> Unit = {},
+    externalPremiumM3uUrls: List<String> = emptyList(),
+    onAddExternalPremiumM3uUrl: (String) -> Unit = {},
+    onRemoveExternalPremiumM3uUrl: (String) -> Unit = {},
     onShowToast: (String) -> Unit
 ) {
     val context = LocalContext.current
@@ -363,24 +367,118 @@ fun SettingsScreen(
             }
         }
 
-        // TAB 2: M3U Lists Manager (Renders SourcesScreen directly without nested LazyColumn)
+        // TAB 2: M3U Lists Manager + External Remote URLs for ⭐ TV Premium / Personalizada
         if (activeHubTab == SettingsHubSubTab.M3U_LISTS) {
-            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                SourcesScreen(
-                    sources = m3uSources,
-                    isSyncing = isSyncingM3u,
-                    isCleaningM3uWithAi = isCleaningM3uWithAi,
-                    onOpenQrMagic = onOpenQrMagic,
-                    onAddM3uUrl = onAddM3uUrl,
-                    onAddM3uFile = onAddM3uFile,
-                    onSyncSource = onSyncM3uSource,
-                    onRenameSource = onRenameM3uSource,
-                    onToggleEnableSource = onToggleEnableM3uSource,
-                    onToggleLockSource = onToggleLockM3uSource,
-                    onDeleteSource = onDeleteM3uSource,
-                    onAutoCleanM3uWithAi = onAutoCleanM3uWithAi,
-                    onShowToast = onShowToast
-                )
+            var premiumUrlDraft by remember { mutableStateOf("") }
+            var expandPremiumUrlsPanel by remember { mutableStateOf(false) }
+
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                GlassPanel(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 22.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "⭐ TV Premium / Personalizada — URLs M3U Remotas (${externalPremiumM3uUrls.size})",
+                                    color = ZuekoAmber,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 13.5.sp
+                                )
+                                Text(
+                                    text = "Se auto-sincronizan cada 12h junto con playlists/premium-custom.m3u en la Fila 3 de Esferas Neón.",
+                                    color = ZuekoTextSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                GlassFilterChip(
+                                    label = if (expandPremiumUrlsPanel) "▴ Ocultar" else "+ Vincular URL Premium",
+                                    selected = expandPremiumUrlsPanel,
+                                    onClick = { expandPremiumUrlsPanel = !expandPremiumUrlsPanel }
+                                )
+                                GlassFilterChip(
+                                    label = "📱 QR",
+                                    selected = false,
+                                    onClick = onOpenQrMagic
+                                )
+                            }
+                        }
+
+                        if (expandPremiumUrlsPanel || externalPremiumM3uUrls.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Box(modifier = Modifier.weight(1f)) {
+                                    GlassInput(
+                                        value = premiumUrlDraft,
+                                        onValueChange = { premiumUrlDraft = it },
+                                        label = "https://servidor.com/lista-premium.m3u"
+                                    )
+                                }
+                                GlassButton(
+                                    text = "Vincular",
+                                    icon = Icons.Default.Add,
+                                    accent = true,
+                                    onClick = {
+                                        val clean = premiumUrlDraft.trim()
+                                        if (clean.isNotBlank()) {
+                                            onAddExternalPremiumM3uUrl(clean)
+                                            premiumUrlDraft = ""
+                                        }
+                                    }
+                                )
+                            }
+
+                            if (externalPremiumM3uUrls.isNotEmpty()) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    externalPremiumM3uUrls.forEach { extUrl ->
+                                        GlassFilterChip(
+                                            label = "✕ ${extUrl.take(44)}",
+                                            selected = true,
+                                            onClick = { onRemoveExternalPremiumM3uUrl(extUrl) }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                    SourcesScreen(
+                        sources = m3uSources,
+                        isSyncing = isSyncingM3u,
+                        isCleaningM3uWithAi = isCleaningM3uWithAi,
+                        onOpenQrMagic = onOpenQrMagic,
+                        onAddM3uUrl = onAddM3uUrl,
+                        onAddM3uFile = onAddM3uFile,
+                        onSyncSource = onSyncM3uSource,
+                        onRenameSource = onRenameM3uSource,
+                        onToggleEnableSource = onToggleEnableM3uSource,
+                        onToggleLockSource = onToggleLockM3uSource,
+                        onDeleteSource = onDeleteM3uSource,
+                        onAutoCleanM3uWithAi = onAutoCleanM3uWithAi,
+                        onShowToast = onShowToast
+                    )
+                }
             }
             return@Column
         }
@@ -454,7 +552,7 @@ fun SettingsScreen(
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
                                     if (addonQuickPing.isChecking) {
-                                        CircularProgressIndicator(color = ZuekoSky, modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                        SaturnOrbitLoader(size = 18.dp)
                                         Text(
                                             text = "Validando conexión con manifest.json...",
                                             color = ZuekoSky,
@@ -708,6 +806,14 @@ fun SettingsScreen(
                                     )
                                 }
                             }
+
+                            // v1.4.0 PRO: GPU Wallpaper Adjustment Studio + Per-Style Background Mode
+                            GlassButton(
+                                text = "🎨 Abrir Estudio Pro de Ajuste de Fondos (GPU • Por Estilo o Fijo)",
+                                icon = ZuekoIcons.SaturnOrb,
+                                accent = true,
+                                onClick = onOpenWallpaperProStudio
+                            )
 
                             // Upload from Gallery + QR Bridge + Next/Lock controls
                             FlowRow(
@@ -1134,11 +1240,7 @@ fun SettingsScreen(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    CircularProgressIndicator(
-                                        color = ZuekoEmerald,
-                                        modifier = Modifier.size(18.dp),
-                                        strokeWidth = 2.2.dp
-                                    )
+                                    SaturnOrbitLoader(size = 20.dp)
                                     Text(
                                         text = "Probando en paralelo latencia de Addons Stremio, listas M3U, modelo Groq y memoria del TV...",
                                         color = ZuekoTextSecondary,

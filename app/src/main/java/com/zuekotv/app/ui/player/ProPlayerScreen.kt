@@ -155,6 +155,8 @@ import com.zuekotv.app.ui.components.GlassFocusableCard
 import com.zuekotv.app.ui.components.GlassIconButton
 import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.MediaArtwork
+import com.zuekotv.app.ui.components.SaturnOledScreensaverOverlay
+import com.zuekotv.app.ui.components.SaturnOrbitLoader
 import com.zuekotv.app.ui.components.ZuekoIcons
 import com.zuekotv.app.ui.theme.LocalDynamicAccentColor
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
@@ -391,6 +393,11 @@ fun ProPlayerScreen(
     var showSleepDialog by remember { mutableStateOf(false) }
     var sleepRemainingSec by remember { mutableIntStateOf(0) }
     var sleepStopAtEnd by remember { mutableStateOf(false) }
+    var audioOnlySaturnMode by remember(request.streamKey) { mutableStateOf(false) }
+
+    LaunchedEffect(effectiveController, audioOnlySaturnMode) {
+        effectiveController.audioOnlyBackgroundKeepAlive = audioOnlySaturnMode
+    }
 
     // Visual Zapping Side Drawer ("Canales")
     var showChannelDrawer by remember { mutableStateOf(false) }
@@ -461,24 +468,30 @@ fun ProPlayerScreen(
         }
     }
 
-    // Primary (single reusable MainThread instance) & Secondary (Multiview-only) ExoPlayers
-    val primaryPlayer = remember(
-        effectiveController,
+    // v1.4.0 Anti-Crash: Pure ExoPlayer instance lookup in composition (ZERO prepare/stop side effects mid-composition);
+    // MediaSource configuration executes strictly inside LaunchedEffect on Dispatchers.Main.immediate.
+    val primaryPlayer = remember(effectiveController, bufferProfile) {
+        effectiveController.getOrCreatePlayer(bufferProfile)
+    }
+    LaunchedEffect(
+        primaryPlayer,
         effectivePlayRequest.streamKey,
         effectivePlayRequest.streamUrl,
         effectivePlayRequest.activeStreamIndex,
         effectivePlayRequest.externalSubtitles,
-        bufferProfile,
         preferredAudioLang,
         preferredSubtitleLang
     ) {
-        effectiveController.acquireAndConfigure(
-            request = effectivePlayRequest,
-            bufferProfile = bufferProfile,
-            preferredAudioLang = preferredAudioLang,
-            preferredSubtitleLang = preferredSubtitleLang
-        )
+        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Main.immediate) {
+            effectiveController.configureIfChanged(
+                player = primaryPlayer,
+                request = effectivePlayRequest,
+                preferredAudioLang = preferredAudioLang,
+                preferredSubtitleLang = preferredSubtitleLang
+            )
+        }
     }
+
     val secondaryPlayer = remember(isMultiview, isMiniView, secondChannelReq?.streamKey, bufferProfile) {
         val sec = secondChannelReq
         if (isMultiview && !isMiniView && sec != null) {
@@ -491,7 +504,7 @@ fun ProPlayerScreen(
         } else null
     }
 
-    // --- v1.3.0 / v1.3.1 Full playback memory (Room v7, isolated with runCatching) ---
+    // --- v1.4.0 Full playback memory (Room v7, strictly isolated on Dispatchers.IO + runCatching) ---
     val memoryEnabled = request.mediaType != MediaType.LIVE && !request.isMultiSignalLive
     var nextEpPrefetchFired by remember(request.streamKey) { mutableStateOf(false) }
     var memoryReadyToSave by remember(request.streamKey) { mutableStateOf(false) }
@@ -525,7 +538,11 @@ fun ProPlayerScreen(
         if (!memoryEnabled) return@LaunchedEffect
         runCatching {
             val loader = loadPlaybackMemory
-            val mem = if (loader != null) runCatching { loader(request) }.getOrNull() else null
+            val mem = if (loader != null) {
+                kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                    runCatching { loader(request) }.getOrNull()
+                }
+            } else null
             if (mem != null && effectiveController.isCurrentActivePlayer(primaryPlayer)) {
                 if (mem.subtitleOffsetMs != 0L && subtitleSyncOffsetMs == 0L) {
                     subtitleSyncOffsetMs = mem.subtitleOffsetMs.coerceIn(-15_000L, 15_000L)
@@ -848,7 +865,7 @@ fun ProPlayerScreen(
                 val stage = when (reconnectAttempt) {
                     1 -> SourceFallbackStage.FORCE_HLS
                     2 -> SourceFallbackStage.FORCE_PROGRESSIVE_TS
-                    3 -> SourceFallbackStage.AUTO
+                    3 -> SourceFallbackStage.FORCE_DEFAULT_HTTP_CROSS_PROTOCOL
                     4 -> SourceFallbackStage.FORCE_HLS
                     else -> SourceFallbackStage.FORCE_PROGRESSIVE_TS
                 }
@@ -1032,6 +1049,11 @@ fun ProPlayerScreen(
 
     BackHandler(enabled = !isMiniView) {
         when {
+            audioOnlySaturnMode -> {
+                audioOnlySaturnMode = false
+                hudVisible = true
+                hudInteractionTick++
+            }
             isTouchLocked -> {
                 showUnlockPadlockHint = true
                 unlockHintTick++
@@ -1418,6 +1440,7 @@ fun ProPlayerScreen(
                 ExoSurfaceBox(
                     player = primaryPlayer,
                     aspectMode = if (isMiniView) AspectRatioMode.FIT else aspectMode,
+                    controller = effectiveController,
                     subtitleSize = subtitleSize,
                     subtitleColor = subtitleColor,
                     subtitleBg = subtitleBg,
@@ -1434,6 +1457,7 @@ fun ProPlayerScreen(
                         MultiviewSlot(
                             title = request.title,
                             player = primaryPlayer,
+                            controller = effectiveController,
                             isActiveAudio = activeAudioSlot == 0,
                             onSelectAudio = {
                                 if (!isTouchLocked) {
@@ -1470,6 +1494,7 @@ fun ProPlayerScreen(
                         MultiviewSlot(
                             title = request.title,
                             player = primaryPlayer,
+                            controller = effectiveController,
                             isActiveAudio = activeAudioSlot == 0,
                             onSelectAudio = {
                                 if (!isTouchLocked) {
@@ -1503,10 +1528,9 @@ fun ProPlayerScreen(
 
             if (isMiniView) {
                 if (isBuffering) {
-                    CircularProgressIndicator(
-                        color = ZuekoCyan,
-                        strokeWidth = 2.dp,
-                        modifier = Modifier.size(26.dp).align(Alignment.Center)
+                    SaturnOrbitLoader(
+                        size = 28.dp,
+                        modifier = Modifier.align(Alignment.Center)
                     )
                 }
                 Text(
@@ -1551,11 +1575,7 @@ fun ProPlayerScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(
-                            color = ZuekoCyan,
-                            strokeWidth = 2.5.dp,
-                            modifier = Modifier.size(24.dp)
-                        )
+                        SaturnOrbitLoader(size = 28.dp)
                         Spacer(Modifier.width(14.dp))
                         Column {
                             Text(
@@ -2323,6 +2343,18 @@ fun ProPlayerScreen(
                                 }
                             )
 
+                            // Modo Solo Audio / Salvapantallas Saturno OLED
+                            GlassButton(
+                                text = if (isTv) "🪐 Salvapantallas Audio" else "🪐 Solo Audio",
+                                icon = ZuekoIcons.SaturnOrb,
+                                accent = audioOnlySaturnMode,
+                                onClick = {
+                                    hudVisible = false
+                                    showChannelDrawer = false
+                                    audioOnlySaturnMode = true
+                                }
+                            )
+
                             // Isolated Live Technical Monitor (Memory, Torrent Cache vs StatFs, Resolution & Codecs)
                             GlassButton(
                                 text = "Monitor",
@@ -2499,6 +2531,20 @@ fun ProPlayerScreen(
                         onBrowseFromMini()
                     }
                 } else null
+            )
+        }
+
+        // --- v1.4.0 PRO Modo Solo Audio / Salvapantallas Saturno OLED ---
+        if (!isInPipMode && audioOnlySaturnMode) {
+            SaturnOledScreensaverOverlay(
+                title = request.title,
+                subtitle = request.subtitle,
+                isTv = isTv,
+                onExitAudioOnly = {
+                    audioOnlySaturnMode = false
+                    hudVisible = true
+                    hudInteractionTick++
+                }
             )
         }
         } // end if (!isMiniView) fullscreen overlays
@@ -2908,6 +2954,7 @@ private fun VisualZappingSideDrawer(
 private fun ExoSurfaceBox(
     player: ExoPlayer,
     aspectMode: AspectRatioMode,
+    controller: MainPlayerController? = null,
     subtitleSize: SubtitleSizeOption = SubtitleSizeOption.NORMAL,
     subtitleColor: SubtitleColorOption = SubtitleColorOption.WHITE,
     subtitleBg: SubtitleBgOption = SubtitleBgOption.DARK,
@@ -2945,16 +2992,27 @@ private fun ExoSurfaceBox(
     Box(modifier = modifier, contentAlignment = Alignment.Center) {
         AndroidView(
             factory = { ctx ->
-                (LayoutInflater.from(ctx).inflate(R.layout.zueko_exoplayer_surface, null) as PlayerView).apply {
+                val pv = runCatching {
+                    LayoutInflater.from(ctx).inflate(R.layout.zueko_exoplayer_surface, null) as PlayerView
+                }.getOrElse {
+                    PlayerView(ctx)
+                }
+                pv.apply {
                     useController = false
                     keepScreenOn = true
                     isFocusable = false
                     isFocusableInTouchMode = false
-                    this.player = player
+                    if (controller != null) {
+                        controller.bindPlayerView(this, player)
+                    } else {
+                        this.player = player
+                    }
                 }
             },
             update = { view ->
-                if (view.player !== player) {
+                if (controller != null) {
+                    controller.bindPlayerView(view, player)
+                } else if (view.player !== player) {
                     view.player = player
                 }
                 view.resizeMode = when (aspectMode) {
@@ -2974,7 +3032,11 @@ private fun ExoSurfaceBox(
                 }
             },
             onRelease = { view ->
-                runCatching { view.player = null }
+                if (controller != null) {
+                    controller.unbindPlayerView(view)
+                } else {
+                    runCatching { view.player = null }
+                }
             },
             modifier = surfaceModifier
         )
@@ -3003,6 +3065,7 @@ private fun ExoSurfaceBox(
 private fun MultiviewSlot(
     title: String,
     player: ExoPlayer?,
+    controller: MainPlayerController? = null,
     isActiveAudio: Boolean,
     onSelectAudio: () -> Unit,
     onChangeChannel: (() -> Unit)? = null,
@@ -3023,6 +3086,7 @@ private fun MultiviewSlot(
             ExoSurfaceBox(
                 player = player,
                 aspectMode = AspectRatioMode.FIT,
+                controller = controller,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
@@ -3515,11 +3579,11 @@ private fun SleepTimerDialog(
     onDismiss: () -> Unit
 ) {
     val options = listOf(
-        0 to "Desactivado",
+        0 to "Desactivado (Off)",
         15 to "15 minutos",
         30 to "30 minutos",
-        45 to "45 minutos",
-        60 to "60 minutos"
+        60 to "60 minutos",
+        90 to "90 minutos"
     )
     Dialog(onDismissRequest = onDismiss) {
         GlassPanel(extraOpacityBoost = 0.58f, modifier = Modifier.fillMaxWidth()) {
@@ -3636,10 +3700,9 @@ private fun TorrentPrebufferOverlayScreen(
             Column(modifier = Modifier.padding(24.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     if (state.phase != TorrentStreamPhase.ERROR) {
-                        CircularProgressIndicator(
-                            color = accentColor,
-                            strokeWidth = 2.8.dp,
-                            modifier = Modifier.size(26.dp)
+                        SaturnOrbitLoader(
+                            size = 30.dp,
+                            primaryColor = accentColor
                         )
                         Spacer(Modifier.width(12.dp))
                     }

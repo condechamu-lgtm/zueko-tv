@@ -21,11 +21,17 @@ object StremioM3uSeparationGuard {
         return card.mediaType == MediaType.LIVE ||
             idLower.startsWith("m3u_") ||
             idLower.startsWith("m3u:") ||
+            idLower.startsWith("co_tv_") ||
+            idLower.startsWith("latam_tv_") ||
+            idLower.startsWith("prem_tv_") ||
             idLower.endsWith(".m3u") ||
             idLower.endsWith(".m3u8") ||
             rawTypeLower.startsWith("m3u") ||
-            rawTypeLower == "iptv" ||
+            rawTypeLower.startsWith("iptv") ||
             addonLower == "m3u" ||
+            addonLower.contains("tv colombia") ||
+            addonLower.contains("tv latina") ||
+            addonLower.contains("tv premium") ||
             addonLower.endsWith(".m3u") ||
             addonLower.endsWith(".m3u8") ||
             addonLower.startsWith("lista m3u")

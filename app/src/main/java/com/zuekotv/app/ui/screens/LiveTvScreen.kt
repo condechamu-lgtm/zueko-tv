@@ -38,7 +38,6 @@ import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
@@ -50,6 +49,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,6 +89,7 @@ import com.zuekotv.app.ui.components.GlassFocusableCard
 import com.zuekotv.app.ui.components.GlassIconButton
 import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.MediaArtwork
+import com.zuekotv.app.ui.components.SaturnOrbitLoader
 import com.zuekotv.app.ui.components.ZuekoIcons
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoAmber
@@ -155,7 +156,9 @@ fun LiveTvScreen(
     onCheckAndHideDeadChannels: () -> Unit = {},
     // v1.3.0: built-in "🇨🇴 TV Colombia (En Vivo)" (lives ONLY inside Listas M3U)
     colombiaChannelCount: Int = 0,
-    colombiaContent: @Composable (searchQuery: String) -> Unit = {}
+    colombiaContent: @Composable (searchQuery: String) -> Unit = {},
+    // v1.4.0 PRO: Image 5 Exclusive 3-Row Neon Spheres Hub (🇨🇴 TV Colombia + 🌎 TV Latina + ⭐ TV Premium)
+    neonSpheresHubContent: (@Composable (searchQuery: String) -> Unit)? = null
 ) {
     if (m3uSubFilter == M3uExclusiveSubFilter.SERIES_M3U && activeM3uSeriesGroup != null) {
         SeriesDetailView(
@@ -178,6 +181,7 @@ fun LiveTvScreen(
     var showPlaylistManager by remember { mutableStateOf(false) }
     var showM3uSearch by remember { mutableStateOf(false) }
     var m3uSearchQuery by remember { mutableStateOf("") }
+    var useNeonSpheresHub by rememberSaveable { mutableStateOf(true) }
 
     val categoryFolders = remember {
         listOf(
@@ -283,7 +287,7 @@ fun LiveTvScreen(
                         )
                     }
 
-                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !viewingDeadFolder) {
+                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !viewingDeadFolder && (!useNeonSpheresHub || neonSpheresHubContent == null)) {
                         items(categoryFolders, key = { "tv_m3u_cat_fld_${it.first?.name ?: "ALL"}" }) { (kind, label) ->
                             val isSel = (kind == null && (selectedSmartFolder == null || selectedSmartFolder == SmartFolderKind.ALL_LISTS) && selectedCategory.isEmpty()) ||
                                 (kind != null && selectedSmartFolder == kind)
@@ -314,6 +318,14 @@ fun LiveTvScreen(
 
                 val tvBtnPad = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
 
+                if (neonSpheresHubContent != null && m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !viewingDeadFolder) {
+                    GlassFilterChip(
+                        label = if (useNeonSpheresHub) "🌐 Esferas 3 Filas" else "📋 Lista Clásica",
+                        selected = useNeonSpheresHub,
+                        onClick = { useNeonSpheresHub = !useNeonSpheresHub }
+                    )
+                }
+
                 GlassButton(
                     text = "+ Lista M3U",
                     icon = Icons.Default.Add,
@@ -328,7 +340,7 @@ fun LiveTvScreen(
                     onClick = { showPlaylistManager = !showPlaylistManager }
                 )
 
-                if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && channels.isNotEmpty() && !viewingDeadFolder) {
+                if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !useNeonSpheresHub && channels.isNotEmpty() && !viewingDeadFolder) {
                     GlassFilterChip(
                         label = if (isCheckingDeadChannels) {
                             deadCheckProgressText.ifBlank { "🧹 Verificando..." }
@@ -348,7 +360,7 @@ fun LiveTvScreen(
                     )
                 }
 
-                if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && visibleChannels.isNotEmpty()) {
+                if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !useNeonSpheresHub && visibleChannels.isNotEmpty()) {
                     GlassFilterChip(
                         label = "⚡ IA",
                         selected = false,
@@ -356,7 +368,7 @@ fun LiveTvScreen(
                     )
                 }
 
-                if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV) {
+                if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !useNeonSpheresHub) {
                     InstantChannelViewSwitcher(
                         currentMode = viewMode,
                         allowSplit = canSplitScreen,
@@ -377,7 +389,7 @@ fun LiveTvScreen(
                 )
             }
         } else {
-            // Mobile Header: "+ Añadir Lista M3U" + Playlist Manager + Dead Channel Cleaner + "⚡ Mejor URL (IA)" + View Switcher + Internal M3U Search
+            // Mobile Header: "+ Añadir Lista M3U" + Playlist Manager + Esferas 3 Filas + View Switcher + Internal M3U Search
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -401,6 +413,8 @@ fun LiveTvScreen(
                         text = when {
                             isCheckingDeadChannels || deadCheckProgressText.isNotBlank() -> deadCheckProgressText
                             viewingDeadFolder -> "Canales ocultos sin respuesta — toca ↻ para restaurar"
+                            useNeonSpheresHub && neonSpheresHubContent != null && m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV ->
+                                "🇨🇴 TV Colombia + 🌎 TV Latina + ⭐ TV Premium (Auto-actualizable 12h)"
                             else -> "${m3uSources.size} listas • ${visibleChannels.size} TV • ${m3uMovies.size} Películas • ${m3uSeriesGroups.size} Series"
                         },
                         fontSize = 11.5.sp,
@@ -416,6 +430,14 @@ fun LiveTvScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
+                    if (neonSpheresHubContent != null && m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !viewingDeadFolder) {
+                        GlassFilterChip(
+                            label = if (useNeonSpheresHub) "🌐 Esferas 3 Filas" else "📋 Lista Clásica",
+                            selected = useNeonSpheresHub,
+                            onClick = { useNeonSpheresHub = !useNeonSpheresHub }
+                        )
+                    }
+
                     GlassButton(
                         text = "+ Añadir Lista M3U",
                         icon = Icons.Default.Add,
@@ -432,7 +454,7 @@ fun LiveTvScreen(
                         onClick = { showPlaylistManager = !showPlaylistManager }
                     )
 
-                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && channels.isNotEmpty() && !viewingDeadFolder) {
+                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !useNeonSpheresHub && channels.isNotEmpty() && !viewingDeadFolder) {
                         GlassButton(
                             text = if (isCheckingDeadChannels) "Verificando..." else "🧹 Caídos",
                             icon = ZuekoIcons.SignalOff,
@@ -442,7 +464,7 @@ fun LiveTvScreen(
                         )
                     }
 
-                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && visibleChannels.isNotEmpty()) {
+                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !useNeonSpheresHub && visibleChannels.isNotEmpty()) {
                         GlassButton(
                             text = "⚡ Mejor URL (IA)",
                             icon = ZuekoIcons.SaturnOrb,
@@ -451,7 +473,7 @@ fun LiveTvScreen(
                         )
                     }
 
-                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV) {
+                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !useNeonSpheresHub) {
                         InstantChannelViewSwitcher(
                             currentMode = viewMode,
                             allowSplit = canSplitScreen,
@@ -510,7 +532,7 @@ fun LiveTvScreen(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
                             ) {
-                                CircularProgressIndicator(color = ZuekoSky, modifier = Modifier.size(13.dp), strokeWidth = 2.dp)
+                                SaturnOrbitLoader(size = 15.dp)
                                 Text("Sincronizando M3U / EPG...", color = ZuekoSky, fontSize = 11.sp)
                             }
                         }
@@ -666,7 +688,7 @@ fun LiveTvScreen(
                         )
                     }
 
-                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !viewingDeadFolder) {
+                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !viewingDeadFolder && (!useNeonSpheresHub || neonSpheresHubContent == null)) {
                         items(categoryFolders, key = { "m3u_cat_fld_${it.first?.name ?: "ALL"}" }) { (kind, label) ->
                             val isSel = (kind == null && (selectedSmartFolder == null || selectedSmartFolder == SmartFolderKind.ALL_LISTS) && selectedCategory.isEmpty()) ||
                                 (kind != null && selectedSmartFolder == kind)
@@ -829,7 +851,9 @@ fun LiveTvScreen(
             }
 
             M3uExclusiveSubFilter.LIVE_TV -> {
-                if (visibleChannels.isEmpty()) {
+                if (neonSpheresHubContent != null && useNeonSpheresHub && !viewingDeadFolder) {
+                    neonSpheresHubContent(m3uSearchQuery)
+                } else if (visibleChannels.isEmpty()) {
                     GlassPanel(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
                         Text(
                             text = when {
@@ -1362,8 +1386,8 @@ private fun SplitZappingLivePreviewDeck(
 
     val miniPlayer = remember(miniPreviewActive) {
         if (!miniPreviewActive) null
-        else {
-            val renderers = DefaultRenderersFactory(context)
+        else runCatching {
+            val renderers = DefaultRenderersFactory(context.applicationContext)
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                 .setEnableDecoderFallback(true)
             val loadCtrl = DefaultLoadControl.Builder()
@@ -1371,33 +1395,43 @@ private fun SplitZappingLivePreviewDeck(
                 .build()
             val okFactory = OkHttpDataSource.Factory(StreamPlayerHttp.streamingOkHttpClient)
                 .setUserAgent(StreamPlayerHttp.DEFAULT_IPTV_USER_AGENT)
-            ExoPlayer.Builder(context, renderers)
+            ExoPlayer.Builder(context.applicationContext, renderers)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(okFactory))
                 .setLoadControl(loadCtrl)
+                .setLooper(android.os.Looper.getMainLooper())
                 .build()
-        }
+        }.getOrNull()
     }
 
     LaunchedEffect(miniPlayer, channel.streamKey) {
         val player = miniPlayer ?: return@LaunchedEffect
-        val spec = StreamPlayerHttp.parseStreamSpec(channel.streamUrl, channel.userAgent)
-        val okFactory = OkHttpDataSource.Factory(StreamPlayerHttp.streamingOkHttpClient)
-            .setUserAgent(spec.userAgent)
-            .setDefaultRequestProperties(spec.headers)
-        val src = DefaultMediaSourceFactory(okFactory).createMediaSource(MediaItem.fromUri(spec.cleanUrl))
-        player.setMediaSource(src)
-        player.volume = if (isMuted) 0f else 1f
-        player.playWhenReady = true
-        player.prepare()
+        runCatching {
+            val spec = StreamPlayerHttp.parseStreamSpec(channel.streamUrl, channel.userAgent)
+            val httpFactory = StreamPlayerHttp.buildNullSafeHttpDataSourceFactory(spec)
+            val cleanUrl = spec.cleanUrl.ifBlank { "http://127.0.0.1:0/empty-preview" }
+            val src = DefaultMediaSourceFactory(httpFactory).createMediaSource(MediaItem.fromUri(cleanUrl))
+            player.setMediaSource(src)
+            player.volume = if (isMuted) 0f else 1f
+            player.playWhenReady = true
+            player.prepare()
+        }
     }
 
     LaunchedEffect(miniPlayer, isMuted) {
-        miniPlayer?.volume = if (isMuted) 0f else 1f
+        runCatching { miniPlayer?.volume = if (isMuted) 0f else 1f }
     }
+
+    var attachedPreviewView by remember { mutableStateOf<PlayerView?>(null) }
 
     DisposableEffect(miniPlayer) {
         onDispose {
-            miniPlayer?.release()
+            runCatching { attachedPreviewView?.player = null }
+            attachedPreviewView = null
+            runCatching {
+                miniPlayer?.stop()
+                miniPlayer?.clearMediaItems()
+                miniPlayer?.release()
+            }
         }
     }
 
@@ -1424,13 +1458,30 @@ private fun SplitZappingLivePreviewDeck(
                 if (miniPlayer != null) {
                     AndroidView(
                         factory = { ctx ->
-                            (LayoutInflater.from(ctx).inflate(R.layout.zueko_exoplayer_surface, null) as PlayerView).apply {
+                            val pv = runCatching {
+                                LayoutInflater.from(ctx).inflate(R.layout.zueko_exoplayer_surface, null) as PlayerView
+                            }.getOrElse {
+                                PlayerView(ctx)
+                            }
+                            pv.apply {
                                 useController = false
+                                isFocusable = false
+                                isFocusableInTouchMode = false
                                 resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                                 player = miniPlayer
+                                attachedPreviewView = this
                             }
                         },
-                        update = { pv -> pv.player = miniPlayer },
+                        update = { pv ->
+                            attachedPreviewView = pv
+                            if (pv.player !== miniPlayer) {
+                                pv.player = miniPlayer
+                            }
+                        },
+                        onRelease = { pv ->
+                            if (attachedPreviewView === pv) attachedPreviewView = null
+                            runCatching { pv.player = null }
+                        },
                         modifier = Modifier.fillMaxSize()
                     )
                 } else {

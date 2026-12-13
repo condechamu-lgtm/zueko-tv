@@ -97,6 +97,8 @@ import kotlinx.coroutines.flow.map
 import java.io.File
 
 private data class BackgroundVisualSpec(
+    val useStyleDefaultCanvas: Boolean,
+    val activeStyle: com.zuekotv.app.data.model.WallpaperVisualStyle,
     val preset: PresetWallpaper,
     val bundled: BundledWallpaper,
     val customPath: String,
@@ -104,65 +106,103 @@ private data class BackgroundVisualSpec(
 )
 
 /**
- * Renders the customizable background sharp by default (0% blur) with smooth 800ms Crossfade transitions:
- * - Animated cosmic presets (Nebulosa Espacial, Abismo Cuántico, Aurora Violeta, Negro Puro OLED)
- * - 30 Bundled WebP wallpapers (res/drawable-nodpi/)
- * - Custom gallery / QR uploaded wallpapers
+ * v1.4.0 PRO — Renders per-style default cosmic/Saturn/starfield GPU backgrounds OR custom/bundled images
+ * transformed purely on GPU via `Modifier.applyGpuWallpaperTransform` (zero heavy blur on Android TV, 60 FPS).
  */
 @Composable
 fun CosmicBackgroundLayer(
     settings: AppSettingsState,
+    activeVisualStyle: com.zuekotv.app.data.model.WallpaperVisualStyle =
+        com.zuekotv.app.data.model.WallpaperVisualStyle.FLUID_WAVES_SATURN,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val blurFraction = settings.backgroundBlur.coerceIn(0f, 1f)
-
-    val customBlurFile = remember(settings.customBlurredPath, settings.wallpaperTimestamp) {
-        settings.customBlurredPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
-    }
-    val bundledBlurFile = remember(settings.bundledBlurredPath, settings.wallpaperTimestamp) {
-        settings.bundledBlurredPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
-    }
-
     val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
+
+    val styleBinding = remember(activeVisualStyle, settings.perStyleWallpaperBindingsJson) {
+        settings.resolveBindingForStyle(activeVisualStyle)
+    }
+    val scopeKey = remember(
+        settings.useGlobalFixedWallpaper,
+        settings.presetWallpaper,
+        activeVisualStyle,
+        settings.perStyleWallpaperBindingsJson
+    ) {
+        resolveTransformScopeKey(settings, activeVisualStyle)
+    }
+    val transformConfig = remember(scopeKey, settings.wallpaperTransformsJson, settings.backgroundDim) {
+        settings.resolveTransformForKey(scopeKey)
+    }
+
     val android12BlurMod = if (!isTv && blurFraction > 0.01f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
         Modifier.blur((blurFraction * 26f).dp)
     } else {
         Modifier
     }
 
-    val isAnimatedPreset = settings.presetWallpaper == PresetWallpaper.COSMIC_NEBULA ||
-        settings.presetWallpaper == PresetWallpaper.QUANTUM_ABYSS ||
-        settings.presetWallpaper == PresetWallpaper.AURORA_VIOLET
-
-    val drift = if (isAnimatedPreset && !isTv) {
-        val infinite = rememberInfiniteTransition(label = "cosmic_drift")
-        val anim by infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 1f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 9000, easing = LinearEasing),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "drift_phase"
-        )
-        anim
-    } else {
-        0f
-    }
-
     val targetSpec = remember(
+        settings.useGlobalFixedWallpaper,
+        activeVisualStyle,
+        styleBinding,
         settings.presetWallpaper,
         settings.bundledWallpaper,
         settings.customWallpaperPath,
         settings.wallpaperTimestamp
     ) {
-        BackgroundVisualSpec(
-            preset = settings.presetWallpaper,
-            bundled = settings.bundledWallpaper,
-            customPath = settings.customWallpaperPath,
-            customTimestamp = if (settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE) settings.wallpaperTimestamp else 0L
-        )
+        if (!settings.useGlobalFixedWallpaper) {
+            when (styleBinding.sourceKind) {
+                com.zuekotv.app.data.model.StyleWallpaperSourceKind.STYLE_DEFAULT -> {
+                    BackgroundVisualSpec(
+                        useStyleDefaultCanvas = true,
+                        activeStyle = activeVisualStyle,
+                        preset = PresetWallpaper.COSMIC_NEBULA,
+                        bundled = settings.bundledWallpaper,
+                        customPath = "",
+                        customTimestamp = 0L
+                    )
+                }
+                com.zuekotv.app.data.model.StyleWallpaperSourceKind.BUNDLED_WEBP -> {
+                    val chosen = runCatching {
+                        BundledWallpaper.valueOf(styleBinding.bundledWallpaperName)
+                    }.getOrDefault(settings.bundledWallpaper)
+                    BackgroundVisualSpec(
+                        useStyleDefaultCanvas = false,
+                        activeStyle = activeVisualStyle,
+                        preset = PresetWallpaper.BUNDLED_IMAGE,
+                        bundled = chosen,
+                        customPath = "",
+                        customTimestamp = 0L
+                    )
+                }
+                com.zuekotv.app.data.model.StyleWallpaperSourceKind.CUSTOM_IMAGE -> {
+                    val resolvedPath = styleBinding.customImagePath.ifBlank { settings.customWallpaperPath }
+                    BackgroundVisualSpec(
+                        useStyleDefaultCanvas = resolvedPath.isBlank(),
+                        activeStyle = activeVisualStyle,
+                        preset = if (resolvedPath.isNotBlank()) PresetWallpaper.CUSTOM_IMAGE else PresetWallpaper.COSMIC_NEBULA,
+                        bundled = settings.bundledWallpaper,
+                        customPath = resolvedPath,
+                        customTimestamp = settings.wallpaperTimestamp
+                    )
+                }
+            }
+        } else {
+            BackgroundVisualSpec(
+                useStyleDefaultCanvas = false,
+                activeStyle = activeVisualStyle,
+                preset = settings.presetWallpaper,
+                bundled = settings.bundledWallpaper,
+                customPath = settings.customWallpaperPath,
+                customTimestamp = if (settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE) settings.wallpaperTimestamp else 0L
+            )
+        }
+    }
+
+    val contentScale = if (transformConfig.fitMode == com.zuekotv.app.data.model.WallpaperFitMode.FIT) {
+        ContentScale.Fit
+    } else {
+        ContentScale.Crop
     }
 
     Box(modifier = modifier.fillMaxSize().background(ZuekoSpaceDark)) {
@@ -171,8 +211,19 @@ fun CosmicBackgroundLayer(
                 spec.customPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
             }
 
-            Box(modifier = Modifier.fillMaxSize()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .applyGpuWallpaperTransform(transformConfig)
+            ) {
                 when {
+                    spec.useStyleDefaultCanvas -> {
+                        StyleDefaultCosmicCanvas(
+                            style = spec.activeStyle,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
                     spec.preset == PresetWallpaper.BUNDLED_IMAGE -> {
                         val bundled = spec.bundled
                         val bundledReq = remember(bundled.resId, isTv) {
@@ -190,27 +241,9 @@ fun CosmicBackgroundLayer(
                         AsyncImage(
                             model = bundledReq,
                             contentDescription = null,
-                            contentScale = ContentScale.Crop,
+                            contentScale = contentScale,
                             modifier = Modifier.fillMaxSize()
                         )
-
-                        if (!isTv && blurFraction > 0.01f && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && bundledBlurFile != null) {
-                            val bBlurReq = remember(bundledBlurFile.absolutePath, bundled.name) {
-                                ImageRequest.Builder(context)
-                                    .data(bundledBlurFile)
-                                    .bitmapConfig(Bitmap.Config.RGB_565)
-                                    .memoryCacheKey("wp_bundled_blur_${bundled.name}")
-                                    .crossfade(false)
-                                    .build()
-                            }
-                            AsyncImage(
-                                model = bBlurReq,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                alpha = blurFraction,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
                     }
 
                     spec.preset == PresetWallpaper.CUSTOM_IMAGE && sharpFile != null -> {
@@ -233,128 +266,20 @@ fun CosmicBackgroundLayer(
                         AsyncImage(
                             model = sharpReq,
                             contentDescription = null,
-                            contentScale = ContentScale.Crop,
+                            contentScale = contentScale,
                             modifier = Modifier.fillMaxSize()
                         )
-
-                        if (!isTv && blurFraction > 0.01f && Build.VERSION.SDK_INT < Build.VERSION_CODES.S && customBlurFile != null) {
-                            val blurReq = remember(customBlurFile.absolutePath, spec.customTimestamp) {
-                                ImageRequest.Builder(context)
-                                    .data(customBlurFile)
-                                    .bitmapConfig(Bitmap.Config.RGB_565)
-                                    .memoryCacheKey("wp_blur_${spec.customTimestamp}")
-                                    .diskCacheKey("wp_blur_${spec.customTimestamp}")
-                                    .crossfade(false)
-                                    .build()
-                            }
-                            AsyncImage(
-                                model = blurReq,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                alpha = blurFraction,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
                     }
 
-                    isTv -> {
-                        // Ultralight Single-Pass Static Spatial Gradient on Android TV (0 bitmap RAM, 0 GPU radial overdraw)
-                        val tvStaticBrush = remember(spec.preset) {
-                            when (spec.preset) {
-                                PresetWallpaper.PURE_OLED -> Brush.verticalGradient(
-                                    listOf(Color(0xFF010206), Color(0xFF010206))
-                                )
-                                PresetWallpaper.QUANTUM_ABYSS -> Brush.linearGradient(
-                                    listOf(Color(0xFF040611), Color(0xFF0A1730), Color(0xFF060916))
-                                )
-                                PresetWallpaper.AURORA_VIOLET -> Brush.linearGradient(
-                                    listOf(Color(0xFF080517), Color(0xFF1A0D35), Color(0xFF071124))
-                                )
-                                else -> Brush.linearGradient(
-                                    listOf(Color(0xFF050712), Color(0xFF0A1128), Color(0xFF130926))
-                                )
-                            }
-                        }
-                        Box(modifier = Modifier.fillMaxSize().background(tvStaticBrush))
+                    spec.preset == PresetWallpaper.PURE_OLED -> {
+                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF010206)))
                     }
 
                     else -> {
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val shiftX = (drift - 0.5f) * size.width * 0.08f
-                            val shiftY = (drift - 0.5f) * size.height * 0.08f
-                            when (spec.preset) {
-                                PresetWallpaper.PURE_OLED -> {
-                                    drawRect(Color(0xFF010206))
-                                }
-                                PresetWallpaper.QUANTUM_ABYSS -> {
-                                    drawRect(
-                                        Brush.linearGradient(
-                                            colors = listOf(Color(0xFF040611), Color(0xFF0A1730), Color(0xFF060916)),
-                                            start = Offset.Zero,
-                                            end = Offset(size.width, size.height)
-                                        )
-                                    )
-                                    val c = Offset(size.width * 0.80f + shiftX, size.height * 0.24f - shiftY)
-                                    drawCircle(
-                                        brush = Brush.radialGradient(
-                                            colors = listOf(Color(0x4538BDF8), Color.Transparent),
-                                            center = c,
-                                            radius = size.minDimension * 0.62f
-                                        ),
-                                        center = c,
-                                        radius = size.minDimension * 0.62f
-                                    )
-                                }
-                                PresetWallpaper.AURORA_VIOLET -> {
-                                    drawRect(
-                                        Brush.linearGradient(
-                                            colors = listOf(Color(0xFF080517), Color(0xFF1A0D35), Color(0xFF071124)),
-                                            start = Offset.Zero,
-                                            end = Offset(size.width, size.height)
-                                        )
-                                    )
-                                    val c = Offset(size.width * 0.26f - shiftX, size.height * 0.26f + shiftY)
-                                    drawCircle(
-                                        brush = Brush.radialGradient(
-                                            colors = listOf(Color(0x52A855F7), Color.Transparent),
-                                            center = c,
-                                            radius = size.minDimension * 0.66f
-                                        ),
-                                        center = c,
-                                        radius = size.minDimension * 0.66f
-                                    )
-                                }
-                                else -> {
-                                    drawRect(
-                                        Brush.linearGradient(
-                                            colors = listOf(Color(0xFF050712), Color(0xFF0A1128), Color(0xFF130926)),
-                                            start = Offset.Zero,
-                                            end = Offset(size.width, size.height)
-                                        )
-                                    )
-                                    val c1 = Offset(size.width * 0.18f + shiftX, size.height * 0.22f + shiftY)
-                                    drawCircle(
-                                        brush = Brush.radialGradient(
-                                            colors = listOf(Color(0x3D38BDF8), Color.Transparent),
-                                            center = c1,
-                                            radius = size.minDimension * 0.56f
-                                        ),
-                                        center = c1,
-                                        radius = size.minDimension * 0.56f
-                                    )
-                                    val c2 = Offset(size.width * 0.84f - shiftX, size.height * 0.76f - shiftY)
-                                    drawCircle(
-                                        brush = Brush.radialGradient(
-                                            colors = listOf(Color(0x42A855F7), Color.Transparent),
-                                            center = c2,
-                                            radius = size.minDimension * 0.60f
-                                        ),
-                                        center = c2,
-                                        radius = size.minDimension * 0.60f
-                                    )
-                                }
-                            }
-                        }
+                        StyleDefaultCosmicCanvas(
+                            style = spec.activeStyle,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
                 }
             }
@@ -366,7 +291,7 @@ fun CosmicBackgroundLayer(
             } else {
                 Crossfade(
                     targetState = targetSpec,
-                    animationSpec = tween(durationMillis = 1200),
+                    animationSpec = tween(durationMillis = 700),
                     label = "wallpaper_crossfade"
                 ) { spec ->
                     renderBackgroundSpec(spec)
@@ -374,14 +299,10 @@ fun CosmicBackgroundLayer(
             }
         }
 
-        // User-controlled dark scrim for crystal-clear TV readability (skipped if preset is already static dark gradient on TV with low dim)
-        if (!isTv || targetSpec.preset == PresetWallpaper.BUNDLED_IMAGE || targetSpec.preset == PresetWallpaper.CUSTOM_IMAGE) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFF060812).copy(alpha = settings.backgroundDim))
-            )
-        }
+        WallpaperVeilAndVignetteOverlay(
+            config = transformConfig,
+            modifier = Modifier.fillMaxSize()
+        )
     }
 }
 
@@ -996,7 +917,10 @@ private data class IsolatedWallpaperSlice(
     val customBlurredPath: String,
     val wallpaperTimestamp: Long,
     val backgroundDim: Float,
-    val backgroundBlur: Float
+    val backgroundBlur: Float,
+    val useGlobalFixedWallpaper: Boolean,
+    val perStyleWallpaperBindingsJson: String,
+    val wallpaperTransformsJson: String
 )
 
 /**
@@ -1007,6 +931,8 @@ private data class IsolatedWallpaperSlice(
 @Composable
 fun IsolatedAtmosphereBackground(
     settingsFlow: kotlinx.coroutines.flow.StateFlow<AppSettingsState>,
+    activeVisualStyle: com.zuekotv.app.data.model.WallpaperVisualStyle =
+        com.zuekotv.app.data.model.WallpaperVisualStyle.FLUID_WAVES_SATURN,
     modifier: Modifier = Modifier
 ) {
     val initial = remember(settingsFlow) {
@@ -1019,7 +945,10 @@ fun IsolatedAtmosphereBackground(
             customBlurredPath = s.customBlurredPath,
             wallpaperTimestamp = s.wallpaperTimestamp,
             backgroundDim = s.backgroundDim,
-            backgroundBlur = s.backgroundBlur
+            backgroundBlur = s.backgroundBlur,
+            useGlobalFixedWallpaper = s.useGlobalFixedWallpaper,
+            perStyleWallpaperBindingsJson = s.perStyleWallpaperBindingsJson,
+            wallpaperTransformsJson = s.wallpaperTransformsJson
         )
     }
     val sliceFlow = remember(settingsFlow) {
@@ -1032,7 +961,10 @@ fun IsolatedAtmosphereBackground(
                 customBlurredPath = s.customBlurredPath,
                 wallpaperTimestamp = s.wallpaperTimestamp,
                 backgroundDim = s.backgroundDim,
-                backgroundBlur = s.backgroundBlur
+                backgroundBlur = s.backgroundBlur,
+                useGlobalFixedWallpaper = s.useGlobalFixedWallpaper,
+                perStyleWallpaperBindingsJson = s.perStyleWallpaperBindingsJson,
+                wallpaperTransformsJson = s.wallpaperTransformsJson
             )
         }.distinctUntilChanged()
     }
@@ -1047,10 +979,17 @@ fun IsolatedAtmosphereBackground(
             customBlurredPath = slice.customBlurredPath,
             wallpaperTimestamp = slice.wallpaperTimestamp,
             backgroundDim = slice.backgroundDim,
-            backgroundBlur = slice.backgroundBlur
+            backgroundBlur = slice.backgroundBlur,
+            useGlobalFixedWallpaper = slice.useGlobalFixedWallpaper,
+            perStyleWallpaperBindingsJson = slice.perStyleWallpaperBindingsJson,
+            wallpaperTransformsJson = slice.wallpaperTransformsJson
         )
     }
-    CosmicBackgroundLayer(settings = isolatedSettings, modifier = modifier)
+    CosmicBackgroundLayer(
+        settings = isolatedSettings,
+        activeVisualStyle = activeVisualStyle,
+        modifier = modifier
+    )
 }
 
 /**
@@ -1064,6 +1003,12 @@ fun TopStatusBar(
     weatherInfo: com.zuekotv.app.data.model.WeatherInfo?,
     onOpenZuekoAiSearch: () -> Unit,
     onStartVoiceSearch: () -> Unit,
+    currentDestination: com.zuekotv.app.ui.viewmodel.AppDestination? = null,
+    onNavigateTab: ((com.zuekotv.app.ui.viewmodel.AppDestination) -> Unit)? = null,
+    onOpenZuekoAiCenter: () -> Unit = onOpenZuekoAiSearch,
+    onOpenWallpaperStudio: (() -> Unit)? = null,
+    isKidsProfile: Boolean = false,
+    onToggleProfileQuick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1086,91 +1031,117 @@ fun TopStatusBar(
         java.text.SimpleDateFormat(pattern, esLocale).format(java.util.Date(nowMs))
     }
 
-    val dateText = remember(nowMs / 60_000L) {
-        val rawDay = java.text.SimpleDateFormat("EEE", esLocale).format(java.util.Date(nowMs))
-            .replace(".", "")
-            .trim()
-            .replaceFirstChar { if (it.isLowerCase()) it.titlecase(esLocale) else it.toString() }
-        val dayNum = java.text.SimpleDateFormat("d", esLocale).format(java.util.Date(nowMs))
-        val rawMonth = java.text.SimpleDateFormat("MMM", esLocale).format(java.util.Date(nowMs))
-            .replace(".", "")
-            .trim()
-            .lowercase(esLocale)
-        "$rawDay, $dayNum $rawMonth"
+    val topTabs = remember {
+        listOf(
+            "INICIO" to com.zuekotv.app.ui.viewmodel.AppDestination.HOME,
+            "PELÍCULAS" to com.zuekotv.app.ui.viewmodel.AppDestination.MOVIES,
+            "SERIES" to com.zuekotv.app.ui.viewmodel.AppDestination.SERIES,
+            "TV EN VIVO" to com.zuekotv.app.ui.viewmodel.AppDestination.LIVE_TV,
+            "AJUSTES" to com.zuekotv.app.ui.viewmodel.AppDestination.SETTINGS
+        )
     }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(52.dp)
-            .background(Color(0xE6070A14))
+            .height(if (isTv) 54.dp else 52.dp)
+            .background(Color(0xD8070A16))
     ) {
         Row(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = if (isTv) 18.dp else 12.dp),
+                .padding(horizontal = if (isTv) 24.dp else 12.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // Left: Saturn Icon + Logo + Current Section + Direct Search / Zueko AI Access
+            // 1. Left: Official ZUEKO TV Logo (100% Untouched) + Horizontal Navigation Tabs
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                modifier = Modifier.weight(1f, fill = false)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Icon(
-                    imageVector = ZuekoIcons.SaturnOrb,
-                    contentDescription = "Saturno ZUEKO TV",
-                    tint = ZuekoSky,
-                    modifier = Modifier.size(22.dp)
-                )
-
                 Image(
                     painter = painterResource(id = com.zuekotv.app.R.drawable.zueko_logo),
                     contentDescription = "ZUEKO TV",
                     contentScale = ContentScale.Fit,
-                    modifier = Modifier.height(28.dp)
+                    modifier = Modifier.height(if (isTv) 30.dp else 27.dp)
                 )
 
-                Box(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(ZuekoViolet.copy(alpha = 0.22f))
-                        .border(1.dp, ZuekoViolet.copy(alpha = 0.60f), RoundedCornerShape(50))
-                        .padding(horizontal = 10.dp, vertical = 3.dp)
-                ) {
-                    Text(
-                        text = sectionLabel,
-                        color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                if (isTv && onNavigateTab != null) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        topTabs.forEach { (tabLabel, dest) ->
+                            val isActive = currentDestination == dest ||
+                                (dest == com.zuekotv.app.ui.viewmodel.AppDestination.SERIES &&
+                                    currentDestination == com.zuekotv.app.ui.viewmodel.AppDestination.CINE_PRO)
+                            GlassFocusableCard(
+                                onClick = { onNavigateTab(dest) },
+                                selected = isActive,
+                                shape = RoundedCornerShape(50),
+                                focusScale = 1.04f
+                            ) { focused ->
+                                Text(
+                                    text = tabLabel,
+                                    color = if (isActive || focused) Color.White else com.zuekotv.app.ui.theme.ZuekoTextSecondary,
+                                    fontWeight = if (isActive || focused) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    fontSize = 10.5.sp,
+                                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .background(com.zuekotv.app.ui.theme.ZuekoViolet.copy(alpha = 0.22f))
+                            .border(1.dp, com.zuekotv.app.ui.theme.ZuekoViolet.copy(alpha = 0.60f), RoundedCornerShape(50))
+                            .padding(horizontal = 9.dp, vertical = 3.dp)
+                    ) {
+                        Text(
+                            text = sectionLabel,
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
+            }
 
+            // 2. Center: Pill Search Bar + Voice Mic
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(horizontal = 8.dp)
+            ) {
                 GlassFocusableCard(
                     onClick = onOpenZuekoAiSearch,
                     shape = RoundedCornerShape(50),
-                    focusScale = 1.04f
+                    focusScale = 1.03f
                 ) { isFocused ->
                     Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                        modifier = Modifier.padding(horizontal = if (isTv) 14.dp else 10.dp, vertical = 5.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
                             imageVector = ZuekoIcons.Sparkles,
-                            contentDescription = "Buscar / Zueko AI",
+                            contentDescription = "Buscar",
                             tint = if (isFocused) Color.White else ZuekoSky,
-                            modifier = Modifier.size(15.dp)
+                            modifier = Modifier.size(14.dp)
                         )
                         Text(
-                            text = if (isTv) "Buscar / Zueko AI" else "Zueko AI",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp,
-                            maxLines = 1
+                            text = if (isTv) "Buscar películas, series, canales o trama..." else "Buscar...",
+                            color = if (isFocused) Color.White else com.zuekotv.app.ui.theme.ZuekoTextSecondary,
+                            fontWeight = FontWeight.Medium,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -1179,84 +1150,132 @@ fun TopStatusBar(
                     icon = ZuekoIcons.Microphone,
                     contentDescription = "Búsqueda por voz",
                     tint = ZuekoSky,
-                    buttonSize = 32.dp,
-                    iconSize = 16.dp,
+                    buttonSize = 30.dp,
+                    iconSize = 15.dp,
                     onClick = onStartVoiceSearch
                 )
             }
 
-            Spacer(Modifier.width(8.dp))
-
-            // Right: Permanent Clean Capsule of Live Time, Date & Temperature (NEVER occluded)
+            // 3. Right: Quick `IA` Chip + Wallpaper Studio + Profile + Live Clock & Weather
             Row(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(50))
-                    .background(Color(0xDD0D1224))
-                    .border(
-                        width = 1.dp,
-                        brush = Brush.horizontalGradient(listOf(ZuekoViolet.copy(alpha = 0.55f), ZuekoSky.copy(alpha = 0.65f))),
-                        shape = RoundedCornerShape(50)
-                    )
-                    .padding(horizontal = 12.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                Text(
-                    text = timeText,
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    softWrap = false
-                )
-                Text(
-                    text = "·",
-                    color = ZuekoSky,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp
-                )
-                Text(
-                    text = dateText,
-                    color = ZuekoTextSecondary,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 11.5.sp,
-                    maxLines = 1,
-                    softWrap = false
-                )
-
-                if (weatherInfo != null) {
-                    Box(
+                // Quick `IA` Chip -> Opens unified Centro Zueko AI in 1 click
+                GlassFocusableCard(
+                    onClick = onOpenZuekoAiCenter,
+                    shape = RoundedCornerShape(50),
+                    focusScale = 1.06f
+                ) { isFocused ->
+                    Row(
                         modifier = Modifier
-                            .width(1.dp)
-                            .height(14.dp)
-                            .background(Color.White.copy(alpha = 0.22f))
-                    )
-                    val (wIcon, wTint) = when (weatherInfo.condition) {
-                        com.zuekotv.app.data.model.WeatherConditionKind.SUN -> ZuekoIcons.WeatherSun to com.zuekotv.app.ui.theme.ZuekoAmber
-                        com.zuekotv.app.data.model.WeatherConditionKind.NIGHT -> ZuekoIcons.WeatherNight to ZuekoViolet
-                        com.zuekotv.app.data.model.WeatherConditionKind.CLOUD -> ZuekoIcons.WeatherCloud to ZuekoSky
-                        com.zuekotv.app.data.model.WeatherConditionKind.RAIN -> ZuekoIcons.WeatherRain to com.zuekotv.app.ui.theme.ZuekoCyan
-                        com.zuekotv.app.data.model.WeatherConditionKind.SNOW -> ZuekoIcons.WeatherSnow to Color.White
+                            .background(
+                                Brush.horizontalGradient(
+                                    listOf(
+                                        com.zuekotv.app.ui.theme.ZuekoViolet.copy(alpha = if (isFocused) 0.85f else 0.48f),
+                                        com.zuekotv.app.ui.theme.ZuekoCyan.copy(alpha = if (isFocused) 0.85f else 0.42f)
+                                    )
+                                )
+                            )
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "🪐 IA",
+                            color = Color.White,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 11.5.sp
+                        )
                     }
-                    Icon(
-                        imageVector = wIcon,
-                        contentDescription = null,
-                        tint = wTint,
-                        modifier = Modifier.size(15.dp)
-                    )
-                    val tempCity = if (weatherInfo.city.isNotBlank() && isTv) {
-                        "${weatherInfo.temperatureC}°C · ${weatherInfo.city}"
-                    } else {
-                        "${weatherInfo.temperatureC}°C"
+                }
+
+                if (onOpenWallpaperStudio != null) {
+                    GlassFocusableCard(
+                        onClick = onOpenWallpaperStudio,
+                        shape = RoundedCornerShape(50),
+                        focusScale = 1.05f
+                    ) {
+                        Text(
+                            text = "🎨",
+                            fontSize = 12.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
                     }
+                }
+
+                if (onToggleProfileQuick != null) {
+                    GlassFocusableCard(
+                        onClick = onToggleProfileQuick,
+                        selected = isKidsProfile,
+                        shape = RoundedCornerShape(50),
+                        focusScale = 1.05f
+                    ) {
+                        Text(
+                            text = if (isKidsProfile) "🧸 Niños" else "👤",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.sp,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0xDD0D1224))
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.horizontalGradient(
+                                listOf(
+                                    com.zuekotv.app.ui.theme.ZuekoViolet.copy(alpha = 0.55f),
+                                    ZuekoSky.copy(alpha = 0.65f)
+                                )
+                            ),
+                            shape = RoundedCornerShape(50)
+                        )
+                        .padding(horizontal = 10.dp, vertical = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     Text(
-                        text = tempCity,
+                        text = timeText,
                         color = Color.White,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 12.5.sp,
                         maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                        softWrap = false
                     )
+
+                    if (weatherInfo != null) {
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(13.dp)
+                                .background(Color.White.copy(alpha = 0.22f))
+                        )
+                        val (wIcon, wTint) = when (weatherInfo.condition) {
+                            com.zuekotv.app.data.model.WeatherConditionKind.SUN -> ZuekoIcons.WeatherSun to com.zuekotv.app.ui.theme.ZuekoAmber
+                            com.zuekotv.app.data.model.WeatherConditionKind.NIGHT -> ZuekoIcons.WeatherNight to com.zuekotv.app.ui.theme.ZuekoViolet
+                            com.zuekotv.app.data.model.WeatherConditionKind.CLOUD -> ZuekoIcons.WeatherCloud to ZuekoSky
+                            com.zuekotv.app.data.model.WeatherConditionKind.RAIN -> ZuekoIcons.WeatherRain to com.zuekotv.app.ui.theme.ZuekoCyan
+                            com.zuekotv.app.data.model.WeatherConditionKind.SNOW -> ZuekoIcons.WeatherSnow to Color.White
+                        }
+                        Icon(
+                            imageVector = wIcon,
+                            contentDescription = null,
+                            tint = wTint,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = "${weatherInfo.temperatureC}°C",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 11.5.sp,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
@@ -1270,9 +1289,9 @@ fun TopStatusBar(
                 .background(
                     Brush.horizontalGradient(
                         listOf(
-                            ZuekoViolet.copy(alpha = 0.60f),
+                            com.zuekotv.app.ui.theme.ZuekoViolet.copy(alpha = 0.60f),
                             ZuekoSky.copy(alpha = 0.70f),
-                            ZuekoViolet.copy(alpha = 0.40f)
+                            com.zuekotv.app.ui.theme.ZuekoViolet.copy(alpha = 0.40f)
                         )
                     )
                 )

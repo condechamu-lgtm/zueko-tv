@@ -1347,8 +1347,8 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(18, BuildConfig.VERSION_CODE)
-        assertEquals("1.3.1", BuildConfig.VERSION_NAME)
+        assertEquals(19, BuildConfig.VERSION_CODE)
+        assertEquals("1.4.0", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
             ?: java.io.File("app/signing/zueko-fixed.jks")
@@ -2248,5 +2248,319 @@ class ZuekoEngineUnitTest {
         assertTrue(rules.contains("-keep @androidx.room.Entity class * { *; }"))
         assertTrue(rules.contains("-keep @androidx.room.Dao class * { *; }"))
         assertTrue(rules.contains("-keep interface kotlin.jvm.internal.FunctionBase { *; }"))
+        assertTrue(rules.contains("-keep class com.frostwire.** { *; }"))
+        assertTrue(rules.contains("-keep class org.libtorrent4j.** { *; }"))
+        assertTrue(rules.contains("-keep class com.zuekotv.app.data.model.WallpaperTransformConfig { *; }"))
+        assertTrue(rules.contains("-keepattributes Signature, InnerClasses, EnclosingMethod, RuntimeVisibleAnnotations"))
+    }
+
+    // --- v1.4.0 PRO: Multi-Block IPTV, Strict Isolation, Player Handoff, Orbital Spin, Contextual Roulette & GPU Wallpaper Studio ---
+
+    private fun readRepoPlaylist(fileName: String): String {
+        val f = listOf("../playlists/$fileName", "playlists/$fileName")
+            .map { java.io.File(it) }
+            .first { it.exists() }
+        return f.readText(Charsets.UTF_8)
+    }
+
+    @Test
+    fun v140_multiBlockIptv_parsesRepoPlaylists_groupsSignals_filtersByCountryAndGenre_andExpiresDeadUrlCacheAt6h() {
+        val engine = com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine
+        val blockCo = com.zuekotv.app.data.live.IptvLiveBlock.COLOMBIA
+        val blockLatam = com.zuekotv.app.data.live.IptvLiveBlock.LATAM
+        val blockPrem = com.zuekotv.app.data.live.IptvLiveBlock.PREMIUM_CUSTOM
+
+        // 1) Parse all 3 repository M3U playlists
+        val coGrouped = engine.groupBlockChannels(
+            blockCo,
+            listOf(engine.parseM3uForBlock(readRepoPlaylist("colombia-default.m3u"), blockCo, "repo-co", 0))
+        )
+        val latamGrouped = engine.groupBlockChannels(
+            blockLatam,
+            listOf(engine.parseM3uForBlock(readRepoPlaylist("latam-default.m3u"), blockLatam, "repo-latam", 0))
+        )
+        val premRawText = readRepoPlaylist("premium-custom.m3u")
+        val premGrouped = engine.groupBlockChannels(
+            blockPrem,
+            listOf(engine.parseM3uForBlock(premRawText, blockPrem, "repo-prem", 0))
+        )
+
+        assertTrue("TV Colombia repo playlist must parse clean channels", coGrouped.size >= 15)
+        assertTrue("TV Latina repo playlist must parse multi-country channels", latamGrouped.size >= 8)
+        assertTrue("TV Premium repo playlist must parse curated channels", premGrouped.size >= 4)
+        assertTrue(premRawText.contains("Cine y Series"))
+        assertTrue(premRawText.contains("Deportes"))
+        assertTrue(premRawText.contains("Documentales / Ciencia"))
+        assertTrue(premRawText.contains("Infantil"))
+
+        // 2) Multi-signal grouping (Señal 1 / 2 / 3) + #EXTVLCOPT null-safe parsing + >5s failover PlaybackRequest
+        val multiSrcA = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="Telefe.ar" group-title="Noticias",Telefe Noticias (1080p)
+            #EXTVLCOPT:http-referrer=https://telefe.example.ar/
+            #EXTVLCOPT:http-user-agent=
+            https://cdn1.example.ar/telefe1080.m3u8
+        """.trimIndent()
+        val multiSrcB = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="Telefe.ar" group-title="Noticias",Telefe Noticias (720p)
+            https://cdn2.example.ar/telefe720.m3u8
+            #EXTINF:-1 tvg-id="Telefe.ar" group-title="Noticias",Telefe Noticias SD
+            https://cdn3.example.ar/telefe480.m3u8
+        """.trimIndent()
+        val groupedMulti = engine.groupBlockChannels(
+            blockLatam,
+            listOf(
+                engine.parseM3uForBlock(multiSrcA, blockLatam, "iptv-org", 1),
+                engine.parseM3uForBlock(multiSrcB, blockLatam, "m3u.cl", 2)
+            )
+        )
+        assertEquals(1, groupedMulti.size)
+        val telefe = groupedMulti.single()
+        assertEquals(3, telefe.signals.size)
+        assertEquals("AR", telefe.countryCode)
+        assertEquals(com.zuekotv.app.data.live.IptvGenreFilter.NOTICIAS, telefe.genre)
+        assertEquals("https://telefe.example.ar/", telefe.signals.first().referrer)
+
+        val playReq = engine.toPlaybackRequest(telefe, preferredSignalIndex = 0, channelNumber = 1)!!
+        assertEquals(3, playReq.streamQueue.size)
+        assertEquals(5_000L, playReq.silentFailoverMs)
+        assertTrue(playReq.isMultiSignalLive)
+
+        // 3) 1-Tap combinable Country + Genre filtering
+        val mxNews = engine.filterChannels(
+            channels = latamGrouped + telefe,
+            country = com.zuekotv.app.data.live.IptvCountryFilter.AR,
+            genre = com.zuekotv.app.data.live.IptvGenreFilter.NOTICIAS,
+            onlyActive = true
+        )
+        assertTrue(mxNews.any { it.key == telefe.key })
+        assertTrue(mxNews.all { it.countryCode == "AR" && it.genre == com.zuekotv.app.data.live.IptvGenreFilter.NOTICIAS })
+
+        // 4) 6-Hour Dead-URL Cache TTL + Snapshot JSON persistence
+        val t0 = 1_750_000_000_000L
+        val deadUrl = "https://cdn1.example.ar/telefe1080.m3u8"
+        val recorded = engine.recordDeadUrl(emptyMap(), deadUrl, nowMs = t0)
+        assertEquals(1, engine.pruneExpiredDeadUrls(recorded, nowMs = t0 + 3L * 3600_000L).size)
+        assertEquals(0, engine.pruneExpiredDeadUrls(recorded, nowMs = t0 + engine.DEAD_URL_CACHE_TTL_MS + 1_000L).size)
+
+        val snap = com.zuekotv.app.data.live.MultiBlockIptvSnapshot(
+            colombiaChannels = coGrouped.take(3),
+            latamChannels = listOf(telefe),
+            premiumChannels = premGrouped.take(2),
+            deadUrlTimestamps = recorded,
+            favoriteKeys = setOf(telefe.key),
+            savedAtMs = t0
+        )
+        val restored = engine.decodeSnapshot(engine.encodeSnapshot(snap), nowMs = t0 + 60_000L)!!
+        assertEquals(3, restored.colombiaChannels.size)
+        assertEquals(1, restored.latamChannels.size)
+        assertEquals(2, restored.premiumChannels.size)
+        assertTrue(telefe.key in restored.favoriteKeys)
+        assertEquals(1, restored.deadUrlTimestamps.size)
+    }
+
+    @Test
+    fun v140_strictM3uVsStremioIsolation_blocksAllTripleIptvBlocksFromStremioRowsHeroAndTodayPicks() {
+        val guard = com.zuekotv.app.util.StremioM3uSeparationGuard
+        val pureMovie = com.zuekotv.app.data.model.VodCatalogCardItem(
+            id = "tt15239678",
+            imdbId = "tt15239678",
+            rawCatalogType = "movie",
+            mediaType = MediaType.MOVIE,
+            title = "Dune: Parte Dos",
+            posterUrl = "https://img/dune2.jpg"
+        )
+        val leakedCo = pureMovie.copy(id = "co_tv_caracol", imdbId = "", rawCatalogType = "colombia_live")
+        val leakedLatam = pureMovie.copy(id = "latam_tv_telefe", imdbId = "", rawCatalogType = "iptv_latam")
+        val leakedPrem = pureMovie.copy(id = "prem_tv_cine", imdbId = "", rawCatalogType = "iptv_premium")
+        val leakedLive = pureMovie.copy(id = "live_m3u_1", imdbId = "", mediaType = MediaType.LIVE)
+
+        val cleaned = guard.enforcePureStremioCards(listOf(pureMovie, leakedCo, leakedLatam, leakedPrem, leakedLive))
+        assertEquals(listOf(pureMovie), cleaned)
+    }
+
+    @Test
+    fun v140_playerViewHandoffCoordinator_guaranteesSingleSurfaceAttachment_andDetachesBeforeRelease() {
+        val events = mutableListOf<String>()
+        val coordinator = com.zuekotv.app.ui.player.PlayerViewHandoffCoordinator<String>(
+            onDetach = { view -> events.add("detach:$view") }
+        )
+
+        val surfaceFullscreen = "PlayerView_Fullscreen"
+        val surfaceMini = "PlayerView_Mini"
+
+        // Attach fullscreen surface
+        coordinator.bind(surfaceFullscreen) { view -> events.add("attach:$view") }
+        assertEquals(1, coordinator.activeAttachmentCount)
+        assertEquals(surfaceFullscreen, coordinator.currentView())
+
+        // Handoff to Mini surface MUST detach Fullscreen BEFORE attaching Mini (never 2 surfaces attached!)
+        coordinator.bind(surfaceMini) { view ->
+            assertEquals("Old surface must be detached before new surface attaches", 0, coordinator.activeAttachmentCount)
+            events.add("attach:$view")
+        }
+        assertEquals(1, coordinator.activeAttachmentCount)
+        assertEquals(1, coordinator.handoffOperations)
+        assertEquals(
+            listOf("attach:PlayerView_Fullscreen", "detach:PlayerView_Fullscreen", "attach:PlayerView_Mini"),
+            events
+        )
+
+        // Detach all before ExoPlayer.release()
+        coordinator.detachAll()
+        assertEquals(0, coordinator.activeAttachmentCount)
+        assertEquals(null, coordinator.currentView())
+        assertEquals("detach:PlayerView_Mini", events.last())
+    }
+
+    @Test
+    fun v140_infiniteOrbitalCarouselMath_wrapsPositiveAndNegativeSteps_andProjectsFrontDepth() {
+        val math = com.zuekotv.app.ui.components.OrbitalCarouselMath
+        assertEquals(0, math.wrapIndex(0, 7))
+        assertEquals(6, math.wrapIndex(-1, 7))
+        assertEquals(6, math.wrapIndex(-8, 7))
+        assertEquals(3, math.wrapIndex(17, 7))
+
+        val front = math.computePlanetDepth(0f, visibleRingSlots = 7)
+        val side = math.computePlanetDepth(1.5f, visibleRingSlots = 7)
+        val back = math.computePlanetDepth(3.5f, visibleRingSlots = 7)
+
+        assertTrue(front.isFront)
+        assertFalse(side.isFront)
+        assertTrue(front.scale > side.scale && side.scale > back.scale)
+        assertTrue(front.alpha > side.alpha && side.alpha >= back.alpha)
+        assertTrue(front.zIndex > side.zIndex && side.zIndex > back.zIndex)
+    }
+
+    @Test
+    fun v140_contextualRouletteEngine_strictlyAdaptsPoolToHomeMoviesSeriesAndLiveM3uZapping() {
+        val roulette = com.zuekotv.app.ui.components.ContextualRouletteEngine
+        val ctxEnum = com.zuekotv.app.ui.components.RouletteScreenContext::class
+
+        assertEquals(
+            com.zuekotv.app.ui.components.RouletteScreenContext.HOME,
+            roulette.resolveContextForDestination(com.zuekotv.app.ui.viewmodel.AppDestination.HOME)
+        )
+        assertEquals(
+            com.zuekotv.app.ui.components.RouletteScreenContext.MOVIES,
+            roulette.resolveContextForDestination(com.zuekotv.app.ui.viewmodel.AppDestination.MOVIES)
+        )
+        assertEquals(
+            com.zuekotv.app.ui.components.RouletteScreenContext.SERIES,
+            roulette.resolveContextForDestination(com.zuekotv.app.ui.viewmodel.AppDestination.SERIES)
+        )
+        assertEquals(
+            com.zuekotv.app.ui.components.RouletteScreenContext.LIVE_M3U,
+            roulette.resolveContextForDestination(com.zuekotv.app.ui.viewmodel.AppDestination.LIVE_TV)
+        )
+
+        val movie = com.zuekotv.app.data.model.VodCatalogCardItem(
+            id = "tt0816692", imdbId = "tt0816692", rawCatalogType = "movie",
+            mediaType = MediaType.MOVIE, title = "Interstellar", posterUrl = ""
+        )
+        val series = com.zuekotv.app.data.model.VodCatalogCardItem(
+            id = "tt0903747", imdbId = "tt0903747", rawCatalogType = "series",
+            mediaType = MediaType.SERIES, title = "Breaking Bad", posterUrl = ""
+        )
+        val activeChannel = com.zuekotv.app.data.live.MultiBlockChannel(
+            key = "co_tv_caracol",
+            block = com.zuekotv.app.data.live.IptvLiveBlock.COLOMBIA,
+            name = "Caracol TV",
+            logoUrl = "",
+            groupTitle = "General",
+            countryCode = "CO",
+            genre = com.zuekotv.app.data.live.IptvGenreFilter.ENTRETENIMIENTO,
+            signals = listOf(
+                com.zuekotv.app.data.live.MultiBlockSignal(
+                    url = "https://live.example.co/caracol.m3u8",
+                    userAgent = "Mozilla/5.0",
+                    referrer = "",
+                    sourceLabel = "iptv-org",
+                    sourcePriority = 1,
+                    qualityRank = 1080,
+                    qualityLabel = "FHD",
+                    isDead = false
+                )
+            )
+        )
+        val deadChannel = activeChannel.copy(
+            key = "co_tv_dead",
+            name = "Canal Caído",
+            signals = listOf(activeChannel.signals.first().copy(isDead = true))
+        )
+
+        val poolStremio = listOf(movie, series)
+        val poolLive = listOf(activeChannel, deadChannel)
+
+        val homeCands = roulette.buildContextualCandidates(com.zuekotv.app.ui.components.RouletteScreenContext.HOME, poolStremio, poolLive)
+        assertEquals(2, homeCands.size)
+        assertTrue(homeCands.none { it.isLiveChannel })
+
+        val movieCands = roulette.buildContextualCandidates(com.zuekotv.app.ui.components.RouletteScreenContext.MOVIES, poolStremio, poolLive)
+        assertEquals(1, movieCands.size)
+        assertEquals("Interstellar", movieCands.single().title)
+
+        val seriesCands = roulette.buildContextualCandidates(com.zuekotv.app.ui.components.RouletteScreenContext.SERIES, poolStremio, poolLive)
+        assertEquals(1, seriesCands.size)
+        assertEquals("Breaking Bad", seriesCands.single().title)
+
+        val liveCands = roulette.buildContextualCandidates(com.zuekotv.app.ui.components.RouletteScreenContext.LIVE_M3U, poolStremio, poolLive)
+        assertEquals(1, liveCands.size)
+        assertTrue(liveCands.single().isLiveChannel)
+        assertEquals("Caracol TV", liveCands.single().title)
+        assertTrue(ctxEnum.simpleName == "RouletteScreenContext")
+    }
+
+    @Test
+    fun v140_wallpaperTransformConfig_clampsGpuBounds_andPersistsPerStyleBindings() {
+        val raw = com.zuekotv.app.data.model.WallpaperTransformConfig(
+            zoom = 9.5f,
+            offsetX = -999f,
+            offsetY = 999f,
+            flipHorizontal = true,
+            flipVertical = false,
+            rotationDegrees = -45f,
+            fitMode = com.zuekotv.app.data.model.WallpaperFitMode.FIT,
+            veilDarkness = 0.01f,
+            sideVignette = true
+        )
+        val clamped = raw.clamped()
+        assertEquals(3.0f, clamped.zoom, 0.001f)
+        assertEquals(315f, clamped.rotationDegrees, 0.001f)
+        assertEquals(0.15f, clamped.veilDarkness, 0.001f)
+        assertTrue(clamped.flipHorizontal)
+        assertEquals(com.zuekotv.app.data.model.WallpaperFitMode.FIT, clamped.fitMode)
+
+        val lowZoomHighVeil = com.zuekotv.app.data.model.WallpaperTransformConfig(
+            zoom = 0.1f,
+            veilDarkness = 0.99f,
+            rotationDegrees = 450f
+        ).clamped()
+        assertEquals(0.5f, lowZoomHighVeil.zoom, 0.001f)
+        assertEquals(0.85f, lowZoomHighVeil.veilDarkness, 0.001f)
+        assertEquals(90f, lowZoomHighVeil.rotationDegrees, 0.001f)
+
+        // JSON map round-trip for transforms & per-style bindings (preserving custom image path)
+        val mapJson = com.zuekotv.app.data.model.WallpaperTransformConfig.encodeMap(
+            mapOf("FLUID_WAVES_SATURN_CUSTOM_IMAGE" to clamped)
+        )
+        val decodedMap = com.zuekotv.app.data.model.WallpaperTransformConfig.decodeMap(mapJson)
+        assertEquals(clamped, decodedMap["FLUID_WAVES_SATURN_CUSTOM_IMAGE"])
+
+        val bindingMap = mapOf(
+            com.zuekotv.app.data.model.WallpaperVisualStyle.FLUID_WAVES_SATURN to
+                com.zuekotv.app.data.model.StyleWallpaperBinding(
+                    sourceKind = com.zuekotv.app.data.model.StyleWallpaperSourceKind.CUSTOM_IMAGE,
+                    customImagePath = "/data/user/0/com.zuekotv.app/files/my_custom_saturn.webp"
+                )
+        )
+        val restoredBindings = com.zuekotv.app.data.model.StyleWallpaperBinding.decodeMap(
+            com.zuekotv.app.data.model.StyleWallpaperBinding.encodeMap(bindingMap)
+        )
+        assertEquals(
+            "/data/user/0/com.zuekotv.app/files/my_custom_saturn.webp",
+            restoredBindings[com.zuekotv.app.data.model.WallpaperVisualStyle.FLUID_WAVES_SATURN]?.customImagePath
+        )
     }
 }

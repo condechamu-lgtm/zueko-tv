@@ -64,6 +64,7 @@ class ZuekoRepository(private val context: Context) {
     val appUpdater = AppUpdater(context, httpClient)
     val weatherService = WeatherService(httpClient)
     val backupManager = BackupManager(dao, settingsRepo)
+    val multiBlockIptvRepo = com.zuekotv.app.data.live.ZuekoMultiBlockIptvRepository(context, httpClient)
 
     // --- Reactive Flows ---
     val sourcesFlow: Flow<List<PlaylistSourceEntity>> = dao.observeSources()

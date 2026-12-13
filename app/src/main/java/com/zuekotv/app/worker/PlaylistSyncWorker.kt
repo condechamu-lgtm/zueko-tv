@@ -9,6 +9,7 @@ import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
 import com.zuekotv.app.ZuekoApplication
+import kotlinx.coroutines.flow.firstOrNull
 import java.util.concurrent.TimeUnit
 
 class PlaylistSyncWorker(
@@ -21,6 +22,11 @@ class PlaylistSyncWorker(
             val app = applicationContext as? ZuekoApplication
             val repo = app?.repository ?: return Result.success()
             repo.syncDueSources(onStartup = false)
+            runCatching {
+                val extUrls = repo.settingsRepo.settingsFlow.firstOrNull()
+                    ?.externalPremiumM3uUrls.orEmpty()
+                repo.multiBlockIptvRepo.refreshAllBlocks(externalPremiumUrls = extUrls)
+            }
             Result.success()
         }.getOrDefault(Result.retry())
     }

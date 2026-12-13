@@ -15,15 +15,16 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed as lazyListItemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
-import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -44,17 +45,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.zuekotv.app.data.local.MediaItemEntity
+import com.zuekotv.app.data.local.VodWatchlistEntity
 import com.zuekotv.app.data.model.MediaType
 import com.zuekotv.app.data.model.MoviesGridFilterChip
 import com.zuekotv.app.data.model.RemakeSpotlightItem
 import com.zuekotv.app.data.model.UpcomingReleaseItem
 import com.zuekotv.app.data.model.VodCatalogCardItem
 import com.zuekotv.app.data.model.VodCatalogRow
+import com.zuekotv.app.ui.components.DynamicStremioHeroBanner
+import com.zuekotv.app.ui.components.FluidWaveCatalogRow
 import com.zuekotv.app.ui.components.GlassFilterChip
 import com.zuekotv.app.ui.components.GlassFocusableCard
 import com.zuekotv.app.ui.components.GlassIconButton
 import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.MediaArtwork
+import com.zuekotv.app.ui.components.SaturnOrbitLoader
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoAmber
 import com.zuekotv.app.ui.theme.ZuekoSky
@@ -63,12 +68,10 @@ import com.zuekotv.app.util.ZuekoTasteEngine
 import kotlinx.coroutines.delay
 
 /**
- * Clean & Spacious "Películas" Screen (v1.2.1):
- * - Zero giant banners covering posters.
- * - Top: compact 1-line horizontal filter bar (Estrenos, Top del Año, Top del Mes, Remakes, Por Estrenar, Géneros).
- * - Below (85%+ of the screen): clean `LazyVerticalGrid` of full `2:3` posters (`ContentScale.Crop`, `RGB_565`)
- *   with generous spacing and Title + Year + Score (`★`) cleanly below each poster (zero text or buttons on top of artwork).
- * - Full Android TV D-Pad `FocusRequester` + `focusGroup()` support.
+ * v1.4.0 PRO "Películas" Screen:
+ * - Default mode (`🌊 Ondas 3 Filas`, Image 2): Dynamic Stremio Hero Banner updating on D-Pad focus
+ *   (▶ Reproducir | ⚡ Mejor URL IA | + Mi Lista) + 3+ Fluid Wave Stremio catalog rows with neon borders.
+ * - Optional mode (`▦ Cuadrícula`): 7-column clean poster grid on Android TV / 3-column on Mobile.
  */
 @Composable
 fun MoviesCleanGridScreen(
@@ -83,10 +86,14 @@ fun MoviesCleanGridScreen(
     onOpenVodCard: (VodCatalogCardItem) -> Unit,
     onOpenUpcomingTrailerOrSheet: (UpcomingReleaseItem) -> Unit,
     onFilterSelected: (MoviesGridFilterChip) -> Unit = {},
+    vodWatchlist: List<VodWatchlistEntity> = emptyList(),
+    onPlayVodBestUrlAi: (VodCatalogCardItem) -> Unit = onOpenVodCard,
+    onToggleVodMyList: (VodCatalogCardItem) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val isTv = LocalIsTvDevice.current
     var activeFilter by rememberSaveable { mutableStateOf(MoviesGridFilterChip.RECENT_RELEASES) }
+    var useFluidWavesMode by rememberSaveable { mutableStateOf(true) }
     val firstCardFocus = remember { FocusRequester() }
 
     LaunchedEffect(activeFilter) {
@@ -159,10 +166,52 @@ fun MoviesCleanGridScreen(
         upcomingReleases.associateBy { it.id }
     }
 
-    LaunchedEffect(activeFilter, filteredItems.isNotEmpty()) {
-        if (isTv && filteredItems.isNotEmpty()) {
+    var focusedMovieCard by remember(filteredItems.firstOrNull()?.effectiveId) {
+        mutableStateOf(filteredItems.firstOrNull())
+    }
+
+    val waveRows = remember(activeFilter, pureRows, filteredItems) {
+        val baseRows = if (activeFilter == MoviesGridFilterChip.RECENT_RELEASES && pureRows.isNotEmpty()) {
+            pureRows.filter { it.items.isNotEmpty() }
+        } else {
+            emptyList()
+        }
+        if (baseRows.size >= 3) {
+            baseRows
+        } else if (filteredItems.isEmpty()) {
+            emptyList()
+        } else {
+            val chunkSize = ((filteredItems.size + 2) / 3).coerceAtLeast(6)
+            val chunks = filteredItems.chunked(chunkSize)
+            val rowLabels = listOf(
+                "${activeFilter.label} • Destacados en Onda",
+                "${activeFilter.label} • Selección Cine PRO",
+                "${activeFilter.label} • Más Recomendados"
+            )
+            chunks.mapIndexed { idx, slice ->
+                VodCatalogRow(
+                    rowId = "mov_wave_${activeFilter.name}_$idx",
+                    title = rowLabels.getOrElse(idx) { "${activeFilter.label} • Fila ${idx + 1}" },
+                    items = slice,
+                    addonName = "STREMIO CINE"
+                )
+            }
+        }
+    }
+
+    LaunchedEffect(activeFilter, filteredItems.isNotEmpty(), useFluidWavesMode) {
+        if (isTv && !useFluidWavesMode && filteredItems.isNotEmpty()) {
             delay(80L)
             runCatching { firstCardFocus.requestFocus() }
+        }
+    }
+
+    val openCardOrUpcoming: (VodCatalogCardItem) -> Unit = { card ->
+        val upcoming = upcomingById[card.id]
+        if (activeFilter == MoviesGridFilterChip.UPCOMING && upcoming != null) {
+            onOpenUpcomingTrailerOrSheet(upcoming)
+        } else {
+            onOpenVodCard(card)
         }
     }
 
@@ -175,7 +224,7 @@ fun MoviesCleanGridScreen(
             ),
         verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 10.dp)
     ) {
-        // 1. Slim Single-Line Filter Bar (height = 34.dp on TV, zero giant banners or dead space)
+        // 1. Slim Single-Line Filter Bar + Image 2 Fluid Waves Toggle
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -203,6 +252,12 @@ fun MoviesCleanGridScreen(
                 }
             }
 
+            GlassFilterChip(
+                label = if (useFluidWavesMode) "🌊 Ondas 3 Filas" else "▦ Cuadrícula",
+                selected = useFluidWavesMode,
+                onClick = { useFluidWavesMode = !useFluidWavesMode }
+            )
+
             Text(
                 text = "${filteredItems.size}",
                 color = ZuekoSky,
@@ -221,14 +276,14 @@ fun MoviesCleanGridScreen(
             )
         }
 
-        // 2. Multi-Row Dense Grid: 7 columns on Android TV (3+ full rows visible at once), 3 columns on Mobile
+        // 2. Content Body: Image 2 Fluid Waves 3-Row (Default) or 7-Column Clean Poster Grid
         if (isLoadingCatalog && filteredItems.isEmpty()) {
             Box(modifier = Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    CircularProgressIndicator(color = ZuekoSky, modifier = Modifier.size(24.dp), strokeWidth = 2.5.dp)
+                    SaturnOrbitLoader(size = 28.dp)
                     Text("Cargando catálogo de películas...", color = Color.White, fontSize = 13.sp)
                 }
             }
@@ -240,6 +295,59 @@ fun MoviesCleanGridScreen(
                         color = ZuekoTextSecondary,
                         fontSize = 13.sp,
                         modifier = Modifier.padding(18.dp)
+                    )
+                }
+            }
+        } else if (useFluidWavesMode) {
+            val heroTarget = focusedMovieCard ?: filteredItems.firstOrNull()
+            val heroInWatchlist = remember(heroTarget?.effectiveId, vodWatchlist) {
+                val id = heroTarget?.imdbId?.ifBlank { heroTarget.effectiveId }.orEmpty()
+                id.isNotBlank() && vodWatchlist.any { it.imdbId == id }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentPadding = PaddingValues(
+                    start = 4.dp,
+                    end = 4.dp,
+                    top = 2.dp,
+                    bottom = if (isTv) 22.dp else 90.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 14.dp)
+            ) {
+                if (heroTarget != null) {
+                    item(key = "movies_dynamic_hero") {
+                        DynamicStremioHeroBanner(
+                            focusedCard = heroTarget,
+                            isInWatchlist = heroInWatchlist,
+                            onPlayNow = openCardOrUpcoming,
+                            onPlayBestUrlAi = { card ->
+                                val upcoming = upcomingById[card.id]
+                                if (activeFilter == MoviesGridFilterChip.UPCOMING && upcoming != null) {
+                                    onOpenUpcomingTrailerOrSheet(upcoming)
+                                } else {
+                                    onPlayVodBestUrlAi(card)
+                                }
+                            },
+                            onToggleMyList = onToggleVodMyList
+                        )
+                    }
+                }
+
+                lazyListItemsIndexed(
+                    items = waveRows,
+                    key = { _, row -> "mov_fluid_wave_${row.rowId}" }
+                ) { rowIdx, row ->
+                    FluidWaveCatalogRow(
+                        title = row.title,
+                        badge = row.addonName.ifBlank { "PELÍCULAS STREMIO" },
+                        items = row.items,
+                        rowIndex = rowIdx,
+                        isTv = isTv,
+                        onFocusedCard = { focusedMovieCard = it },
+                        onOpenCard = openCardOrUpcoming
                     )
                 }
             }
@@ -290,14 +398,7 @@ fun MoviesCleanGridScreen(
                             card.genre.takeIf { it.isNotBlank() }
                         ).joinToString(" • ").ifBlank { "Cine" },
                         modifier = if (index == 0) Modifier.focusRequester(firstCardFocus) else Modifier,
-                        onClick = {
-                            val upcoming = upcomingById[card.id]
-                            if (activeFilter == MoviesGridFilterChip.UPCOMING && upcoming != null) {
-                                onOpenUpcomingTrailerOrSheet(upcoming)
-                            } else {
-                                onOpenVodCard(card)
-                            }
-                        }
+                        onClick = { openCardOrUpcoming(card) }
                     )
                 }
             }

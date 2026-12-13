@@ -80,7 +80,14 @@ data class AppSettingsState(
     val cachedWeatherCondition: WeatherConditionKind = WeatherConditionKind.SUN,
     val cachedWeatherFetchedAtMs: Long = 0L,
     val cachedTodayForYouKey: String = "",
-    val cachedTodayForYouJson: String = ""
+    val cachedTodayForYouJson: String = "",
+    // v1.4.0 PRO: Hybrid 5-Image visual style, per-style wallpapers, GPU WallpaperTransformConfig & external Premium M3U URLs
+    val homeVisualStyleMode: com.zuekotv.app.data.model.HomeVisualStyleMode =
+        com.zuekotv.app.data.model.HomeVisualStyleMode.HYBRID_ORBIT_WAVES,
+    val useGlobalFixedWallpaper: Boolean = false,
+    val perStyleWallpaperBindingsJson: String = "",
+    val wallpaperTransformsJson: String = "",
+    val externalPremiumM3uUrls: List<String> = emptyList()
 ) {
     companion object {
         const val DEFAULT_GROQ_MODEL = "openai/gpt-oss-120b"
@@ -92,6 +99,23 @@ data class AppSettingsState(
     val isSynopsisTranslateReady: Boolean get() = isGroqReady && groqAutoTranslateSynopsis
     val isSmartSearchReady: Boolean get() = isGroqReady && groqSmartSearchEnabled
     val isStreamAssistantReady: Boolean get() = isGroqReady && groqStreamAssistantEnabled
+
+    fun resolveBindingForStyle(
+        style: com.zuekotv.app.data.model.WallpaperVisualStyle
+    ): com.zuekotv.app.data.model.StyleWallpaperBinding {
+        return com.zuekotv.app.data.model.StyleWallpaperBinding.decodeMap(perStyleWallpaperBindingsJson)[style]
+            ?: com.zuekotv.app.data.model.StyleWallpaperBinding()
+    }
+
+    fun resolveTransformForKey(key: String): com.zuekotv.app.data.model.WallpaperTransformConfig {
+        val map = com.zuekotv.app.data.model.WallpaperTransformConfig.decodeMap(wallpaperTransformsJson)
+        return map[key] ?: map["GLOBAL"] ?: com.zuekotv.app.data.model.WallpaperTransformConfig(
+            veilDarkness = backgroundDim.coerceIn(
+                com.zuekotv.app.data.model.WallpaperTransformConfig.MIN_VEIL,
+                com.zuekotv.app.data.model.WallpaperTransformConfig.MAX_VEIL
+            )
+        )
+    }
 
     val persistedWeatherInfo: WeatherInfo?
         get() = cachedWeatherTempC?.let { temp ->
@@ -161,6 +185,11 @@ class AppSettingsRepository(private val context: Context) {
         val WEATHER_FETCHED_AT = longPreferencesKey("weather_fetched_at")
         val TODAY_FOR_YOU_KEY = stringPreferencesKey("today_for_you_key_v121")
         val TODAY_FOR_YOU_JSON = stringPreferencesKey("today_for_you_json_v121")
+        val HOME_VISUAL_STYLE_MODE = stringPreferencesKey("home_visual_style_mode_v140")
+        val USE_GLOBAL_FIXED_WALLPAPER = booleanPreferencesKey("use_global_fixed_wallpaper_v140")
+        val PER_STYLE_WALLPAPER_BINDINGS = stringPreferencesKey("per_style_wallpaper_bindings_v140")
+        val WALLPAPER_TRANSFORMS_JSON = stringPreferencesKey("wallpaper_transforms_json_v140")
+        val EXTERNAL_PREMIUM_M3U_URLS = stringPreferencesKey("external_premium_m3u_urls_v140")
     }
 
     val settingsFlow: Flow<AppSettingsState> = context.dataStore.data.map { prefs ->
@@ -238,6 +267,19 @@ class AppSettingsRepository(private val context: Context) {
         val weatherCond = runCatching { WeatherConditionKind.valueOf(weatherCondName) }
             .getOrDefault(WeatherConditionKind.SUN)
 
+        val homeStyleName = prefs[Keys.HOME_VISUAL_STYLE_MODE]
+            ?: com.zuekotv.app.data.model.HomeVisualStyleMode.HYBRID_ORBIT_WAVES.name
+        val homeStyleMode = runCatching {
+            com.zuekotv.app.data.model.HomeVisualStyleMode.valueOf(homeStyleName)
+        }.getOrDefault(com.zuekotv.app.data.model.HomeVisualStyleMode.HYBRID_ORBIT_WAVES)
+
+        val rawExtPrem = prefs[Keys.EXTERNAL_PREMIUM_M3U_URLS]?.trim().orEmpty()
+        val extPremList = if (rawExtPrem.isBlank()) {
+            emptyList()
+        } else {
+            rawExtPrem.split("\n").map { it.trim() }.filter { it.startsWith("http", ignoreCase = true) }.distinct()
+        }
+
         AppSettingsState(
             isLoaded = true,
             deviceUiMode = uiMode,
@@ -289,12 +331,86 @@ class AppSettingsRepository(private val context: Context) {
             cachedWeatherCondition = weatherCond,
             cachedWeatherFetchedAtMs = prefs[Keys.WEATHER_FETCHED_AT] ?: 0L,
             cachedTodayForYouKey = prefs[Keys.TODAY_FOR_YOU_KEY] ?: "",
-            cachedTodayForYouJson = prefs[Keys.TODAY_FOR_YOU_JSON] ?: ""
+            cachedTodayForYouJson = prefs[Keys.TODAY_FOR_YOU_JSON] ?: "",
+            homeVisualStyleMode = homeStyleMode,
+            useGlobalFixedWallpaper = prefs[Keys.USE_GLOBAL_FIXED_WALLPAPER] ?: false,
+            perStyleWallpaperBindingsJson = prefs[Keys.PER_STYLE_WALLPAPER_BINDINGS] ?: "",
+            wallpaperTransformsJson = prefs[Keys.WALLPAPER_TRANSFORMS_JSON] ?: "",
+            externalPremiumM3uUrls = extPremList
         )
     }
 
     suspend fun setDeviceUiMode(mode: DeviceUiMode) {
         context.dataStore.edit { it[Keys.DEVICE_UI_MODE] = mode.name }
+    }
+
+    suspend fun setHomeVisualStyleMode(mode: com.zuekotv.app.data.model.HomeVisualStyleMode) {
+        context.dataStore.edit { it[Keys.HOME_VISUAL_STYLE_MODE] = mode.name }
+    }
+
+    suspend fun setUseGlobalFixedWallpaper(useGlobal: Boolean) {
+        context.dataStore.edit { it[Keys.USE_GLOBAL_FIXED_WALLPAPER] = useGlobal }
+    }
+
+    suspend fun saveStyleWallpaperBinding(
+        style: com.zuekotv.app.data.model.WallpaperVisualStyle,
+        binding: com.zuekotv.app.data.model.StyleWallpaperBinding
+    ) {
+        context.dataStore.edit { prefs ->
+            val current = com.zuekotv.app.data.model.StyleWallpaperBinding.decodeMap(
+                prefs[Keys.PER_STYLE_WALLPAPER_BINDINGS].orEmpty()
+            ).toMutableMap()
+            current[style] = binding
+            prefs[Keys.PER_STYLE_WALLPAPER_BINDINGS] =
+                com.zuekotv.app.data.model.StyleWallpaperBinding.encodeMap(current)
+        }
+    }
+
+    suspend fun saveWallpaperTransform(
+        scopeKey: String,
+        config: com.zuekotv.app.data.model.WallpaperTransformConfig
+    ) {
+        val clamped = config.clamped()
+        context.dataStore.edit { prefs ->
+            val current = com.zuekotv.app.data.model.WallpaperTransformConfig.decodeMap(
+                prefs[Keys.WALLPAPER_TRANSFORMS_JSON].orEmpty()
+            ).toMutableMap()
+            current[scopeKey.ifBlank { "GLOBAL" }] = clamped
+            prefs[Keys.WALLPAPER_TRANSFORMS_JSON] =
+                com.zuekotv.app.data.model.WallpaperTransformConfig.encodeMap(current)
+            prefs[Keys.BACKGROUND_DIM] = clamped.veilDarkness
+        }
+    }
+
+    suspend fun resetWallpaperTransform(scopeKey: String) {
+        saveWallpaperTransform(scopeKey, com.zuekotv.app.data.model.WallpaperTransformConfig())
+    }
+
+    suspend fun addExternalPremiumM3uUrl(url: String) {
+        val clean = url.trim()
+        if (!clean.startsWith("http", ignoreCase = true)) return
+        context.dataStore.edit { prefs ->
+            val existing = prefs[Keys.EXTERNAL_PREMIUM_M3U_URLS].orEmpty()
+                .split("\n")
+                .map { it.trim() }
+                .filter { it.startsWith("http", ignoreCase = true) }
+                .toMutableList()
+            if (existing.none { it.equals(clean, ignoreCase = true) }) {
+                existing.add(clean)
+            }
+            prefs[Keys.EXTERNAL_PREMIUM_M3U_URLS] = existing.joinToString("\n")
+        }
+    }
+
+    suspend fun removeExternalPremiumM3uUrl(url: String) {
+        val clean = url.trim()
+        context.dataStore.edit { prefs ->
+            val updated = prefs[Keys.EXTERNAL_PREMIUM_M3U_URLS].orEmpty()
+                .split("\n")
+                .map { it.trim() }
+                .filter { it.startsWith("http", ignoreCase = true) && !it.equals(clean, ignoreCase = true) }
+            prefs[Keys.EXTERNAL_PREMIUM_M3U_URLS] = updated.joinToString("\n")
+        }
     }
 
     suspend fun setAutoPlayBestUrlAi(enabled: Boolean) {

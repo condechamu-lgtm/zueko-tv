@@ -1850,7 +1850,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun openVodCatalogItem(
         card: VodCatalogCardItem,
-        preferredSeasonEpisode: Pair<Int, Int>? = null
+        preferredSeasonEpisode: Pair<Int, Int>? = null,
+        forceAutoPlayBestAi: Boolean = false
     ) {
         vodMetaJob?.cancel()
         vodStreamsJob?.cancel()
@@ -1863,6 +1864,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         vodMetaJob = viewModelScope.launch {
             val s = settings.value
+            val autoPlayTarget = forceAutoPlayBestAi || s.autoPlayBestUrlAi
             val enabledAddons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
             repo.vodEngine.fetchDetailedMeta(card, s.tmdbApiKey, enabledAddons)
                 .onSuccess { meta ->
@@ -1918,7 +1920,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             targetId = chosenEp.episodeId,
                             rawCatalogType = meta.rawCatalogType,
                             sourceAddonId = meta.sourceAddonId,
-                            allowAutoPlayAi = s.autoPlayBestUrlAi
+                            allowAutoPlayAi = autoPlayTarget
                         )
                     } else {
                         loadVodStreamsForTarget(
@@ -1926,7 +1928,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             targetId = meta.imdbId,
                             rawCatalogType = meta.rawCatalogType,
                             sourceAddonId = meta.sourceAddonId,
-                            allowAutoPlayAi = s.autoPlayBestUrlAi
+                            allowAutoPlayAi = autoPlayTarget
                         )
                     }
                 }
@@ -2353,8 +2355,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
      */
     fun tryNextStreamInActivePlayer() {
         val curReq = _activePlayback.value ?: return
-        // v1.3.0: TV Colombia multi-signal channels fail over SILENTLY to the next backup signal (Señal 2, 3…).
+        // v1.4.0: Multi-signal channels record failed/stalled URLs in the 6h Smart Signal Doctor cache and fail over silently.
         if (curReq.isMultiSignalLive) {
+            recordMultiBlockDeadUrl(curReq.streamUrl)
             val nextSignal = ColombiaTvEngine.switchToNextSignal(curReq)
             if (nextSignal == null) {
                 emitToast("Ninguna señal de ${curReq.title} responde ahora. Prueba otro canal o \"Actualizar señales\".")
@@ -3241,6 +3244,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             emitToast("Aún no hay un canal anterior registrado.")
             return
         }
+        if (com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine.isBuiltInMultiBlockKey(prevKey)) {
+            val snap = _multiBlockSnapshot.value
+            val allMulti = snap.colombiaChannels + snap.latamChannels + snap.premiumChannels
+            val mbCh = allMulti.firstOrNull { it.key == prevKey }
+            if (mbCh != null) {
+                val pool = when (mbCh.block) {
+                    com.zuekotv.app.data.live.IptvLiveBlock.COLOMBIA -> snap.colombiaChannels
+                    com.zuekotv.app.data.live.IptvLiveBlock.LATAM -> snap.latamChannels
+                    com.zuekotv.app.data.live.IptvLiveBlock.PREMIUM_CUSTOM -> snap.premiumChannels
+                }
+                playMultiBlockChannel(mbCh, signalIndex = 0, rowPool = pool)
+                return
+            }
+        }
         if (ColombiaTvEngine.isColombiaStreamKey(prevKey)) {
             val ch = _colombiaChannels.value.firstOrNull { it.key == prevKey }
             if (ch != null) playColombiaChannel(ch) else emitToast("El canal anterior ya no está disponible.")
@@ -3638,6 +3655,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         _lastCrashReport.value = ""
                         appendQrLog("🩺 Registro last_crash.txt limpiado desde Puente QR")
                         "Registro last_crash.txt limpiado"
+                    }
+                },
+                onAddExternalPremiumM3uUrl = { url ->
+                    runCatching {
+                        repo.settingsRepo.addExternalPremiumM3uUrl(url)
+                        viewModelScope.launch { refreshMultiBlockIptvInternal(silent = false) }
+                        appendQrLog("⭐ URL remota vinculada a TV Premium: $url")
+                        "¡URL vinculada a ⭐ TV Premium / Personalizada!"
                     }
                 }
             )
@@ -4500,11 +4525,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Transverse Orbital "Zueko AI" Assistant ---
 
     fun openZuekoAiModal() {
-        _showZuekoAiModal.value = true
+        openZuekoAiCenter()
     }
 
     fun closeZuekoAiModal() {
         _showZuekoAiModal.value = false
+        _showZuekoAiCenter.value = false
     }
 
     fun setZuekoAiQuery(query: String) {
@@ -4717,10 +4743,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     // --- Orbital AI Roulette (75% DNA Affinity + 25% Surprise Gem) ---
 
     fun openOrbitalRoulette() {
-        _showOrbitalRouletteDialog.value = true
-        if (_orbitalRoulettePick.value == null) {
-            spinOrbitalRouletteInternal(_orbitalRouletteMode.value)
-        }
+        openContextualRoulette()
     }
 
     fun closeOrbitalRoulette() {
@@ -5570,36 +5593,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         navigateTo(AppDestination.LIVE_TV)
     }
 
-    /** Tabs of the translucent guide overlay: switch channels without cutting the video in progress. */
+    /** Tabs of the translucent guide overlay: switch channels across Colombia, Latina & Premium without cutting video. */
     fun buildLiveGuideTabs(current: PlaybackRequest): List<LiveGuideTab> = runCatching {
-        val isColombia = ColombiaTvEngine.isColombiaStreamKey(current.streamKey)
-        val colombiaQueue = if (isColombia && current.liveChannelQueue.isNotEmpty()) {
-            current.liveChannelQueue
+        val snap = _multiBlockSnapshot.value
+        val kids = isKidsProfile.value
+        val coQueue = if (snap.colombiaChannels.isNotEmpty()) {
+            com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine.buildLiveQueue(
+                KidsModeFilter.filterMultiBlock(snap.colombiaChannels, kids)
+            )
         } else {
             ColombiaTvEngine.buildLiveQueue(visibleColombiaChannels())
         }
-        val m3uQueue = if (!isColombia && current.liveChannelQueue.isNotEmpty()) {
-            current.liveChannelQueue
-        } else {
-            KidsModeFilter.filterMediaItems(liveChannels.value, isKidsProfile.value)
-                .distinctBy { it.streamKey }
-                .take(300)
-                .mapIndexed { idx, ch ->
-                    PlaybackRequest(
-                        streamKey = ch.streamKey,
-                        title = ch.cleanTitle.ifBlank { ch.title },
-                        subtitle = ch.category,
-                        streamUrl = ch.streamUrl,
-                        logoUrl = ch.logoUrl,
-                        mediaType = MediaType.LIVE,
-                        userAgent = ch.userAgent,
-                        channelNumber = idx + 1
-                    )
-                }
-        }
+        val latQueue = com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine.buildLiveQueue(
+            KidsModeFilter.filterMultiBlock(snap.latamChannels, kids)
+        )
+        val mergedPrem = com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine.mergeUserLiveItemsIntoPremium(
+            premiumChannels = snap.premiumChannels,
+            userM3uLiveItems = KidsModeFilter.filterMediaItems(liveChannels.value, kids),
+            activeDeadUrls = snap.deadUrlTimestamps.keys,
+            favoriteKeys = snap.favoriteKeys
+        )
+        val premQueue = com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine.buildLiveQueue(
+            KidsModeFilter.filterMultiBlock(mergedPrem, kids)
+        )
         listOf(
-            LiveGuideTab(ColombiaTvEngine.GUIDE_TAB_LABEL, colombiaQueue, isColombia = true),
-            LiveGuideTab("📺 Mis listas M3U", m3uQueue, isColombia = false)
+            LiveGuideTab("🇨🇴 TV Colombia", coQueue, isColombia = true),
+            LiveGuideTab("🌎 TV Latina", latQueue, isColombia = false),
+            LiveGuideTab("⭐ TV Premium / M3U", premQueue, isColombia = false)
         ).filter { it.channels.isNotEmpty() }
     }.getOrDefault(emptyList())
 
@@ -5794,11 +5814,343 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    // ==========================================================================================
+    // v1.4.0 PRO — 3-Block Auto-Updating IPTV (🇨🇴 Colombia + 🌎 Latina + ⭐ Premium),
+    //              Centro Zueko AI, Contextual Orbital Roulette & GPU Wallpaper Studio
+    // ==========================================================================================
+
+    private val _multiBlockSnapshot = MutableStateFlow(com.zuekotv.app.data.live.MultiBlockIptvSnapshot())
+    val multiBlockSnapshot: StateFlow<com.zuekotv.app.data.live.MultiBlockIptvSnapshot> = _multiBlockSnapshot.asStateFlow()
+
+    private val _iptvCountryFilter = MutableStateFlow(com.zuekotv.app.data.live.IptvCountryFilter.ALL)
+    val iptvCountryFilter: StateFlow<com.zuekotv.app.data.live.IptvCountryFilter> = _iptvCountryFilter.asStateFlow()
+
+    private val _iptvGenreFilter = MutableStateFlow(com.zuekotv.app.data.live.IptvGenreFilter.ALL)
+    val iptvGenreFilter: StateFlow<com.zuekotv.app.data.live.IptvGenreFilter> = _iptvGenreFilter.asStateFlow()
+
+    private val _iptvOnlyActive = MutableStateFlow(false)
+    val iptvOnlyActive: StateFlow<Boolean> = _iptvOnlyActive.asStateFlow()
+
+    private val _multiBlockRefreshing = MutableStateFlow(false)
+    val multiBlockRefreshing: StateFlow<Boolean> = _multiBlockRefreshing.asStateFlow()
+
+    private val _multiBlockProbing = MutableStateFlow(false)
+    val multiBlockProbing: StateFlow<Boolean> = _multiBlockProbing.asStateFlow()
+
+    private var multiBlockRefreshLoopJob: Job? = null
+    private var multiBlockLoadStarted = false
+
+    private val _showZuekoAiCenter = MutableStateFlow(false)
+    val showZuekoAiCenter: StateFlow<Boolean> = _showZuekoAiCenter.asStateFlow()
+
+    private val _zuekoAiCenterSection = MutableStateFlow(
+        com.zuekotv.app.ui.screens.ZuekoAiCenterSection.WHAT_TO_WATCH
+    )
+    val zuekoAiCenterSection: StateFlow<com.zuekotv.app.ui.screens.ZuekoAiCenterSection> =
+        _zuekoAiCenterSection.asStateFlow()
+
+    private val _showContextualRoulette = MutableStateFlow(false)
+    val showContextualRoulette: StateFlow<Boolean> = _showContextualRoulette.asStateFlow()
+
+    private val _showWallpaperStudio = MutableStateFlow(false)
+    val showWallpaperStudio: StateFlow<Boolean> = _showWallpaperStudio.asStateFlow()
+
+    private val _pendingGalleryTargetStyle =
+        MutableStateFlow<com.zuekotv.app.data.model.WallpaperVisualStyle?>(null)
+
+    fun ensureMultiBlockIptvLoaded() {
+        if (multiBlockLoadStarted) return
+        multiBlockLoadStarted = true
+        viewModelScope.launch {
+            val instant = runCatching { repo.multiBlockIptvRepo.loadInstant() }.getOrNull()
+            if (instant != null) {
+                _multiBlockSnapshot.value = instant
+            }
+            multiBlockRefreshLoopJob?.cancel()
+            multiBlockRefreshLoopJob = viewModelScope.launch {
+                while (true) {
+                    val savedAt = _multiBlockSnapshot.value.savedAtMs
+                    if (com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine.isStale(savedAt, System.currentTimeMillis())) {
+                        refreshMultiBlockIptvInternal(silent = true)
+                    }
+                    delay(COLOMBIA_STALE_CHECK_MS)
+                }
+            }
+        }
+    }
+
+    fun refreshMultiBlockIptvNow() {
+        ensureMultiBlockIptvLoaded()
+        viewModelScope.launch {
+            refreshMultiBlockIptvInternal(silent = false)
+        }
+    }
+
+    private suspend fun refreshMultiBlockIptvInternal(silent: Boolean) {
+        if (_multiBlockRefreshing.value) return
+        _multiBlockRefreshing.value = true
+        val extUrls = settings.value.externalPremiumM3uUrls
+        val updated = runCatching {
+            repo.multiBlockIptvRepo.refreshAllBlocks(externalPremiumUrls = extUrls)
+        }.getOrNull()
+        _multiBlockRefreshing.value = false
+        if (updated != null) {
+            _multiBlockSnapshot.value = updated
+            if (!silent) {
+                val total = updated.colombiaChannels.size + updated.latamChannels.size + updated.premiumChannels.size
+                emitToast("✓ TV Colombia, TV Latina y TV Premium actualizadas ($total canales)")
+            }
+        } else if (!silent) {
+            emitToast("Sin conexión a fuentes remotas — usando canales en caché")
+        }
+    }
+
+    fun selectIptvCountryFilter(country: com.zuekotv.app.data.live.IptvCountryFilter) {
+        _iptvCountryFilter.value = country
+    }
+
+    fun selectIptvGenreFilter(genre: com.zuekotv.app.data.live.IptvGenreFilter) {
+        _iptvGenreFilter.value = genre
+    }
+
+    fun setIptvOnlyActive(onlyActive: Boolean) {
+        _iptvOnlyActive.value = onlyActive
+        if (onlyActive && !_multiBlockProbing.value) {
+            runMultiBlockSmartSignalDoctor()
+        }
+    }
+
+    fun runMultiBlockSmartSignalDoctor() {
+        ensureMultiBlockIptvLoaded()
+        if (_multiBlockProbing.value) return
+        _multiBlockProbing.value = true
+        viewModelScope.launch {
+            val checked = runCatching {
+                repo.multiBlockIptvRepo.probeTopSignalsHealth(_multiBlockSnapshot.value)
+            }.getOrNull()
+            _multiBlockProbing.value = false
+            if (checked != null) {
+                _multiBlockSnapshot.value = checked
+                val deadCount = checked.deadUrlTimestamps.size
+                emitToast("🩺 Smart Signal Doctor completado ($deadCount URL(s) caídas en caché 6h)")
+            }
+        }
+    }
+
+    fun recordMultiBlockDeadUrl(deadUrl: String) {
+        if (deadUrl.isBlank()) return
+        viewModelScope.launch {
+            runCatching {
+                val next = repo.multiBlockIptvRepo.recordDeadSignalUrl(_multiBlockSnapshot.value, deadUrl)
+                _multiBlockSnapshot.value = next
+            }
+        }
+    }
+
+    fun playMultiBlockChannel(
+        channel: com.zuekotv.app.data.live.MultiBlockChannel,
+        signalIndex: Int = 0,
+        rowPool: List<com.zuekotv.app.data.live.MultiBlockChannel> = emptyList()
+    ) {
+        val visiblePool = rowPool.ifEmpty { listOf(channel) }
+        val queue = com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine.buildLiveQueue(visiblePool)
+        val chNum = (visiblePool.indexOfFirst { it.key == channel.key } + 1).coerceAtLeast(1)
+        val req = com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine.toPlaybackRequest(
+            channel = channel,
+            preferredSignalIndex = signalIndex,
+            channelNumber = chNum,
+            liveQueue = queue
+        )
+        if (req == null) {
+            emitToast("Este canal no tiene señales activas disponibles")
+            return
+        }
+        _isMiniPlayer.value = false
+        switchPlaybackRequest(req)
+    }
+
+    fun toggleMultiBlockFavorite(channel: com.zuekotv.app.data.live.MultiBlockChannel) {
+        viewModelScope.launch {
+            val updated = repo.multiBlockIptvRepo.toggleChannelFavorite(_multiBlockSnapshot.value, channel.key)
+            _multiBlockSnapshot.value = updated
+            val nowFav = channel.key in updated.favoriteKeys
+            emitToast(if (nowFav) "★ ${channel.name} guardado en Favoritos" else "${channel.name} quitado de Favoritos")
+        }
+    }
+
+    fun addExternalPremiumM3uUrl(url: String) {
+        val clean = url.trim()
+        if (!clean.startsWith("http", ignoreCase = true)) {
+            emitToast("Ingresa una URL http:// o https:// válida")
+            return
+        }
+        viewModelScope.launch {
+            repo.settingsRepo.addExternalPremiumM3uUrl(clean)
+            emitToast("⭐ URL vinculada a TV Premium — sincronizando...")
+            refreshMultiBlockIptvInternal(silent = false)
+        }
+    }
+
+    fun removeExternalPremiumM3uUrl(url: String) {
+        viewModelScope.launch {
+            repo.settingsRepo.removeExternalPremiumM3uUrl(url)
+            emitToast("URL removida de TV Premium")
+            refreshMultiBlockIptvInternal(silent = true)
+        }
+    }
+
+    // --- Centro Zueko AI, Contextual Orbital Roulette & GPU Wallpaper Studio ---
+
+    fun openZuekoAiCenter(
+        section: com.zuekotv.app.ui.screens.ZuekoAiCenterSection =
+            com.zuekotv.app.ui.screens.ZuekoAiCenterSection.WHAT_TO_WATCH
+    ) {
+        _zuekoAiCenterSection.value = section
+        _showZuekoAiCenter.value = true
+        ensureTodayForYouLoaded()
+        if (section == com.zuekotv.app.ui.screens.ZuekoAiCenterSection.DOCTOR_AI) {
+            refreshLastCrashReport()
+        }
+    }
+
+    fun closeZuekoAiCenter() {
+        _showZuekoAiCenter.value = false
+    }
+
+    fun openContextualRoulette() {
+        ensureMultiBlockIptvLoaded()
+        _showContextualRoulette.value = true
+    }
+
+    fun closeContextualRoulette() {
+        _showContextualRoulette.value = false
+    }
+
+    fun openWallpaperStudio() {
+        _showWallpaperStudio.value = true
+    }
+
+    fun closeWallpaperStudio() {
+        _showWallpaperStudio.value = false
+    }
+
+    fun setHomeVisualStyleMode(mode: com.zuekotv.app.data.model.HomeVisualStyleMode) {
+        viewModelScope.launch {
+            repo.settingsRepo.setHomeVisualStyleMode(mode)
+            emitToast("Estilo activo: ${mode.label}")
+        }
+    }
+
+    fun setUseGlobalFixedWallpaper(useGlobal: Boolean) {
+        viewModelScope.launch {
+            repo.settingsRepo.setUseGlobalFixedWallpaper(useGlobal)
+            emitToast(
+                if (useGlobal) "🔒 Fondo fijo global activado para toda la app"
+                else "✨ Fondos independientes por estilo activados"
+            )
+        }
+    }
+
+    fun saveStyleWallpaperBinding(
+        style: com.zuekotv.app.data.model.WallpaperVisualStyle,
+        binding: com.zuekotv.app.data.model.StyleWallpaperBinding
+    ) {
+        viewModelScope.launch {
+            repo.settingsRepo.saveStyleWallpaperBinding(style, binding)
+        }
+    }
+
+    fun saveWallpaperTransform(
+        scopeKey: String,
+        config: com.zuekotv.app.data.model.WallpaperTransformConfig
+    ) {
+        viewModelScope.launch {
+            repo.settingsRepo.saveWallpaperTransform(scopeKey, config)
+        }
+    }
+
+    fun resetWallpaperTransform(scopeKey: String) {
+        viewModelScope.launch {
+            repo.settingsRepo.resetWallpaperTransform(scopeKey)
+            emitToast("Ajustes de fondo restablecidos")
+        }
+    }
+
+    fun setPendingGalleryTargetStyle(style: com.zuekotv.app.data.model.WallpaperVisualStyle?) {
+        _pendingGalleryTargetStyle.value = style
+    }
+
+    fun importWallpaperFromGalleryForTarget(uri: Uri) {
+        val targetStyle = _pendingGalleryTargetStyle.value
+        _pendingGalleryTargetStyle.value = null
+        if (targetStyle == null) {
+            importWallpaperFromGallery(uri)
+            return
+        }
+        viewModelScope.launch {
+            val cached = WallpaperCacheManager.importFromUri(getApplication(), uri)
+            if (cached != null) {
+                repo.settingsRepo.setCustomWallpaper(
+                    rawPath = cached.sharpPath,
+                    blurredPath = cached.blurredPath,
+                    timestamp = cached.timestamp,
+                    keepRandomMode = false
+                )
+                repo.settingsRepo.saveStyleWallpaperBinding(
+                    style = targetStyle,
+                    binding = com.zuekotv.app.data.model.StyleWallpaperBinding(
+                        sourceKind = com.zuekotv.app.data.model.StyleWallpaperSourceKind.CUSTOM_IMAGE,
+                        customImagePath = cached.sharpPath
+                    )
+                )
+                emitToast("📸 Imagen propia aplicada a ${targetStyle.label}")
+            } else {
+                emitToast("No se pudo procesar la imagen seleccionada")
+            }
+        }
+    }
+
+    fun toggleVodCardInWatchlist(card: VodCatalogCardItem) {
+        val key = card.imdbId.ifBlank { card.effectiveId }
+        if (key.isBlank()) return
+        viewModelScope.launch {
+            val added = repo.toggleVodWatchlist(
+                VodWatchlistEntity(
+                    imdbId = key,
+                    rawType = card.rawCatalogType,
+                    sourceAddonId = card.sourceAddonId,
+                    mediaType = card.mediaType,
+                    title = card.title,
+                    posterUrl = card.posterUrl,
+                    backdropUrl = card.backdropUrl,
+                    year = card.year,
+                    rating = card.rating,
+                    genre = card.genre,
+                    synopsis = card.synopsis
+                )
+            )
+            emitToast(if (added) "✓ Guardado en Mi Lista" else "Quitado de Mi Lista")
+        }
+    }
+
+    fun clearTemporaryCachesForDoctor() {
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            runCatching { repo.vodEngine.clearCatalogCache() }
+            runCatching { GroqAiService.clearTranslatedSubtitlesCache(getApplication<Application>().cacheDir) }
+            if (_activePlayback.value == null) {
+                runCatching { repo.torrentEngine.clearCacheNow() }
+            }
+            _torrentCacheBytes.value = repo.torrentEngine.getCurrentCacheBytes()
+            emitToast("🧹 Doctor Zueko AI: RAM y caché temporal liberadas")
+        }
+    }
+
     init {
         refreshLastCrashReport()
-        // v1.3.0: TV Colombia warms up from the parsed disk cache a few seconds AFTER startup (never blocks
-        // Inicio's instant start); the 12 h refresh loop then runs silently on Dispatchers.IO.
+        // v1.4.0: Warm up parsed disk cache / APK seeds right after startup and run 12h auto-sync on Dispatchers.IO.
         viewModelScope.launch {
+            delay(1_200L)
+            ensureMultiBlockIptvLoaded()
             delay(COLOMBIA_WARMUP_DELAY_MS)
             ensureColombiaLoaded()
         }
@@ -5814,6 +6166,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         voiceRecorder.cancelAndCleanup()
         qrServer?.stop()
         colombiaRefreshLoopJob?.cancel()
+        multiBlockRefreshLoopJob?.cancel()
         repo.torrentEngine.stopStream(cleanFiles = true)
         GroqAiService.clearTranslatedSubtitlesCache(getApplication<Application>().cacheDir)
     }

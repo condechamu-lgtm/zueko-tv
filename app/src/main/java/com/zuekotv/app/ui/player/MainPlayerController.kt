@@ -39,11 +39,59 @@ import com.zuekotv.app.util.StreamPlayerHttp
 internal enum class SourceFallbackStage {
     AUTO,
     FORCE_HLS,
-    FORCE_PROGRESSIVE_TS
+    FORCE_PROGRESSIVE_TS,
+    FORCE_DEFAULT_HTTP_CROSS_PROTOCOL
 }
 
 /**
- * v1.3.1 — Compact payload for saving Room v7 playback memory (avoids an 8-arg Function8 lambda
+ * v1.4.0 PRO — Pure-Kotlin strict single-surface handoff coordinator.
+ * Guarantees an [ExoPlayer] instance is NEVER attached to two surfaces simultaneously and is ALWAYS
+ * detached from its active surface BEFORE `player.release()` is invoked.
+ */
+class PlayerViewHandoffCoordinator<V : Any>(
+    private val onDetach: (V) -> Unit
+) {
+    private var activeViewRef: java.lang.ref.WeakReference<V>? = null
+    var activeAttachmentCount: Int = 0
+        private set
+    var handoffOperations: Int = 0
+        private set
+
+    fun currentView(): V? = activeViewRef?.get()
+
+    fun bind(newView: V, onAttach: (V) -> Unit) {
+        val previous = activeViewRef?.get()
+        if (previous != null && previous !== newView) {
+            runCatching { onDetach(previous) }
+            activeAttachmentCount = 0
+            handoffOperations++
+        }
+        activeViewRef = java.lang.ref.WeakReference(newView)
+        runCatching { onAttach(newView) }
+        activeAttachmentCount = 1
+    }
+
+    fun unbind(view: V) {
+        runCatching { onDetach(view) }
+        val current = activeViewRef?.get()
+        if (current === view || current == null) {
+            activeViewRef = null
+            activeAttachmentCount = 0
+        }
+    }
+
+    fun detachAll() {
+        val current = activeViewRef?.get()
+        activeViewRef = null
+        activeAttachmentCount = 0
+        if (current != null) {
+            runCatching { onDetach(current) }
+        }
+    }
+}
+
+/**
+ * v1.3.1 / v1.4.0 — Compact payload for saving Room v7 playback memory (avoids an 8-arg Function8 lambda
  * that R8 could signature-narrow against ComposableLambdaImpl).
  */
 @Immutable
@@ -59,13 +107,15 @@ data class PlaybackMemorySnapshot(
 )
 
 /**
- * v1.3.1 — Single-instance MainThread ExoPlayer controller owned by MainViewModel.
+ * v1.4.0 PRO — Single-instance MainThread ExoPlayer controller owned by MainViewModel.
  *
  * Guarantees:
  *  1. Strictly ONE primary [ExoPlayer] instance at a time (never two primary hardware decoders during
- *     channel zapping, 5 s TV Colombia silent failover, or fullscreen <-> Mini-Vista transitions).
- *  2. Every creation, MediaSource swap, stop, and release runs on [Looper.getMainLooper].
- *  3. Hardened OkHttp + DefaultHttpDataSource header/redirect handling (null/blank/accent-safe).
+ *     channel zapping, 5 s silent failover, or fullscreen <-> Mini-Vista transitions).
+ *  2. Strictly ONE attached [androidx.media3.ui.PlayerView] via [viewHandoff], always detached before release.
+ *  3. Pure [getOrCreatePlayer] without media-loading side effects during Compose composition; stream setup
+ *     runs inside `LaunchedEffect` on [Looper.getMainLooper] via [configureIfChanged].
+ *  4. Hardened OkHttp + DefaultHttpDataSource (`setAllowCrossProtocolRedirects(true)`) + `#EXTVLCOPT` safety.
  */
 @OptIn(UnstableApi::class)
 class MainPlayerController(context: Context) {
@@ -86,15 +136,35 @@ class MainPlayerController(context: Context) {
     private var activeAudioPref: PreferredAudioLang? = null
     private var activeSubPref: PreferredSubtitleLang? = null
 
+    private val viewHandoff = PlayerViewHandoffCoordinator<androidx.media3.ui.PlayerView> { pv ->
+        pv.player = null
+    }
+
+    @Volatile
+    var audioOnlyBackgroundKeepAlive: Boolean = false
+
     fun isCurrentActivePlayer(player: ExoPlayer): Boolean = primaryExoPlayer === player
 
     @MainThread
-    fun acquireAndConfigure(
-        request: PlaybackRequest,
-        bufferProfile: BufferProfile,
-        preferredAudioLang: PreferredAudioLang,
-        preferredSubtitleLang: PreferredSubtitleLang
-    ): ExoPlayer {
+    fun bindPlayerView(view: androidx.media3.ui.PlayerView, player: ExoPlayer) {
+        viewHandoff.bind(view) { target ->
+            if (target.player !== player) {
+                target.player = player
+            }
+        }
+    }
+
+    @MainThread
+    fun unbindPlayerView(view: androidx.media3.ui.PlayerView) {
+        viewHandoff.unbind(view)
+    }
+
+    /**
+     * Pure instance lookup/creation on [Looper.getMainLooper]. Safe to invoke without triggering
+     * synchronous `Player.Listener` callbacks mid-composition.
+     */
+    @MainThread
+    fun getOrCreatePlayer(bufferProfile: BufferProfile): ExoPlayer {
         check(Looper.myLooper() == Looper.getMainLooper()) {
             "ExoPlayer must be accessed strictly on Dispatchers.Main"
         }
@@ -106,7 +176,7 @@ class MainPlayerController(context: Context) {
             activeSignature = null
         }
 
-        val player = primaryExoPlayer ?: buildNewExoPlayer(
+        return primaryExoPlayer ?: buildNewExoPlayer(
             context = appContext,
             bufferProfile = bufferProfile
         ).also {
@@ -114,6 +184,23 @@ class MainPlayerController(context: Context) {
             activeBufferProfile = bufferProfile
             activeSignature = null
         }
+    }
+
+    /**
+     * Configures the active [MediaSource] and track preferences strictly on [Looper.getMainLooper].
+     * Designed to be invoked from `LaunchedEffect` (outside Compose composition).
+     */
+    @MainThread
+    fun configureIfChanged(
+        player: ExoPlayer,
+        request: PlaybackRequest,
+        preferredAudioLang: PreferredAudioLang,
+        preferredSubtitleLang: PreferredSubtitleLang
+    ) {
+        check(Looper.myLooper() == Looper.getMainLooper()) {
+            "ExoPlayer must be configured strictly on Dispatchers.Main"
+        }
+        if (primaryExoPlayer !== player) return
 
         val nextSig = ActiveStreamSignature(
             streamKey = request.streamKey,
@@ -154,7 +241,17 @@ class MainPlayerController(context: Context) {
                 applyDefaultTrackPreferences(player, preferredAudioLang, preferredSubtitleLang, clearOverrides = false)
             }
         }
+    }
 
+    @MainThread
+    fun acquireAndConfigure(
+        request: PlaybackRequest,
+        bufferProfile: BufferProfile,
+        preferredAudioLang: PreferredAudioLang,
+        preferredSubtitleLang: PreferredSubtitleLang
+    ): ExoPlayer {
+        val player = getOrCreatePlayer(bufferProfile)
+        configureIfChanged(player, request, preferredAudioLang, preferredSubtitleLang)
         return player
     }
 
@@ -172,6 +269,7 @@ class MainPlayerController(context: Context) {
 
     fun release() {
         runOnMainImmediate {
+            audioOnlyBackgroundKeepAlive = false
             val p = primaryExoPlayer
             primaryExoPlayer = null
             activeBufferProfile = null
@@ -180,12 +278,16 @@ class MainPlayerController(context: Context) {
             activeSubPref = null
             if (p != null) {
                 releaseInternal(p)
+            } else {
+                viewHandoff.detachAll()
             }
         }
     }
 
     @MainThread
     private fun releaseInternal(player: ExoPlayer) {
+        // Always detach surface first so PlayerView never touches a released ExoPlayer
+        viewHandoff.detachAll()
         runCatching { player.stop() }
         runCatching { player.clearMediaItems() }
         runCatching { player.release() }
@@ -324,12 +426,17 @@ class MainPlayerController(context: Context) {
                 }
             }
 
-            val dataSourceFactory = OkHttpDataSource.Factory(StreamPlayerHttp.streamingOkHttpClient)
-                .setUserAgent(safeUa)
-                .apply {
-                    if (safeHeaders.isNotEmpty()) {
-                        setDefaultRequestProperties(safeHeaders)
-                    }
+            val dataSourceFactory: androidx.media3.datasource.DataSource.Factory =
+                if (stage == SourceFallbackStage.FORCE_DEFAULT_HTTP_CROSS_PROTOCOL) {
+                    StreamPlayerHttp.buildNullSafeHttpDataSourceFactory(spec)
+                } else {
+                    OkHttpDataSource.Factory(StreamPlayerHttp.streamingOkHttpClient)
+                        .setUserAgent(safeUa)
+                        .apply {
+                            if (safeHeaders.isNotEmpty()) {
+                                setDefaultRequestProperties(safeHeaders)
+                            }
+                        }
                 }
 
             val extractorsFactory = buildExtractorsFactory()
@@ -347,7 +454,8 @@ class MainPlayerController(context: Context) {
                     ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
                         .createMediaSource(mediaItem)
                 }
-                SourceFallbackStage.AUTO -> {
+                SourceFallbackStage.AUTO,
+                SourceFallbackStage.FORCE_DEFAULT_HTTP_CROSS_PROTOCOL -> {
                     if (lowerPath.endsWith(".m3u8") || lowerPath.contains(".m3u8/")) {
                         HlsMediaSource.Factory(dataSourceFactory)
                             .setAllowChunklessPreparation(true)
@@ -370,7 +478,7 @@ class MainPlayerController(context: Context) {
             // Isolated external subtitle loading: any malformed subtitle URL is skipped without failing video playback
             return runCatching {
                 val httpSubFactory = DefaultHttpDataSource.Factory()
-                    .setUserAgent(StreamPlayerHttp.sanitizeUserAgent(safeUa, "Mozilla/5.0 ZuekoTV/1.3.1"))
+                    .setUserAgent(StreamPlayerHttp.sanitizeUserAgent(safeUa, "Mozilla/5.0 ZuekoTV/1.4.0"))
                     .setAllowCrossProtocolRedirects(true)
                     .setConnectTimeoutMs(15_000)
                     .setReadTimeoutMs(20_000)

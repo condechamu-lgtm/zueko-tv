@@ -131,6 +131,7 @@ import com.zuekotv.app.ui.splash.CometSplashScreen
 import com.zuekotv.app.ui.splash.DeviceModeSetupScreen
 import com.zuekotv.app.ui.theme.LocalDynamicAccentColor
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
+import com.zuekotv.app.ui.theme.ZuekoAmber
 import com.zuekotv.app.ui.theme.ZuekoCyan
 import com.zuekotv.app.ui.theme.ZuekoCyberGlass
 import com.zuekotv.app.ui.theme.ZuekoCyberGlassElevated
@@ -237,6 +238,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        if (viewModel.playerController.audioOnlyBackgroundKeepAlive) {
+            return
+        }
         val playing = viewModel.activePlayback.value != null && !viewModel.isMiniPlayer.value
         val uiMode = viewModel.settings.value.deviceUiMode
         val isTv = uiMode == DeviceUiMode.TV ||
@@ -331,6 +335,12 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val orbitalRouletteMode by viewModel.orbitalRouletteMode.collectAsStateWithLifecycle()
     val orbitalRoulettePick by viewModel.orbitalRoulettePick.collectAsStateWithLifecycle()
     val isLoadingOrbitalRoulette by viewModel.isLoadingOrbitalRoulette.collectAsStateWithLifecycle()
+
+    // v1.4.0 PRO: Centro Zueko AI, Contextual Orbital Roulette & GPU Wallpaper Studio
+    val showZuekoAiCenter by viewModel.showZuekoAiCenter.collectAsStateWithLifecycle()
+    val zuekoAiCenterSection by viewModel.zuekoAiCenterSection.collectAsStateWithLifecycle()
+    val showContextualRoulette by viewModel.showContextualRoulette.collectAsStateWithLifecycle()
+    val showWallpaperStudio by viewModel.showWallpaperStudio.collectAsStateWithLifecycle()
 
     val aiErrorTitle by viewModel.aiErrorExplanationTitle.collectAsStateWithLifecycle()
     val aiErrorExplanation by viewModel.aiErrorExplanationText.collectAsStateWithLifecycle()
@@ -478,11 +488,24 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
         AppDestination.PRIMARY_DOCK_TABS.filter { !(settings.cineOnlyMode && it == AppDestination.LIVE_TV) }
     }
 
+    val studioGalleryLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            viewModel.importWallpaperFromGalleryForTarget(uri)
+        }
+    }
+
     val showVodDetailModal = isLoadingVodMeta || activeVodDetail != null
     val hasActiveModal = detailItem != null || qrUrl.isNotBlank() || showPinDialog || showAiDialog ||
-        showZuekoAiModal || showAddM3uQuickDialog || showOrbitalRouletteDialog ||
+        showZuekoAiModal || showZuekoAiCenter || showContextualRoulette || showWallpaperStudio ||
+        showAddM3uQuickDialog || showOrbitalRouletteDialog ||
         availableUpdate != null || configuringAddon != null ||
         isRecordingVoice || isTranscribingVoice || aiErrorTitle != null || lowStorageTorrentPrompt != null
+
+    val activeVisualStyle = remember(destination, settings.homeVisualStyleMode) {
+        com.zuekotv.app.ui.components.resolveActiveWallpaperVisualStyle(destination, settings.homeVisualStyleMode)
+    }
 
     val topSectionLabel = when {
         showVodDetailModal -> activeVodDetail?.title?.take(28)?.ifBlank { "Detalles" } ?: "Detalles"
@@ -495,13 +518,23 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
     val previewDestination = destination == AppDestination.HOME || destination == AppDestination.MOVIES ||
         destination == AppDestination.CINE_PRO || destination == AppDestination.SERIES || destination == AppDestination.EXPLORE
 
+    val navigateToTopOrSideDest: (AppDestination) -> Unit = { target ->
+        if (showVodDetailModal) viewModel.closeVodDetail()
+        if (activeHubAddon != null) viewModel.closeAddonHub()
+        if (target == AppDestination.SERIES) {
+            viewModel.selectCineProSubTab(CineProSubTab.SERIES_CATALOG)
+        }
+        viewModel.navigateTo(target)
+    }
+
     Box(modifier = Modifier.fillMaxSize()) {
     if (!fullscreenPlayerActive) {
     CompositionLocalProvider(LocalFocusPreviewHost provides (if (isTv && previewDestination) focusPreviewHost else null)) {
     Box(modifier = Modifier.fillMaxSize()) {
-        // 4A. Completely Isolated Dynamic Atmosphere Background (1-min shuffle never recomposes UI or D-Pad focus!)
+        // 4A. Completely Isolated Dynamic Atmosphere Background (Per-Style GPU Canvas / Custom Image + GPU Transform)
         IsolatedAtmosphereBackground(
             settingsFlow = viewModel.settings,
+            activeVisualStyle = activeVisualStyle,
             modifier = Modifier.fillMaxSize()
         )
 
@@ -516,8 +549,16 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             TopStatusBar(
                 sectionLabel = topSectionLabel,
                 weatherInfo = weatherInfo,
-                onOpenZuekoAiSearch = { viewModel.openZuekoAiModal() },
-                onStartVoiceSearch = { triggerVoiceSearch(VoiceTargetScreen.ZUEKO_AI) }
+                onOpenZuekoAiSearch = {
+                    viewModel.openZuekoAiCenter(com.zuekotv.app.ui.screens.ZuekoAiCenterSection.PLOT_SEARCH)
+                },
+                onStartVoiceSearch = { triggerVoiceSearch(VoiceTargetScreen.ZUEKO_AI) },
+                currentDestination = destination,
+                onNavigateTab = navigateToTopOrSideDest,
+                onOpenZuekoAiCenter = { viewModel.openZuekoAiCenter() },
+                onOpenWallpaperStudio = { viewModel.openWallpaperStudio() },
+                isKidsProfile = kidsProfile,
+                onToggleProfileQuick = { navigateToTopOrSideDest(AppDestination.PROFILE_AI) }
             )
 
             Box(
@@ -530,11 +571,8 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                         CyberOrbitalSideRail(
                             destinations = visibleDestinations,
                             selected = destination,
-                            onSelect = {
-                                if (showVodDetailModal) viewModel.closeVodDetail()
-                                if (activeHubAddon != null) viewModel.closeAddonHub()
-                                viewModel.navigateTo(it)
-                            },
+                            cineOnlyMode = settings.cineOnlyMode,
+                            onSelect = navigateToTopOrSideDest,
                             onSelectSubItem = { subItem ->
                                 if (showVodDetailModal) viewModel.closeVodDetail()
                                 if (activeHubAddon != null) viewModel.closeAddonHub()
@@ -555,7 +593,18 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                                 }
                                 viewModel.navigateTo(subItem.parent)
                             },
-                            onOpenZuekoAi = { viewModel.openZuekoAiModal() }
+                            onOpenSearch = {
+                                if (showVodDetailModal) viewModel.closeVodDetail()
+                                if (activeHubAddon != null) viewModel.closeAddonHub()
+                                viewModel.openZuekoAiCenter(com.zuekotv.app.ui.screens.ZuekoAiCenterSection.PLOT_SEARCH)
+                            },
+                            onOpenAddons = {
+                                if (showVodDetailModal) viewModel.closeVodDetail()
+                                if (activeHubAddon != null) viewModel.closeAddonHub()
+                                viewModel.selectSettingsHubSubTab(SettingsHubSubTab.STREMIO_ADDONS)
+                                viewModel.navigateTo(AppDestination.SETTINGS)
+                            },
+                            onOpenZuekoAi = { viewModel.openZuekoAiCenter() }
                         )
                         Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
                             DestinationHost(
@@ -656,10 +705,20 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             }
         }
 
+        // v1.4.0 PRO (Image 3): Compact Floating "RULETA / Girar" Edge Tab anchored on middle-right edge
+        if (!hasActiveModal && !showVodDetailModal && activeHubAddon == null) {
+            com.zuekotv.app.ui.components.FloatingRouletteEdgeTab(
+                onClick = { viewModel.openContextualRoulette() },
+                modifier = Modifier
+                    .align(Alignment.CenterEnd)
+                    .zIndex(12f)
+            )
+        }
+
         // Mobile-only Floating Zueko AI FAB (Eliminated on Android TV so nothing ever steals D-Pad focus!)
         if (!isTv && !showVodDetailModal && activeHubAddon == null) {
             ZuekoAiOrbitalFab(
-                onClick = { viewModel.openZuekoAiModal() },
+                onClick = { viewModel.openZuekoAiCenter() },
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
@@ -670,7 +729,180 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
-        // 5. Transverse Orbital "Zueko AI" Assistant Modal (Voice + Natural Language across M3U & Addons)
+        // 5. v1.4.0 PRO — Unified "Centro Zueko AI" Hub Modal
+        if (showZuekoAiCenter) {
+            val todayMood by viewModel.todayForYouMood.collectAsStateWithLifecycle()
+            val todayPicksRaw by viewModel.todayForYouPicks.collectAsStateWithLifecycle()
+            val todayPicks = remember(todayPicksRaw, kidsProfile) {
+                com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioTodayPicks(
+                    if (!kidsProfile) todayPicksRaw
+                    else todayPicksRaw.filter { pick -> pick.vodCard?.let { KidsModeFilter.isVodAllowed(it) } ?: true }
+                )
+            }
+            val isLoadingToday by viewModel.isLoadingTodayForYou.collectAsStateWithLifecycle()
+            val multiSnap by viewModel.multiBlockSnapshot.collectAsStateWithLifecycle()
+            val torrentBytes by viewModel.torrentCacheBytes.collectAsStateWithLifecycle()
+            val crashReport by viewModel.lastCrashReport.collectAsStateWithLifecycle()
+
+            com.zuekotv.app.ui.screens.ZuekoAiCenterModal(
+                initialSection = zuekoAiCenterSection,
+                onOpenContextualRoulette = {
+                    viewModel.closeZuekoAiCenter()
+                    viewModel.openContextualRoulette()
+                },
+                query = zuekoAiQuery,
+                onQueryChange = { viewModel.setZuekoAiQuery(it) },
+                isSearchingAi = isLoadingZuekoAi,
+                answerText = zuekoAiAnswer,
+                matchedVodItems = zuekoAiMatchedVod,
+                matchedM3uItems = zuekoAiMatchedM3u,
+                onAskPlotQuery = { viewModel.askZuekoAiOrbital(it) },
+                onStartVoiceInput = { triggerVoiceSearch(VoiceTargetScreen.ZUEKO_AI) },
+                onOpenVodItem = { card ->
+                    viewModel.closeZuekoAiCenter()
+                    viewModel.openVodCatalogItem(card)
+                },
+                onPlayM3uItem = { item ->
+                    viewModel.closeZuekoAiCenter()
+                    if (item.mediaType == MediaType.LIVE) {
+                        viewModel.playMediaItem(item)
+                    } else {
+                        viewModel.openItemDetail(item)
+                    }
+                },
+                todayMood = todayMood,
+                todayPicks = todayPicks,
+                isLoadingTodayPicks = isLoadingToday,
+                onSelectTodayMood = { viewModel.selectTodayForYouMood(it) },
+                onRefreshTodayPicks = { viewModel.refreshTodayForYouPicks(forceNewRotation = true) },
+                onOpenTodayPick = { pick ->
+                    viewModel.closeZuekoAiCenter()
+                    viewModel.openTodayForYouPick(pick)
+                },
+                autoPlayBestUrlAi = settings.autoPlayBestUrlAi,
+                onToggleAutoPlayBestUrlAi = { viewModel.setAutoPlayBestUrlAi(it) },
+                vodAddons = vodAddons,
+                iptvActiveChannelsCount = multiSnap.colombiaChannels.count { it.isAlive } +
+                    multiSnap.latamChannels.count { it.isAlive } +
+                    multiSnap.premiumChannels.count { it.isAlive },
+                iptvDeadCachedUrlsCount = multiSnap.deadUrlTimestamps.size,
+                torrentCacheBytes = torrentBytes,
+                lastCrashReport = crashReport,
+                onRefreshLastCrash = { viewModel.refreshLastCrashReport() },
+                onClearLastCrash = { viewModel.clearLastCrashReport() },
+                onRunSmartSignalDoctor = { viewModel.runMultiBlockSmartSignalDoctor() },
+                onClearCachesAndRam = { viewModel.clearTemporaryCachesForDoctor() },
+                onDismiss = { viewModel.closeZuekoAiCenter() }
+            )
+        }
+
+        // 5A-2. v1.4.0 PRO (Image 4) — Contextual Orbital Roulette Modal (~1.2s GPU spin)
+        if (showContextualRoulette) {
+            val cineSubTab by viewModel.cineProSubTab.collectAsStateWithLifecycle()
+            val movieRows by viewModel.movieCatalogRows.collectAsStateWithLifecycle()
+            val seriesRows by viewModel.seriesCatalogRows.collectAsStateWithLifecycle()
+            val homeAddonRows by viewModel.homeAddonRows.collectAsStateWithLifecycle()
+            val forYouRow by viewModel.forYouTodayRow.collectAsStateWithLifecycle()
+            val multiSnap by viewModel.multiBlockSnapshot.collectAsStateWithLifecycle()
+            val userLiveRaw by viewModel.liveChannels.collectAsStateWithLifecycle()
+
+            val rouletteContext = remember(destination, cineSubTab) {
+                if ((destination == AppDestination.CINE_PRO || destination == AppDestination.EXPLORE) &&
+                    cineSubTab == CineProSubTab.SERIES_CATALOG
+                ) {
+                    com.zuekotv.app.ui.components.RouletteScreenContext.SERIES
+                } else {
+                    com.zuekotv.app.ui.components.ContextualRouletteEngine.resolveContextForDestination(destination)
+                }
+            }
+
+            val candidates = remember(
+                rouletteContext,
+                movieRows,
+                seriesRows,
+                homeAddonRows,
+                forYouRow,
+                multiSnap,
+                userLiveRaw,
+                kidsProfile
+            ) {
+                val stremioPool = KidsModeFilter.filterVod(
+                    (forYouRow + movieRows.flatMap { it.items } + seriesRows.flatMap { it.items } + homeAddonRows.flatMap { it.items })
+                        .distinctBy { it.effectiveId },
+                    kidsProfile
+                )
+                val mergedPremium = com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine.mergeUserLiveItemsIntoPremium(
+                    premiumChannels = multiSnap.premiumChannels,
+                    userM3uLiveItems = KidsModeFilter.filterMediaItems(userLiveRaw, kidsProfile),
+                    activeDeadUrls = multiSnap.deadUrlTimestamps.keys,
+                    favoriteKeys = multiSnap.favoriteKeys
+                )
+                val livePool = KidsModeFilter.filterMultiBlock(
+                    multiSnap.colombiaChannels + multiSnap.latamChannels + mergedPremium,
+                    kidsProfile
+                )
+                com.zuekotv.app.ui.components.ContextualRouletteEngine.buildContextualCandidates(
+                    context = rouletteContext,
+                    stremioCards = stremioPool,
+                    liveChannels = livePool
+                )
+            }
+
+            com.zuekotv.app.ui.components.ContextualOrbitalRouletteModal(
+                context = rouletteContext,
+                candidates = candidates,
+                onPlayWinner = { win ->
+                    viewModel.closeContextualRoulette()
+                    val liveCh = win.liveChannel
+                    val vod = win.vodCard
+                    if (win.isLiveChannel && liveCh != null) {
+                        viewModel.playMultiBlockChannel(liveCh)
+                    } else if (vod != null) {
+                        viewModel.openVodCatalogItem(vod, forceAutoPlayBestAi = true)
+                    }
+                },
+                onViewDetails = { win ->
+                    viewModel.closeContextualRoulette()
+                    val liveCh = win.liveChannel
+                    val vod = win.vodCard
+                    if (win.isLiveChannel && liveCh != null) {
+                        viewModel.playMultiBlockChannel(liveCh)
+                    } else if (vod != null) {
+                        viewModel.openVodCatalogItem(vod, forceAutoPlayBestAi = false)
+                    }
+                },
+                onDismiss = { viewModel.closeContextualRoulette() }
+            )
+        }
+
+        // 5A-3. v1.4.0 PRO — GPU Wallpaper Adjustment Studio Modal (D-Pad + Touch + Per-Style & Custom Image)
+        if (showWallpaperStudio) {
+            val fullSettings by viewModel.settings.collectAsStateWithLifecycle()
+            com.zuekotv.app.ui.components.WallpaperProStudioModal(
+                settings = fullSettings,
+                activeAppVisualStyle = activeVisualStyle,
+                onSetUseGlobalFixed = { viewModel.setUseGlobalFixedWallpaper(it) },
+                onSaveStyleBinding = { st, bind -> viewModel.saveStyleWallpaperBinding(st, bind) },
+                onSelectGlobalBundled = { viewModel.selectBundledWallpaper(it) },
+                onPickCustomGalleryImage = { targetStyle ->
+                    viewModel.setPendingGalleryTargetStyle(targetStyle)
+                    runCatching {
+                        studioGalleryLauncher.launch("image/*")
+                    }.onFailure {
+                        viewModel.emitToast("Este TV no incluye Galería local; usa 'Subir desde QR'")
+                    }
+                },
+                onOpenQrUpload = {
+                    viewModel.closeWallpaperStudio()
+                    viewModel.startQrMagicServer()
+                },
+                onSaveTransform = { key, cfg -> viewModel.saveWallpaperTransform(key, cfg) },
+                onResetTransform = { key -> viewModel.resetWallpaperTransform(key) },
+                onDismiss = { viewModel.closeWallpaperStudio() }
+            )
+        }
+
+        // 5-Legacy. Transverse Orbital "Zueko AI" Assistant Modal (kept intact for legacy callers)
         if (showZuekoAiModal) {
             ZuekoAiAssistantDialog(
                 query = zuekoAiQuery,
@@ -1085,10 +1317,14 @@ private fun HomeDestinationPane(
         onResumeProgress = { viewModel.playFromWatchProgress(it) },
         onRemoveProgress = { viewModel.removeFromContinueWatching(it) },
         onOpenQrMagic = { viewModel.startQrMagicServer() },
-        onOpenWhatToWatchAi = { viewModel.openWhatToWatchDialog() },
-        onOpenOrbitalRoulette = { viewModel.openOrbitalRoulette() },
+        onOpenWhatToWatchAi = { viewModel.openZuekoAiCenter() },
+        onOpenOrbitalRoulette = { viewModel.openContextualRoulette() },
         onOpenAddM3uDialog = { viewModel.openAddM3uQuickDialog() },
-        onLoadDemoCatalog = { viewModel.loadOpenDemoContent() }
+        onLoadDemoCatalog = { viewModel.loadOpenDemoContent() },
+        visualStyleMode = settings.homeVisualStyleMode,
+        onSelectVisualStyleMode = { viewModel.setHomeVisualStyleMode(it) },
+        onPlayVodBestUrlAi = { viewModel.openVodCatalogItem(it, forceAutoPlayBestAi = true) },
+        onToggleVodMyList = { viewModel.toggleVodCardInWatchlist(it) }
     )
 }
 
@@ -1133,6 +1369,40 @@ private fun LiveTvDestinationPane(viewModel: MainViewModel) {
     val colombiaRefreshing by viewModel.colombiaRefreshing.collectAsStateWithLifecycle()
     val colombiaProbing by viewModel.colombiaProbing.collectAsStateWithLifecycle()
     val colombiaUpdatedAt by viewModel.colombiaUpdatedAt.collectAsStateWithLifecycle()
+
+    // v1.4.0 PRO: Triple Auto-Updating IPTV Engine (🇨🇴 TV Colombia + 🌎 TV Latina + ⭐ TV Premium)
+    val multiBlockSnapshot by viewModel.multiBlockSnapshot.collectAsStateWithLifecycle()
+    val iptvCountryFilter by viewModel.iptvCountryFilter.collectAsStateWithLifecycle()
+    val iptvGenreFilter by viewModel.iptvGenreFilter.collectAsStateWithLifecycle()
+    val iptvOnlyActive by viewModel.iptvOnlyActive.collectAsStateWithLifecycle()
+    val multiBlockRefreshing by viewModel.multiBlockRefreshing.collectAsStateWithLifecycle()
+    val multiBlockProbing by viewModel.multiBlockProbing.collectAsStateWithLifecycle()
+
+    LaunchedEffect(Unit) {
+        viewModel.ensureMultiBlockIptvLoaded()
+    }
+
+    val filteredCoBlock = remember(multiBlockSnapshot.colombiaChannels, kidsProfile) {
+        KidsModeFilter.filterMultiBlock(multiBlockSnapshot.colombiaChannels, kidsProfile)
+    }
+    val filteredLatamBlock = remember(multiBlockSnapshot.latamChannels, kidsProfile) {
+        KidsModeFilter.filterMultiBlock(multiBlockSnapshot.latamChannels, kidsProfile)
+    }
+    val filteredPremBlock = remember(
+        multiBlockSnapshot.premiumChannels,
+        multiBlockSnapshot.deadUrlTimestamps,
+        multiBlockSnapshot.favoriteKeys,
+        liveChannels,
+        kidsProfile
+    ) {
+        val merged = com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine.mergeUserLiveItemsIntoPremium(
+            premiumChannels = multiBlockSnapshot.premiumChannels,
+            userM3uLiveItems = liveChannels,
+            activeDeadUrls = multiBlockSnapshot.deadUrlTimestamps.keys,
+            favoriteKeys = multiBlockSnapshot.favoriteKeys
+        )
+        KidsModeFilter.filterMultiBlock(merged, kidsProfile)
+    }
 
     LiveTvScreen(
         smartFolders = liveSmartFolders,
@@ -1194,6 +1464,32 @@ private fun LiveTvDestinationPane(viewModel: MainViewModel) {
                 onToggleOnlyActive = { viewModel.toggleColombiaOnlyActive() },
                 onPlay = { viewModel.playColombiaChannel(it) }
             )
+        },
+        neonSpheresHubContent = { query ->
+            com.zuekotv.app.ui.screens.M3uNeonSpheresHub(
+                colombiaChannels = filteredCoBlock,
+                latamChannels = filteredLatamBlock,
+                premiumChannels = filteredPremBlock,
+                selectedCountry = iptvCountryFilter,
+                selectedGenre = iptvGenreFilter,
+                onlyActiveSignals = iptvOnlyActive,
+                isRefreshing = multiBlockRefreshing,
+                isProbingHealth = multiBlockProbing,
+                searchQuery = query,
+                onSelectCountry = { viewModel.selectIptvCountryFilter(it) },
+                onSelectGenre = { viewModel.selectIptvGenreFilter(it) },
+                onToggleOnlyActive = { viewModel.setIptvOnlyActive(it) },
+                onManualRefreshAll = { viewModel.refreshMultiBlockIptvNow() },
+                onRunSmartSignalDoctor = { viewModel.runMultiBlockSmartSignalDoctor() },
+                onPlayChannelSignal = { ch, sigIdx, pool ->
+                    viewModel.playMultiBlockChannel(ch, sigIdx, pool)
+                },
+                onToggleFavoriteChannel = { viewModel.toggleMultiBlockFavorite(it) },
+                onOpenAddExternalPremiumM3u = {
+                    viewModel.selectSettingsHubSubTab(SettingsHubSubTab.M3U_LISTS)
+                    viewModel.navigateTo(AppDestination.SETTINGS)
+                }
+            )
         }
     )
 }
@@ -1211,6 +1507,7 @@ private fun MoviesDestinationPane(viewModel: MainViewModel) {
     val bestRemakes by viewModel.bestRemakes.collectAsStateWithLifecycle()
     val upcomingReleases by viewModel.upcomingReleases.collectAsStateWithLifecycle()
     val isLoadingMovieCatalog by viewModel.isLoadingMovieCatalog.collectAsStateWithLifecycle()
+    val vodWatchlist by viewModel.vodWatchlist.collectAsStateWithLifecycle()
 
     MoviesCleanGridScreen(
         movieCatalogRows = movieCatalogRows,
@@ -1237,7 +1534,10 @@ private fun MoviesDestinationPane(viewModel: MainViewModel) {
                 }
             }
         },
-        onFilterSelected = { viewModel.ensureMoviesGridFilterLoaded(it) }
+        onFilterSelected = { viewModel.ensureMoviesGridFilterLoaded(it) },
+        vodWatchlist = vodWatchlist,
+        onPlayVodBestUrlAi = { card -> viewModel.openVodCatalogItem(card, forceAutoPlayBestAi = true) },
+        onToggleVodMyList = { card -> viewModel.toggleVodCardInWatchlist(card) }
     )
 }
 
@@ -1301,7 +1601,7 @@ private fun CineProDestinationPane(
         bestRemakes = bestRemakes,
         upcomingReleases = upcomingReleases,
         onRefreshWeeklyCurated = { viewModel.refreshWeeklyCuratedLists() },
-        onOpenOrbitalRoulette = { viewModel.openOrbitalRoulette() },
+        onOpenOrbitalRoulette = { viewModel.openContextualRoulette() },
         onAddCardToWeeklyPlan = { viewModel.addCardToWeeklyPlan(it) },
         smartFolders = globalSmartFolders,
         openedFolder = openedExploreFolder,
@@ -1317,7 +1617,7 @@ private fun CineProDestinationPane(
                 CineProSubTab.SERIES_CATALOG -> VoiceTargetScreen.SERIES
                 CineProSubTab.MOVIES_CATALOG -> VoiceTargetScreen.MOVIES
                 else -> {
-                    viewModel.openZuekoAiModal()
+                    viewModel.openZuekoAiCenter(com.zuekotv.app.ui.screens.ZuekoAiCenterSection.PLOT_SEARCH)
                     VoiceTargetScreen.ZUEKO_AI
                 }
             }
@@ -1360,7 +1660,9 @@ private fun CineProDestinationPane(
         onPlayM3uItem = { viewModel.playMediaItem(it) },
         onOpenM3uDetail = { viewModel.openItemDetail(it) },
         onToggleFavoriteM3u = { viewModel.toggleFavorite(it) },
-        isCategoryLocked = { type, cat -> viewModel.isCategoryLocked(type, cat) }
+        isCategoryLocked = { type, cat -> viewModel.isCategoryLocked(type, cat) },
+        onPlayVodBestUrlAi = { card -> viewModel.openVodCatalogItem(card, forceAutoPlayBestAi = true) },
+        onToggleVodMyList = { card -> viewModel.toggleVodCardInWatchlist(card) }
     )
 }
 
@@ -1399,7 +1701,7 @@ private fun ProfileAiDestinationPane(viewModel: MainViewModel) {
         onDeleteCustomGalleryPhoto = { viewModel.deleteCustomGalleryWallpaper(it) },
         onUpdateBackgroundDim = { viewModel.updateBackgroundDim(it) },
         onSelectProfileMood = { viewModel.setActiveProfileMood(it) },
-        onOpenOrbitalRoulette = { viewModel.openOrbitalRoulette() },
+        onOpenOrbitalRoulette = { viewModel.openContextualRoulette() },
         onResetTasteDna = { viewModel.resetTasteDna() },
         onCycleWeeklyPriority = { viewModel.cycleWeeklyPlanPriority(it) },
         onRemoveWeeklyItem = { viewModel.removeWeeklyPlanItem(it) },
@@ -1522,6 +1824,10 @@ private fun SettingsDestinationPane(viewModel: MainViewModel) {
         lastCrashReport = lastCrashReport,
         onRefreshLastCrash = { viewModel.refreshLastCrashReport() },
         onClearLastCrash = { viewModel.clearLastCrashReport() },
+        onOpenWallpaperProStudio = { viewModel.openWallpaperStudio() },
+        externalPremiumM3uUrls = settings.externalPremiumM3uUrls,
+        onAddExternalPremiumM3uUrl = { viewModel.addExternalPremiumM3uUrl(it) },
+        onRemoveExternalPremiumM3uUrl = { viewModel.removeExternalPremiumM3uUrl(it) },
         onShowToast = { viewModel.emitToast(it) }
     )
 }
@@ -1621,12 +1927,24 @@ object SideRailAccordionController {
  * - Clean D-Pad Focus Wiring: Down from the last visible scrollable item jumps cleanly to `"Zueko AI"`,
  *   and Up from `"Zueko AI"` returns cleanly to the scrollable zone without ever getting stuck.
  */
+private data class CosmicSideRailEntry(
+    val id: String,
+    val label: String,
+    val glyph: com.zuekotv.app.ui.components.CosmicSideNavGlyph,
+    val matchDestinations: Set<AppDestination> = emptySet(),
+    val accordionKeyDest: AppDestination? = null,
+    val onClickAction: () -> Unit
+)
+
 @Composable
 private fun CyberOrbitalSideRail(
     destinations: List<AppDestination>,
     selected: AppDestination,
+    cineOnlyMode: Boolean = false,
     onSelect: (AppDestination) -> Unit,
     onSelectSubItem: (SideRailSubItem) -> Unit,
+    onOpenSearch: () -> Unit = {},
+    onOpenAddons: () -> Unit = {},
     onOpenZuekoAi: () -> Unit
 ) {
     val isTv = LocalIsTvDevice.current
@@ -1637,10 +1955,10 @@ private fun CyberOrbitalSideRail(
 
     // Zero multi-frame layout animation on Android TV for instant 60 FPS D-Pad response
     val railWidth = if (isTv) {
-        if (isExpanded) 222.dp else 80.dp
+        if (isExpanded) 226.dp else 80.dp
     } else {
         val animWidth by animateDpAsState(
-            targetValue = if (isExpanded) 222.dp else 82.dp,
+            targetValue = if (isExpanded) 226.dp else 82.dp,
             animationSpec = spring(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessMediumLow),
             label = "orbital_rail_width"
         )
@@ -1650,11 +1968,74 @@ private fun CyberOrbitalSideRail(
     val navScrollState = rememberScrollState()
     val lastScrollableItemFocusRequester = remember { FocusRequester() }
     val bottomAiFocusRequester = remember { FocusRequester() }
+    val bottomSettingsFocusRequester = remember { FocusRequester() }
 
-    val lastDestination = destinations.lastOrNull()
-    val lastDestSubItems = remember(isExpanded, expandedDrawerDest, lastDestination) {
-        if (isExpanded && lastDestination != null && expandedDrawerDest == lastDestination) {
-            SideRailAccordionController.subItemsFor(lastDestination)
+    val scrollableCosmicEntries = remember(cineOnlyMode, destinations) {
+        buildList {
+            add(
+                CosmicSideRailEntry(
+                    id = "cosmic_search",
+                    label = "Buscar",
+                    glyph = com.zuekotv.app.ui.components.CosmicSideNavGlyph.SEARCH_ORBIT,
+                    onClickAction = onOpenSearch
+                )
+            )
+            add(
+                CosmicSideRailEntry(
+                    id = "cosmic_home",
+                    label = "Inicio",
+                    glyph = com.zuekotv.app.ui.components.CosmicSideNavGlyph.PORTAL_HOME,
+                    matchDestinations = setOf(AppDestination.HOME),
+                    onClickAction = { onSelect(AppDestination.HOME) }
+                )
+            )
+            add(
+                CosmicSideRailEntry(
+                    id = "cosmic_movies",
+                    label = "Películas",
+                    glyph = com.zuekotv.app.ui.components.CosmicSideNavGlyph.RINGED_REEL_MOVIES,
+                    matchDestinations = setOf(AppDestination.MOVIES),
+                    onClickAction = { onSelect(AppDestination.MOVIES) }
+                )
+            )
+            add(
+                CosmicSideRailEntry(
+                    id = "cosmic_series",
+                    label = "Series",
+                    glyph = com.zuekotv.app.ui.components.CosmicSideNavGlyph.STACKED_SERIES,
+                    matchDestinations = setOf(AppDestination.SERIES, AppDestination.CINE_PRO, AppDestination.EXPLORE),
+                    accordionKeyDest = AppDestination.CINE_PRO,
+                    onClickAction = { onSelect(AppDestination.SERIES) }
+                )
+            )
+            if (!cineOnlyMode) {
+                add(
+                    CosmicSideRailEntry(
+                        id = "cosmic_live_m3u",
+                        label = "TV en Vivo / Listas M3U",
+                        glyph = com.zuekotv.app.ui.components.CosmicSideNavGlyph.ORBITAL_ANTENNA_LIVE,
+                        matchDestinations = setOf(AppDestination.LIVE_TV, AppDestination.SOURCES),
+                        accordionKeyDest = AppDestination.LIVE_TV,
+                        onClickAction = { onSelect(AppDestination.LIVE_TV) }
+                    )
+                )
+            }
+            add(
+                CosmicSideRailEntry(
+                    id = "cosmic_addons",
+                    label = "Complementos",
+                    glyph = com.zuekotv.app.ui.components.CosmicSideNavGlyph.CONSTELLATION_CUBE_ADDONS,
+                    onClickAction = onOpenAddons
+                )
+            )
+        }
+    }
+
+    val lastEntry = scrollableCosmicEntries.lastOrNull()
+    val lastEntrySubItems = remember(isExpanded, expandedDrawerDest, lastEntry) {
+        val acc = lastEntry?.accordionKeyDest
+        if (isExpanded && acc != null && expandedDrawerDest == acc) {
+            SideRailAccordionController.subItemsFor(acc)
         } else {
             emptyList()
         }
@@ -1673,14 +2054,16 @@ private fun CyberOrbitalSideRail(
                 }
             )
             .clip(railShape)
-            .background(Color(0xCC0A0D18))
+            // Image 3 Exact Dark Crystal Background Color(0xB80B0F1E) + Fine Luminous Border
+            .background(Color(0xB80B0F1E))
             .border(
-                width = 1.dp,
+                width = 1.15.dp,
                 brush = Brush.verticalGradient(
                     listOf(
+                        ZuekoSky.copy(alpha = 0.78f),
                         ZuekoViolet.copy(alpha = 0.72f),
-                        ZuekoSky.copy(alpha = 0.65f),
-                        ZuekoViolet.copy(alpha = 0.35f)
+                        ZuekoAmber.copy(alpha = 0.42f),
+                        ZuekoSky.copy(alpha = 0.55f)
                     )
                 ),
                 shape = railShape
@@ -1688,14 +2071,13 @@ private fun CyberOrbitalSideRail(
             .focusGroup()
             .onFocusChanged { railHasFocus = it.hasFocus }
     ) {
-        // Rigid Two-Zone Column(Modifier.fillMaxSize()): [Header + Scrollable weight(1f)] + [Fixed Bottom AI Footer]
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 10.dp),
+                .padding(horizontal = 9.dp),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            // Compact Top Logo Header
+            // Official ZUEKO TV Logo Header (REGLA 0: 100% Untouched R.drawable.zueko_logo)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1716,34 +2098,39 @@ private fun CyberOrbitalSideRail(
                         icon = if (pinnedExpanded) ZuekoIcons.SidebarCollapse else ZuekoIcons.SidebarExpand,
                         contentDescription = "Colapsar o Fijar Rail",
                         tint = ZuekoSky,
-                        buttonSize = 30.dp,
-                        iconSize = 15.dp,
+                        buttonSize = 28.dp,
+                        iconSize = 14.dp,
                         onClick = { pinnedExpanded = !pinnedExpanded }
                     )
                 }
             }
 
-            // ZONE 1: Scrollable Navigation Sections & Smart Accordion Drawers (Strictly Modifier.weight(1f))
+            // ZONE 1: Scrollable Cosmic Navigation Items & Smart Accordion Drawers
             Column(
                 horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(5.dp),
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
                     .verticalScroll(navScrollState)
-                    .padding(vertical = 4.dp)
+                    .padding(vertical = 3.dp)
             ) {
-                destinations.forEach { dest ->
-                    val isSel = selected == dest
-                    val hasDrawer = SideRailAccordionController.hasExpandableDrawer(dest)
-                    val isDrawerOpen = isExpanded && expandedDrawerDest == dest
-                    val subItems = if (isDrawerOpen) SideRailAccordionController.subItemsFor(dest) else emptyList()
-                    val isVeryLastScrollableNode = (dest == lastDestination && lastDestSubItems.isEmpty())
+                scrollableCosmicEntries.forEach { entry ->
+                    val isSel = selected in entry.matchDestinations
+                    val accDest = entry.accordionKeyDest
+                    val hasDrawer = accDest != null && SideRailAccordionController.hasExpandableDrawer(accDest)
+                    val isDrawerOpen = isExpanded && accDest != null && expandedDrawerDest == accDest
+                    val subItems = if (isDrawerOpen && accDest != null) SideRailAccordionController.subItemsFor(accDest) else emptyList()
+                    val isVeryLastScrollableNode = (entry.id == lastEntry?.id && lastEntrySubItems.isEmpty())
 
                     GlassFocusableCard(
                         onClick = {
-                            expandedDrawerDest = SideRailAccordionController.toggleDrawer(expandedDrawerDest, dest)
-                            onSelect(dest)
+                            expandedDrawerDest = if (accDest != null) {
+                                SideRailAccordionController.toggleDrawer(expandedDrawerDest, accDest)
+                            } else {
+                                null
+                            }
+                            entry.onClickAction()
                         },
                         selected = isSel,
                         shape = RoundedCornerShape(16.dp),
@@ -1763,7 +2150,7 @@ private fun CyberOrbitalSideRail(
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = if (isExpanded) 10.dp else 0.dp, vertical = 7.dp),
+                                .padding(horizontal = if (isExpanded) 9.dp else 0.dp, vertical = 6.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = if (isExpanded) Arrangement.Start else Arrangement.Center
                         ) {
@@ -1773,10 +2160,11 @@ private fun CyberOrbitalSideRail(
                                     .clip(CircleShape)
                                     .background(
                                         if (isSel || isFocused) {
-                                            Brush.linearGradient(
+                                            Brush.radialGradient(
                                                 listOf(
-                                                    ZuekoViolet.copy(alpha = 0.35f),
-                                                    ZuekoSky.copy(alpha = 0.35f)
+                                                    ZuekoSky.copy(alpha = 0.36f),
+                                                    ZuekoViolet.copy(alpha = 0.30f),
+                                                    Color.Transparent
                                                 )
                                             )
                                         } else {
@@ -1786,28 +2174,27 @@ private fun CyberOrbitalSideRail(
                                     .then(
                                         if (isSel || isFocused) {
                                             Modifier.border(
-                                                width = 1.4.dp,
-                                                brush = Brush.linearGradient(listOf(ZuekoViolet, ZuekoSky)),
+                                                width = if (isFocused) 1.7.dp else 1.2.dp,
+                                                brush = Brush.linearGradient(listOf(ZuekoSky, ZuekoViolet, ZuekoAmber)),
                                                 shape = CircleShape
                                             )
                                         } else Modifier
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Icon(
-                                    imageVector = iconForDestination(dest),
-                                    contentDescription = dest.label,
-                                    tint = if (isSel || isFocused) Color.White else ZuekoTextSecondary,
-                                    modifier = Modifier.size(18.dp)
+                                com.zuekotv.app.ui.components.CosmicNavIconCanvas(
+                                    glyph = entry.glyph,
+                                    highlighted = isSel || isFocused,
+                                    modifier = Modifier.size(20.dp)
                                 )
                             }
                             if (isExpanded) {
-                                Spacer(Modifier.width(9.dp))
+                                Spacer(Modifier.width(8.dp))
                                 Text(
-                                    text = dest.label,
+                                    text = entry.label,
                                     color = if (isSel || isFocused) Color.White else ZuekoTextSecondary,
                                     fontWeight = if (isSel || isFocused) FontWeight.ExtraBold else FontWeight.Medium,
-                                    fontSize = 12.5.sp,
+                                    fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
@@ -1824,16 +2211,15 @@ private fun CyberOrbitalSideRail(
                         }
                     }
 
-                    // Single-Open Accordion Sub-Drawer (zero animateContentSize on TV)
                     if (subItems.isNotEmpty()) {
                         Column(
-                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(start = 14.dp, top = 1.dp, bottom = 2.dp)
+                                .padding(start = 13.dp, top = 1.dp, bottom = 2.dp)
                         ) {
                             subItems.forEachIndexed { subIdx, subItem ->
-                                val isLastSubNode = (dest == lastDestination && subIdx == subItems.lastIndex)
+                                val isLastSubNode = (entry.id == lastEntry?.id && subIdx == subItems.lastIndex)
                                 GlassFocusableCard(
                                     onClick = { onSelectSubItem(subItem) },
                                     shape = RoundedCornerShape(11.dp),
@@ -1853,20 +2239,20 @@ private fun CyberOrbitalSideRail(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                                            .padding(horizontal = 9.dp, vertical = 4.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
                                         Text(
-                                            text = "•",
-                                            color = if (subFocused) Color.White else ZuekoSky,
-                                            fontSize = 11.sp,
+                                            text = "✦",
+                                            color = if (subFocused) ZuekoAmber else ZuekoSky,
+                                            fontSize = 9.5.sp,
                                             fontWeight = FontWeight.ExtraBold
                                         )
                                         Text(
                                             text = subItem.label,
                                             color = if (subFocused) Color.White else ZuekoTextSecondary,
-                                            fontSize = 11.5.sp,
+                                            fontSize = 11.sp,
                                             fontWeight = if (subFocused) FontWeight.Bold else FontWeight.Medium,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -1879,18 +2265,20 @@ private fun CyberOrbitalSideRail(
                 }
             }
 
-            // ZONE 2: Immovable Fixed Footer (Subtle HorizontalDivider + Dedicated Fixed Container with 12.dp bottom padding)
+            // ZONE 2: Immovable Bottom Cosmic Footer — 7) Saturno Brillante "Zueko AI" + 8) Engranaje Orbital "Ajustes"
             HorizontalDivider(
                 color = Color.White.copy(alpha = 0.14f),
                 thickness = 1.dp,
                 modifier = Modifier.fillMaxWidth()
             )
 
-            Box(
+            Column(
+                verticalArrangement = Arrangement.spacedBy(5.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(top = 8.dp, bottom = 12.dp)
+                    .padding(top = 6.dp, bottom = 10.dp)
             ) {
+                // 7) Saturno Brillante: Zueko AI (opens Centro Zueko AI)
                 GlassFocusableCard(
                     onClick = onOpenZuekoAi,
                     shape = RoundedCornerShape(16.dp),
@@ -1900,28 +2288,114 @@ private fun CyberOrbitalSideRail(
                         .focusRequester(bottomAiFocusRequester)
                         .focusProperties {
                             up = lastScrollableItemFocusRequester
+                            down = bottomSettingsFocusRequester
                         }
                 ) { isFocused ->
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = if (isExpanded) 12.dp else 0.dp, vertical = 9.dp),
+                            .padding(horizontal = if (isExpanded) 10.dp else 0.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = if (isExpanded) Arrangement.Start else Arrangement.Center
                     ) {
-                        Icon(
-                            imageVector = ZuekoIcons.SaturnOrb,
-                            contentDescription = "Zueko AI",
-                            tint = if (isFocused) Color.White else ZuekoSky,
-                            modifier = Modifier.size(20.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    Brush.radialGradient(
+                                        listOf(
+                                            ZuekoAmber.copy(alpha = if (isFocused) 0.42f else 0.22f),
+                                            ZuekoViolet.copy(alpha = 0.26f),
+                                            Color.Transparent
+                                        )
+                                    )
+                                )
+                                .border(
+                                    width = if (isFocused) 1.7.dp else 1.2.dp,
+                                    brush = Brush.linearGradient(listOf(ZuekoAmber, ZuekoSky, ZuekoViolet)),
+                                    shape = CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            com.zuekotv.app.ui.components.CosmicNavIconCanvas(
+                                glyph = com.zuekotv.app.ui.components.CosmicSideNavGlyph.GLOWING_SATURN_AI,
+                                highlighted = true,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                         if (isExpanded) {
-                            Spacer(Modifier.width(9.dp))
+                            Spacer(Modifier.width(8.dp))
                             Text(
                                 text = "Zueko AI",
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 13.sp,
+                                fontSize = 12.5.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+
+                // 8) Engranaje Orbital: Ajustes
+                val isSettingsSel = selected == AppDestination.SETTINGS || selected == AppDestination.PROFILE_AI
+                GlassFocusableCard(
+                    onClick = { onSelect(AppDestination.SETTINGS) },
+                    selected = isSettingsSel,
+                    shape = RoundedCornerShape(16.dp),
+                    focusScale = 1.04f,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(bottomSettingsFocusRequester)
+                        .focusProperties {
+                            up = bottomAiFocusRequester
+                        }
+                ) { isFocused ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = if (isExpanded) 10.dp else 0.dp, vertical = 7.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = if (isExpanded) Arrangement.Start else Arrangement.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(32.dp)
+                                .clip(CircleShape)
+                                .then(
+                                    if (isSettingsSel || isFocused) {
+                                        Modifier
+                                            .background(
+                                                Brush.radialGradient(
+                                                    listOf(
+                                                        ZuekoSky.copy(alpha = 0.34f),
+                                                        ZuekoViolet.copy(alpha = 0.28f),
+                                                        Color.Transparent
+                                                    )
+                                                )
+                                            )
+                                            .border(
+                                                width = if (isFocused) 1.7.dp else 1.2.dp,
+                                                brush = Brush.linearGradient(listOf(ZuekoSky, ZuekoViolet, ZuekoAmber)),
+                                                shape = CircleShape
+                                            )
+                                    } else Modifier
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            com.zuekotv.app.ui.components.CosmicNavIconCanvas(
+                                glyph = com.zuekotv.app.ui.components.CosmicSideNavGlyph.ORBITAL_GEAR_SETTINGS,
+                                highlighted = isSettingsSel || isFocused,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                        if (isExpanded) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = "Ajustes",
+                                color = if (isSettingsSel || isFocused) Color.White else ZuekoTextSecondary,
+                                fontWeight = if (isSettingsSel || isFocused) FontWeight.ExtraBold else FontWeight.Medium,
+                                fontSize = 12.sp,
                                 maxLines = 1
                             )
                         }

@@ -163,7 +163,7 @@ fun SourcesScreen(
                 }
                 if (isSyncing) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        CircularProgressIndicator(color = ZuekoSky, strokeWidth = 2.5.dp, modifier = Modifier.size(20.dp))
+                        com.zuekotv.app.ui.components.SaturnOrbitLoader(size = 22.dp)
                         Spacer(Modifier.width(8.dp))
                         Text("Indexando...", color = ZuekoSky, fontSize = 13.sp, fontWeight = FontWeight.Bold)
                     }

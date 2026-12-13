@@ -50,6 +50,12 @@ object KidsModeFilter {
     fun filterColombia(channels: List<ColombiaChannel>, kids: Boolean): List<ColombiaChannel> =
         if (!kids) channels else channels.filter { isChannelAllowed(it.name, it.folder.label) }
 
+    fun filterMultiBlock(
+        channels: List<com.zuekotv.app.data.live.MultiBlockChannel>,
+        kids: Boolean
+    ): List<com.zuekotv.app.data.live.MultiBlockChannel> =
+        if (!kids) channels else channels.filter { isChannelAllowed(it.name, it.groupTitle) }
+
     fun hashPin(pin: String): String {
         val digest = MessageDigest.getInstance("SHA-256").digest(("zueko-kids::" + pin.trim()).toByteArray(Charsets.UTF_8))
         return digest.joinToString("") { "%02x".format(Locale.ROOT, it) }

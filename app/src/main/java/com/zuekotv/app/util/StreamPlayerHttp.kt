@@ -190,13 +190,78 @@ object StreamPlayerHttp {
         )
     }
 
+    /**
+     * Parses raw `#EXTVLCOPT:` or `#KODIPROP:` lines safely without ever throwing on null/malformed input.
+     * Supports `http-user-agent`, `http-referrer` / `http-referer`, `http-origin`, `http-cookie`, and `Authorization`.
+     */
+    fun parseExtVlcOptHeaders(lines: Iterable<String?>?): Map<String, String> {
+        if (lines == null) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        for (rawLine in lines) {
+            val line = rawLine?.trim().orEmpty()
+            if (line.isEmpty()) continue
+            val payload = when {
+                line.startsWith("#EXTVLCOPT:", ignoreCase = true) -> line.substringAfter(':')
+                line.startsWith("EXTVLCOPT:", ignoreCase = true) -> line.substringAfter(':')
+                line.startsWith("#KODIPROP:", ignoreCase = true) -> line.substringAfter(':')
+                else -> line
+            }.trim()
+            val eq = payload.indexOf('=')
+            if (eq <= 0) continue
+            val rawKey = payload.substring(0, eq).trim()
+            val rawVal = payload.substring(eq + 1).trim()
+            val cleanKey = sanitizeHeaderName(rawKey)
+            if (cleanKey.isEmpty()) continue
+            val isUrlHeader = cleanKey.equals("Referer", ignoreCase = true) || cleanKey.equals("Origin", ignoreCase = true)
+            val cleanVal = sanitizeHeaderValue(rawVal, isUrlLike = isUrlHeader)
+            if (cleanVal.isNotEmpty()) {
+                out[cleanKey] = cleanVal
+            }
+        }
+        return out
+    }
+
+    /**
+     * v1.4.0 PRO — Null-safe [androidx.media3.datasource.DefaultHttpDataSource.Factory] configured with
+     * `setAllowCrossProtocolRedirects(true)` (HTTP <-> HTTPS IPTV redirects) and sanitized `#EXTVLCOPT` headers.
+     */
+    @OptIn(UnstableApi::class)
+    fun buildNullSafeHttpDataSourceFactory(
+        spec: CleanStreamSpec,
+        connectTimeoutMs: Int = 15_000,
+        readTimeoutMs: Int = 25_000
+    ): androidx.media3.datasource.DefaultHttpDataSource.Factory {
+        val safeUa = sanitizeUserAgent(spec.userAgent)
+        val safeProps = LinkedHashMap<String, String>(spec.headers.size)
+        spec.headers.forEach { (k, v) ->
+            val ck = sanitizeHeaderName(k)
+            val cv = sanitizeHeaderValue(
+                v,
+                isUrlLike = ck.equals("Referer", ignoreCase = true) || ck.equals("Origin", ignoreCase = true)
+            )
+            if (ck.isNotEmpty() && cv.isNotEmpty()) {
+                safeProps[ck] = cv
+            }
+        }
+        return androidx.media3.datasource.DefaultHttpDataSource.Factory()
+            .setUserAgent(safeUa)
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(connectTimeoutMs)
+            .setReadTimeoutMs(readTimeoutMs)
+            .apply {
+                if (safeProps.isNotEmpty()) {
+                    setDefaultRequestProperties(safeProps)
+                }
+            }
+    }
+
     private fun normalizeHeaderName(key: String): String {
         return when (key.lowercase()) {
             "user-agent", "http-user-agent" -> "User-Agent"
-            "referer", "http-referrer", "referrer" -> "Referer"
-            "origin" -> "Origin"
-            "cookie" -> "Cookie"
-            "authorization" -> "Authorization"
+            "referer", "http-referrer", "http-referer", "referrer" -> "Referer"
+            "origin", "http-origin" -> "Origin"
+            "cookie", "http-cookie" -> "Cookie"
+            "authorization", "http-authorization" -> "Authorization"
             else -> key
         }
     }

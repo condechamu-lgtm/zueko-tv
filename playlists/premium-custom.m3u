@@ -1,0 +1,60 @@
+#EXTM3U
+# =====================================================================================
+#  ZUEKO TV PRO v1.4.0 · ⭐ TV Premium / Personalizada — plantilla remota editable
+#
+#  Sincronizado automáticamente cada 12 horas desde:
+#    https://raw.githubusercontent.com/condechamu-lgtm/zueko-tv/main/playlists/premium-custom.m3u
+#  y combinable con cualquier URL M3U remota externa vinculada desde Ajustes o Puente QR.
+#
+#  Estructura base por categorías:
+#   1. Cine y Series
+#   2. Deportes
+#   3. Documentales / Ciencia
+#   4. Infantil
+#
+#  Edítalo directamente en GitHub sin recompilar el APK. Para señales con respaldo
+#  repite el mismo nombre de canal en varias entradas (Señal 1, Señal 2, Señal 3).
+# =====================================================================================
+
+# --- 1. CINE Y SERIES ---
+#EXTINF:-1 tvg-id="RuntimeCine.es" tvg-country="ES" tvg-logo="" group-title="Cine y Series",Runtime Cine y Series (1080p)
+https://stream.ads.ottera.tv/playlist.m3u8?network_id=3054
+
+#EXTINF:-1 tvg-id="CineClasico.mx" tvg-country="MX" tvg-logo="" group-title="Cine y Series",Cine Latino Clásico (720p)
+https://streamingcws20.com:1936/canal22/canal22/playlist.m3u8
+
+#EXTINF:-1 tvg-id="CineArPlay.ar" tvg-country="AR" tvg-logo="" group-title="Cine y Series",Cine.AR Televisión (1080p)
+https://cntlnk-main-edge-access.secure.footprint.net/entrypoint/cinear_vivo01_source-20001_all.m3u8
+
+# --- 2. DEPORTES ---
+#EXTINF:-1 tvg-id="RedBullTV.es" tvg-country="ES" tvg-logo="" group-title="Deportes",Red Bull TV Deportes Extremos (1080p)
+https://rbmn-live.akamaized.net/hls/live/590964/BoRB-AT/master.m3u8
+
+#EXTINF:-1 tvg-id="DeporTVPrem.ar" tvg-country="AR" tvg-logo="" group-title="Deportes",DeporTV HD (1080p)
+https://cntlnk-main-edge-access.secure.footprint.net/entrypoint/deportv_vivo01_source-20001_all.m3u8
+
+#EXTINF:-1 tvg-id="FifaPlusEs.es" tvg-country="ES" tvg-logo="" group-title="Deportes",Teledeporte RTVE (1080p)
+https://ztnr.rtve.es/ztnr/1712295.m3u8
+
+# --- 3. DOCUMENTALES / CIENCIA ---
+#EXTINF:-1 tvg-id="NASATV.us" tvg-country="ES" tvg-logo="" group-title="Documentales / Ciencia",NASA TV Ciencia y Espacio (1080p)
+https://ntv1.akamaized.net/hls/live/2014075/NASA-NTV1-HLS/master.m3u8
+
+#EXTINF:-1 tvg-id="NASATV.us" tvg-country="ES" tvg-logo="" group-title="Documentales / Ciencia",NASA TV Ciencia y Espacio (720p)
+https://ntv2.akamaized.net/hls/live/2013923/NASA-NTV2-HLS/master.m3u8
+
+#EXTINF:-1 tvg-id="DWDoc.es" tvg-country="ES" tvg-logo="" group-title="Documentales / Ciencia",DW Documentales y Ciencia (1080p)
+https://dwamdstream104.akamaized.net/hls/live/2015530/dwstream104/index.m3u8
+
+#EXTINF:-1 tvg-id="EncuentroCiencia.ar" tvg-country="AR" tvg-logo="" group-title="Documentales / Ciencia",Encuentro Ciencia y Cultura (720p)
+https://cntlnk-main-edge-access.secure.footprint.net/entrypoint/encuentro_vivo01_source-20001_all.m3u8
+
+# --- 4. INFANTIL ---
+#EXTINF:-1 tvg-id="PakapakaPrem.ar" tvg-country="AR" tvg-logo="" group-title="Infantil",Pakapaka Kids HD (720p)
+https://cntlnk-main-edge-access.secure.footprint.net/entrypoint/pakapaka_vivo01_source-20001_all.m3u8
+
+#EXTINF:-1 tvg-id="NTVKids.cl" tvg-country="CL" tvg-logo="" group-title="Infantil",NTV Infantil y Familia (1080p)
+https://mdstrm.com/live-stream-playlist/5aaabe912c56420918184c6d.m3u8
+
+#EXTINF:-1 tvg-id="ClanRTVE.es" tvg-country="ES" tvg-logo="" group-title="Infantil",Clan RTVE Infantil (1080p)
+https://ztnr.rtve.es/ztnr/5466990.m3u8

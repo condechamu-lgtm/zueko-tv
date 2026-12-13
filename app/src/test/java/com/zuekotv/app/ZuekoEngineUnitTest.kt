@@ -1347,8 +1347,8 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(19, BuildConfig.VERSION_CODE)
-        assertEquals("1.4.0", BuildConfig.VERSION_NAME)
+        assertEquals(20, BuildConfig.VERSION_CODE)
+        assertEquals("1.4.1", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
             ?: java.io.File("app/signing/zueko-fixed.jks")
@@ -2563,4 +2563,246 @@ class ZuekoEngineUnitTest {
             restoredBindings[com.zuekotv.app.data.model.WallpaperVisualStyle.FLUID_WAVES_SATURN]?.customImagePath
         )
     }
+
+    // --- v1.4.1 PRO: zueko-backup.json Full Roundtrip, Live Subtitle Sync / Series Automation & 4K EXIF Wallpaper Studio ---
+
+    @Test
+    fun v141_zuekoBackupJson_roundTripsCustomM3uStremioAddonsFavoritesAndWallpaperPreferences() {
+        assertEquals("zueko-backup.json", com.zuekotv.app.data.backup.BackupManager.DEFAULT_BACKUP_FILENAME)
+        assertEquals(7, com.zuekotv.app.data.backup.BackupManager.CURRENT_BACKUP_VERSION)
+
+        val customTransforms = mapOf(
+            "FLUID_WAVES_SATURN_CUSTOM_IMAGE" to com.zuekotv.app.data.model.WallpaperTransformConfig(
+                zoom = 1.45f,
+                offsetX = 0.24f,
+                offsetY = -0.18f,
+                flipHorizontal = true,
+                flipVertical = false,
+                rotationDegrees = 90f,
+                fitMode = com.zuekotv.app.data.model.WallpaperFitMode.FIT,
+                veilDarkness = 0.35f,
+                sideVignette = false
+            )
+        )
+        val customBindings = mapOf(
+            com.zuekotv.app.data.model.WallpaperVisualStyle.FLUID_WAVES_SATURN to
+                com.zuekotv.app.data.model.StyleWallpaperBinding(
+                    sourceKind = com.zuekotv.app.data.model.StyleWallpaperSourceKind.CUSTOM_IMAGE,
+                    customImagePath = "/data/user/0/com.zuekotv.app/files/custom_backgrounds/custom_bg_4k.jpg"
+                ),
+            com.zuekotv.app.data.model.WallpaperVisualStyle.M3U_NEON_SPHERES to
+                com.zuekotv.app.data.model.StyleWallpaperBinding(
+                    sourceKind = com.zuekotv.app.data.model.StyleWallpaperSourceKind.BUNDLED_WEBP,
+                    bundledWallpaperName = BundledWallpaper.PACK_05.name
+                )
+        )
+
+        val snapshot = com.zuekotv.app.data.backup.PortableBackupSnapshot(
+            settings = com.zuekotv.app.data.prefs.AppSettingsState(
+                deviceUiMode = com.zuekotv.app.data.model.DeviceUiMode.TV,
+                subtitleSize = com.zuekotv.app.data.model.SubtitleSizeOption.LARGE,
+                subtitleBg = com.zuekotv.app.data.model.SubtitleBgOption.TRANSLUCENT,
+                homeVisualStyleMode = com.zuekotv.app.data.model.HomeVisualStyleMode.ORBIT_ONLY,
+                useGlobalFixedWallpaper = false,
+                perStyleWallpaperBindingsJson = com.zuekotv.app.data.model.StyleWallpaperBinding.encodeMap(customBindings),
+                wallpaperTransformsJson = com.zuekotv.app.data.model.WallpaperTransformConfig.encodeMap(customTransforms),
+                externalPremiumM3uUrls = listOf(
+                    "https://iptv.example.co/premium1.m3u8",
+                    "https://iptv.example.co/premium2.m3u"
+                ),
+                excludedWallpaperKeys = setOf("bundled:PACK_02"),
+                torrentMaxCacheMb = 1024,
+                autoPlayBestUrlAi = true
+            ),
+            includeGroqKey = false,
+            sources = listOf(
+                com.zuekotv.app.data.local.PlaylistSourceEntity(
+                    id = 9L,
+                    name = "Mi Lista M3U Colombia 4K",
+                    type = SourceType.M3U_URL,
+                    url = "https://iptv.example.co/colombia.m3u8",
+                    epgUrl = "https://iptv.example.co/epg.xml",
+                    isEnabled = true
+                )
+            ),
+            vodAddons = listOf(
+                com.zuekotv.app.data.local.VodAddonEntity(
+                    id = 4L,
+                    addonId = "org.zueko.cine4k",
+                    name = "Cine 4K Addon",
+                    manifestUrl = "https://cine4k.example.org/manifest.json",
+                    baseUrl = "https://cine4k.example.org",
+                    supportsCatalog = true,
+                    supportsStream = true,
+                    isEnabled = true
+                )
+            ),
+            vodWatchlist = listOf(
+                com.zuekotv.app.data.local.VodWatchlistEntity(
+                    imdbId = "tt15239678",
+                    mediaType = MediaType.MOVIE,
+                    title = "Dune: Parte Dos",
+                    posterUrl = "https://img.example.org/dune2.jpg"
+                )
+            ),
+            favoriteStreamKeys = listOf("m3u_fav_rcn_hd"),
+            multiBlockFavoriteKeys = setOf("COLOMBIA|caracol tv", "LATAM|dw espanol")
+        )
+
+        val encodedJson = com.zuekotv.app.data.backup.BackupManager.encodePortableSnapshotJson(snapshot)
+        assertTrue(encodedJson.contains("\"backupName\": \"zueko-backup.json\""))
+
+        val restored = com.zuekotv.app.data.backup.BackupManager.parsePortableSnapshotJson(encodedJson)
+        assertEquals(com.zuekotv.app.data.model.HomeVisualStyleMode.ORBIT_ONLY, restored.settings.homeVisualStyleMode)
+        assertFalse(restored.settings.useGlobalFixedWallpaper)
+        assertEquals(com.zuekotv.app.data.model.SubtitleSizeOption.LARGE, restored.settings.subtitleSize)
+        assertEquals(com.zuekotv.app.data.model.SubtitleBgOption.TRANSLUCENT, restored.settings.subtitleBg)
+        assertEquals(1024, restored.settings.torrentMaxCacheMb)
+        assertEquals(setOf("bundled:PACK_02"), restored.settings.excludedWallpaperKeys)
+        assertTrue(restored.settings.externalPremiumM3uUrls.contains("https://iptv.example.co/premium1.m3u8"))
+
+        val restoredTransform = restored.settings.resolveTransformForKey("FLUID_WAVES_SATURN_CUSTOM_IMAGE")
+        assertEquals(1.45f, restoredTransform.zoom, 0.001f)
+        assertEquals(0.24f, restoredTransform.offsetX, 0.001f)
+        assertEquals(-0.18f, restoredTransform.offsetY, 0.001f)
+        assertEquals(90f, restoredTransform.rotationDegrees, 0.001f)
+        assertEquals(com.zuekotv.app.data.model.WallpaperFitMode.FIT, restoredTransform.fitMode)
+        assertEquals(0.35f, restoredTransform.veilDarkness, 0.001f)
+        assertFalse(restoredTransform.sideVignette)
+
+        val restoredSaturnBinding = restored.settings.resolveBindingForStyle(
+            com.zuekotv.app.data.model.WallpaperVisualStyle.FLUID_WAVES_SATURN
+        )
+        assertEquals(
+            "/data/user/0/com.zuekotv.app/files/custom_backgrounds/custom_bg_4k.jpg",
+            restoredSaturnBinding.customImagePath
+        )
+        assertEquals(1, restored.sources.size)
+        assertEquals(1, restored.vodAddons.size)
+        assertEquals(listOf("tt15239678"), restored.vodWatchlist.map { it.imdbId })
+        assertEquals(listOf("m3u_fav_rcn_hd"), restored.favoriteStreamKeys)
+        assertEquals(setOf("COLOMBIA|caracol tv", "LATAM|dw espanol"), restored.multiBlockFavoriteKeys)
+    }
+
+    @Test
+    fun v141_liveSubtitleSynchronizer_skipIntro4Min_autoNext15s_andNetworkMonitorChip() {
+        val sync = com.zuekotv.app.util.SubtitleSyncHelper
+
+        var offset = 0L
+        offset = sync.nudgeMinus250Ms(offset)
+        assertEquals(-250L, offset)
+        offset = sync.nudgeMinus250Ms(offset)
+        assertEquals(-500L, offset)
+        assertEquals(500_000L, sync.computeNegativeClipUs(offset))
+        assertEquals(0L, sync.computePositiveDelayMs(offset))
+
+        offset = sync.resetOffsetMs()
+        assertEquals(0L, offset)
+
+        offset = sync.nudgePlus250Ms(offset)
+        assertEquals(250L, offset)
+        assertEquals(0L, sync.computeNegativeClipUs(offset))
+        assertEquals(250L, sync.computePositiveDelayMs(offset))
+        assertTrue(sync.formatOffsetLabel(offset).startsWith("+250 ms"))
+
+        // Clamping extreme offsets strictly to [-15_000ms, +15_000ms]
+        assertEquals(-15_000L, sync.nudgeOffsetMs(-14_900L, -500L))
+        assertEquals(15_000L, sync.nudgeOffsetMs(14_900L, +500L))
+
+        // Series Skip Intro (+85s) visible during first 4 minutes (1..240_000ms) & Auto Next 15s countdown
+        val auto = com.zuekotv.app.util.SeriesPlaybackAutomationHelper
+        assertEquals(240_000L, auto.SKIP_INTRO_WINDOW_MS)
+        assertEquals(85_000L, auto.SKIP_INTRO_JUMP_MS)
+        assertEquals(15, auto.NEXT_EPISODE_COUNTDOWN_SEC)
+
+        assertTrue(auto.shouldShowSkipIntro(isSeries = true, currentPositionMs = 210_000L, durationMs = 2_400_000L, dismissed = false))
+        assertFalse(auto.shouldShowSkipIntro(isSeries = true, currentPositionMs = 245_000L, durationMs = 2_400_000L, dismissed = false))
+        assertFalse(auto.shouldShowSkipIntro(isSeries = false, currentPositionMs = 30_000L, durationMs = 2_400_000L, dismissed = false))
+        assertEquals(115_000L, auto.computeSkipIntroTargetMs(currentPositionMs = 30_000L, durationMs = 2_400_000L))
+
+        assertTrue(
+            auto.shouldStartAutoNextCountdown(
+                hasNextEpisode = true,
+                currentPositionMs = 2_388_000L,
+                durationMs = 2_400_000L,
+                cancelled = false,
+                sleepStopAtEnd = false
+            )
+        )
+        assertFalse(
+            auto.shouldStartAutoNextCountdown(
+                hasNextEpisode = true,
+                currentPositionMs = 2_388_000L,
+                durationMs = 2_400_000L,
+                cancelled = true,
+                sleepStopAtEnd = false
+            )
+        )
+
+        // Live Network & Buffer Corner Chip formatting
+        val chip = com.zuekotv.app.util.LiveNetworkBufferChipState(
+            downloadBytesPerSec = 3L * 1024L * 1024L,
+            videoWidth = 3840,
+            videoHeight = 2160,
+            bufferAheadMs = 12_500L,
+            isBuffering = false
+        )
+        assertEquals("3.00 MB/s", chip.speedLabel)
+        assertEquals("3840×2160 (4K)", chip.resolutionLabel)
+        assertTrue(chip.bufferLabel.contains("Óptimo"))
+    }
+
+    @Test
+    fun v141_wallpaperClampingFitVsCover_4kExifOrientation_and25MbQrLimit() {
+        // 1. Clean toggle between Ajustar Completa (FIT) and Cubrir Pantalla (COVER) keeping Zoom, Offset, Rotation & Veil intact
+        val baseTransform = com.zuekotv.app.data.model.WallpaperTransformConfig(
+            zoom = 1.6f,
+            offsetX = -0.35f,
+            offsetY = 0.42f,
+            flipHorizontal = true,
+            flipVertical = true,
+            rotationDegrees = 270f,
+            fitMode = com.zuekotv.app.data.model.WallpaperFitMode.COVER,
+            veilDarkness = 0.50f,
+            sideVignette = true
+        ).clamped()
+
+        val fitTransform = baseTransform.copy(fitMode = com.zuekotv.app.data.model.WallpaperFitMode.FIT).clamped()
+        assertEquals(com.zuekotv.app.data.model.WallpaperFitMode.FIT, fitTransform.fitMode)
+        assertEquals("Ajustar Completa", fitTransform.fitMode.label)
+        assertEquals("Cubrir Pantalla", com.zuekotv.app.data.model.WallpaperFitMode.COVER.label)
+        assertEquals(baseTransform.zoom, fitTransform.zoom, 0.0001f)
+        assertEquals(baseTransform.offsetX, fitTransform.offsetX, 0.0001f)
+        assertEquals(baseTransform.offsetY, fitTransform.offsetY, 0.0001f)
+        assertEquals(baseTransform.rotationDegrees, fitTransform.rotationDegrees, 0.0001f)
+        assertEquals(baseTransform.veilDarkness, fitTransform.veilDarkness, 0.0001f)
+        assertEquals(baseTransform.flipHorizontal, fitTransform.flipHorizontal)
+        assertEquals(baseTransform.flipVertical, fitTransform.flipVertical)
+
+        // 2. 4K (3840px) aspect-ratio-preserving dimension math & EXIF orientation correction
+        val wm = com.zuekotv.app.util.WallpaperCacheManager
+        assertEquals(3840, wm.MAX_4K_DIMENSION_PX)
+        assertEquals(95, wm.PRO_ENCODE_QUALITY)
+        assertEquals(25 * 1024 * 1024, com.zuekotv.app.data.qrserver.QrMagicServer.MAX_UPLOAD_BYTES)
+
+        // <= 4K stays 100% untouched (no upscaling, no cropping)
+        assertEquals(3840 to 2160, wm.compute4kTargetDimensions(3840, 2160))
+        assertEquals(1920 to 1080, wm.compute4kTargetDimensions(1920, 1080))
+        // > 4K downscales proportionally to 3840 longest edge without cropping
+        assertEquals(3840 to 2160, wm.compute4kTargetDimensions(7680, 4320))
+        assertEquals(2880 to 3840, wm.compute4kTargetDimensions(3000, 4000))
+
+        // EXIF orientations (1=Normal, 6=Rotate 90 CW, 3=Rotate 180, 8=Rotate 270 CW)
+        assertTrue(wm.computeExifTransform(android.media.ExifInterface.ORIENTATION_NORMAL).isIdentity)
+        val rot90 = wm.computeExifTransform(android.media.ExifInterface.ORIENTATION_ROTATE_90)
+        assertEquals(90f, rot90.rotationDegrees, 0.001f)
+        assertTrue(rot90.swapsDimensions)
+        val rot180 = wm.computeExifTransform(android.media.ExifInterface.ORIENTATION_ROTATE_180)
+        assertEquals(180f, rot180.rotationDegrees, 0.001f)
+        assertFalse(rot180.swapsDimensions)
+        val rot270 = wm.computeExifTransform(android.media.ExifInterface.ORIENTATION_ROTATE_270)
+        assertEquals(270f, rot270.rotationDegrees, 0.001f)
+        assertTrue(rot270.swapsDimensions)
+    }
 }
+

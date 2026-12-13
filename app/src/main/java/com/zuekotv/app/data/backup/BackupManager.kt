@@ -26,6 +26,7 @@ data class PortableBackupSnapshot(
     val vodWatchlist: List<VodWatchlistEntity> = emptyList(),
     val weeklyPlanItems: List<WeeklyPlanItemEntity> = emptyList(),
     val favoriteStreamKeys: List<String> = emptyList(),
+    val multiBlockFavoriteKeys: Set<String> = emptySet(),
     val watchProgress: List<WatchProgressEntity> = emptyList(),
     val categoryPrefs: List<CategoryPrefEntity> = emptyList()
 )
@@ -35,7 +36,10 @@ class BackupManager(
     private val settingsRepo: AppSettingsRepository
 ) {
 
-    suspend fun exportBackupJson(includeGroqApiKey: Boolean = false): String = withContext(Dispatchers.IO) {
+    suspend fun exportBackupJson(
+        includeGroqApiKey: Boolean = false,
+        extraMultiBlockFavorites: Set<String> = emptySet()
+    ): String = withContext(Dispatchers.IO) {
         val snapshot = PortableBackupSnapshot(
             settings = settingsRepo.settingsFlow.first(),
             includeGroqKey = includeGroqApiKey,
@@ -44,6 +48,7 @@ class BackupManager(
             vodWatchlist = dao.getAllVodWatchlist(),
             weeklyPlanItems = dao.getAllWeeklyPlanItems(),
             favoriteStreamKeys = dao.getFavoriteStreamKeys(),
+            multiBlockFavoriteKeys = extraMultiBlockFavorites,
             watchProgress = dao.getAllWatchProgress(),
             categoryPrefs = dao.getAllCategoryPrefs()
         )
@@ -67,6 +72,8 @@ class BackupManager(
                     hideBaseCatalog = s.hideBaseCatalog,
                     bufferProfile = s.bufferProfile.name,
                     torrentMaxPeers = s.torrentMaxPeers,
+                    torrentMaxCacheMb = s.torrentMaxCacheMb,
+                    turboTvModeEnabled = s.turboTvModeEnabled,
                     voiceBoostEnabled = s.voiceBoostEnabled,
                     preferredAudioLang = s.preferredAudioLang.name,
                     preferredSubtitleLang = s.preferredSubtitleLang.name,
@@ -81,6 +88,7 @@ class BackupManager(
                     bundledWallpaper = s.bundledWallpaper.name,
                     randomWallpaperEnabled = s.randomWallpaperEnabled,
                     randomWallpaperInterval = s.randomWallpaperInterval.name,
+                    excludedWallpaperKeys = s.excludedWallpaperKeys,
                     dynamicAccentEnabled = s.dynamicAccentEnabled,
                     enableRealBlur = s.enableRealBlurAndroid12,
                     parentalPinHash = s.parentalPinHash,
@@ -92,7 +100,12 @@ class BackupManager(
                     groqSmartSearchEnabled = s.groqSmartSearchEnabled,
                     groqStreamAssistantEnabled = s.groqStreamAssistantEnabled,
                     autoPlayBestUrlAi = s.autoPlayBestUrlAi,
-                    autoSyncHours = s.autoSyncHours
+                    autoSyncHours = s.autoSyncHours,
+                    homeVisualStyleMode = s.homeVisualStyleMode.name,
+                    useGlobalFixedWallpaper = s.useGlobalFixedWallpaper,
+                    perStyleWallpaperBindingsJson = s.perStyleWallpaperBindingsJson,
+                    wallpaperTransformsJson = s.wallpaperTransformsJson,
+                    externalPremiumM3uUrls = s.externalPremiumM3uUrls.joinToString("\n")
                 )
             }
 
@@ -143,13 +156,22 @@ class BackupManager(
     }
 
     companion object {
+        const val DEFAULT_BACKUP_FILENAME = "zueko-backup.json"
+        const val CURRENT_BACKUP_VERSION = 7
+
         fun encodePortableSnapshotJson(snapshot: PortableBackupSnapshot): String {
             val settings = snapshot.settings
             val root = JSONObject()
             root.put("app", "ZUEKO TV")
-            root.put("backupName", "Backup Zueko")
-            root.put("backupVersion", 6)
+            root.put("backupName", DEFAULT_BACKUP_FILENAME)
+            root.put("backupVersion", CURRENT_BACKUP_VERSION)
             root.put("exportedAt", System.currentTimeMillis())
+
+            val excludedArr = JSONArray()
+            settings.excludedWallpaperKeys.forEach { if (it.isNotBlank()) excludedArr.put(it) }
+
+            val extPremArr = JSONArray()
+            settings.externalPremiumM3uUrls.forEach { if (it.isNotBlank()) extPremArr.put(it) }
 
             val settingsJson = JSONObject()
                 .put("deviceUiMode", settings.deviceUiMode.name)
@@ -157,6 +179,8 @@ class BackupManager(
                 .put("hideBaseCatalog", settings.hideBaseCatalog)
                 .put("bufferProfile", settings.bufferProfile.name)
                 .put("torrentMaxPeers", settings.torrentMaxPeers)
+                .put("torrentMaxCacheMb", settings.torrentMaxCacheMb)
+                .put("turboTvModeEnabled", settings.turboTvModeEnabled)
                 .put("voiceBoostEnabled", settings.voiceBoostEnabled)
                 .put("preferredAudioLang", settings.preferredAudioLang.name)
                 .put("preferredSubtitleLang", settings.preferredSubtitleLang.name)
@@ -171,6 +195,7 @@ class BackupManager(
                 .put("bundledWallpaper", settings.bundledWallpaper.name)
                 .put("randomWallpaperEnabled", settings.randomWallpaperEnabled)
                 .put("randomWallpaperInterval", settings.randomWallpaperInterval.name)
+                .put("excludedWallpaperKeys", excludedArr)
                 .put("dynamicAccentEnabled", settings.dynamicAccentEnabled)
                 .put("enableRealBlurAndroid12", settings.enableRealBlurAndroid12)
                 .put("parentalPinHash", settings.parentalPinHash)
@@ -182,6 +207,11 @@ class BackupManager(
                 .put("groqStreamAssistantEnabled", settings.groqStreamAssistantEnabled)
                 .put("autoPlayBestUrlAi", settings.autoPlayBestUrlAi)
                 .put("autoSyncHours", settings.autoSyncHours)
+                .put("homeVisualStyleMode", settings.homeVisualStyleMode.name)
+                .put("useGlobalFixedWallpaper", settings.useGlobalFixedWallpaper)
+                .put("perStyleWallpaperBindingsJson", settings.perStyleWallpaperBindingsJson)
+                .put("wallpaperTransformsJson", settings.wallpaperTransformsJson)
+                .put("externalPremiumM3uUrls", extPremArr)
             if (snapshot.includeGroqKey && settings.groqApiKey.isNotBlank()) {
                 settingsJson.put("groqApiKey", settings.groqApiKey)
             }
@@ -277,6 +307,10 @@ class BackupManager(
             snapshot.favoriteStreamKeys.forEach { favArr.put(it) }
             root.put("favoriteStreamKeys", favArr)
 
+            val multiFavArr = JSONArray()
+            snapshot.multiBlockFavoriteKeys.forEach { if (it.isNotBlank()) multiFavArr.put(it) }
+            root.put("multiBlockFavoriteKeys", multiFavArr)
+
             val wpArr = JSONArray()
             for (wp in snapshot.watchProgress) {
                 wpArr.put(
@@ -327,6 +361,28 @@ class BackupManager(
             val root = JSONObject(rawJson)
             val s = root.optJSONObject("settings")
             val parsedSettings = if (s != null) {
+                val excludedSet = LinkedHashSet<String>()
+                val exArr = s.optJSONArray("excludedWallpaperKeys")
+                if (exArr != null) {
+                    for (i in 0 until exArr.length()) {
+                        val k = exArr.optString(i).trim()
+                        if (k.isNotBlank()) excludedSet.add(k)
+                    }
+                }
+                val parsedTransformsJson = run {
+                    val rawTransforms = s.optString("wallpaperTransformsJson", "")
+                    val decoded = com.zuekotv.app.data.model.WallpaperTransformConfig.decodeMap(rawTransforms)
+                    if (decoded.isNotEmpty()) {
+                        com.zuekotv.app.data.model.WallpaperTransformConfig.encodeMap(decoded)
+                    } else ""
+                }
+                val parsedBindingsJson = run {
+                    val rawBindings = s.optString("perStyleWallpaperBindingsJson", "")
+                    val decoded = com.zuekotv.app.data.model.StyleWallpaperBinding.decodeMap(rawBindings)
+                    if (decoded.isNotEmpty()) {
+                        com.zuekotv.app.data.model.StyleWallpaperBinding.encodeMap(decoded)
+                    } else ""
+                }
                 AppSettingsState(
                     isLoaded = true,
                     deviceUiMode = runCatching { com.zuekotv.app.data.model.DeviceUiMode.valueOf(s.optString("deviceUiMode")) }
@@ -336,6 +392,8 @@ class BackupManager(
                     bufferProfile = runCatching { com.zuekotv.app.data.model.BufferProfile.valueOf(s.optString("bufferProfile")) }
                         .getOrDefault(com.zuekotv.app.data.model.BufferProfile.TURBO_INSTANT),
                     torrentMaxPeers = s.optInt("torrentMaxPeers", 45),
+                    torrentMaxCacheMb = s.optInt("torrentMaxCacheMb", 512).coerceIn(256, 2048),
+                    turboTvModeEnabled = s.optBoolean("turboTvModeEnabled", true),
                     voiceBoostEnabled = s.optBoolean("voiceBoostEnabled", false),
                     preferredAudioLang = runCatching { com.zuekotv.app.data.model.PreferredAudioLang.valueOf(s.optString("preferredAudioLang")) }
                         .getOrDefault(com.zuekotv.app.data.model.PreferredAudioLang.LATINO_ES),
@@ -358,6 +416,7 @@ class BackupManager(
                     randomWallpaperEnabled = s.optBoolean("randomWallpaperEnabled", false),
                     randomWallpaperInterval = runCatching { com.zuekotv.app.data.model.RandomWallpaperInterval.valueOf(s.optString("randomWallpaperInterval")) }
                         .getOrDefault(com.zuekotv.app.data.model.RandomWallpaperInterval.EVERY_1_MIN),
+                    excludedWallpaperKeys = excludedSet,
                     dynamicAccentEnabled = s.optBoolean("dynamicAccentEnabled", true),
                     enableRealBlurAndroid12 = s.optBoolean("enableRealBlurAndroid12", true),
                     parentalPinHash = s.optString("parentalPinHash", ""),
@@ -369,7 +428,30 @@ class BackupManager(
                     groqSmartSearchEnabled = s.optBoolean("groqSmartSearchEnabled", true),
                     groqStreamAssistantEnabled = s.optBoolean("groqStreamAssistantEnabled", true),
                     autoPlayBestUrlAi = s.optBoolean("autoPlayBestUrlAi", false),
-                    autoSyncHours = s.optInt("autoSyncHours", 12)
+                    autoSyncHours = s.optInt("autoSyncHours", 12),
+                    homeVisualStyleMode = runCatching {
+                        com.zuekotv.app.data.model.HomeVisualStyleMode.valueOf(s.optString("homeVisualStyleMode"))
+                    }.getOrDefault(com.zuekotv.app.data.model.HomeVisualStyleMode.HYBRID_ORBIT_WAVES),
+                    useGlobalFixedWallpaper = s.optBoolean("useGlobalFixedWallpaper", false),
+                    perStyleWallpaperBindingsJson = parsedBindingsJson,
+                    wallpaperTransformsJson = parsedTransformsJson,
+                    externalPremiumM3uUrls = run {
+                        val arr = s.optJSONArray("externalPremiumM3uUrls")
+                        if (arr != null) {
+                            val list = ArrayList<String>(arr.length())
+                            for (i in 0 until arr.length()) {
+                                val u = arr.optString(i).trim()
+                                if (u.startsWith("http", ignoreCase = true)) list.add(u)
+                            }
+                            list.distinct()
+                        } else {
+                            s.optString("externalPremiumM3uUrls", "")
+                                .split("\n")
+                                .map { it.trim() }
+                                .filter { it.startsWith("http", ignoreCase = true) }
+                                .distinct()
+                        }
+                    }
                 )
             } else {
                 AppSettingsState()
@@ -489,6 +571,13 @@ class BackupManager(
                 if (k.isNotBlank()) favKeys.add(k)
             }
 
+            val multiFavArr = root.optJSONArray("multiBlockFavoriteKeys") ?: JSONArray()
+            val multiFavSet = LinkedHashSet<String>()
+            for (i in 0 until multiFavArr.length()) {
+                val k = multiFavArr.optString(i).trim()
+                if (k.isNotBlank()) multiFavSet.add(k)
+            }
+
             val wpArr = root.optJSONArray("watchProgress") ?: JSONArray()
             val wpList = ArrayList<WatchProgressEntity>(wpArr.length())
             for (i in 0 until wpArr.length()) {
@@ -550,6 +639,7 @@ class BackupManager(
                 vodWatchlist = wlList,
                 weeklyPlanItems = weeklyList,
                 favoriteStreamKeys = favKeys,
+                multiBlockFavoriteKeys = multiFavSet,
                 watchProgress = wpList,
                 categoryPrefs = catList
             )

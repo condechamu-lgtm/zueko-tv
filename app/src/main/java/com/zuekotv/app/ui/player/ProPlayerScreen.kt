@@ -171,8 +171,13 @@ import com.zuekotv.app.util.StreamPlayerHttp
 import com.zuekotv.app.util.SystemStorageAndMonitorHelper
 import com.zuekotv.app.data.live.ColombiaTvEngine
 import com.zuekotv.app.data.live.LiveGuideTab
+import android.net.TrafficStats
+import android.os.Process
+import com.zuekotv.app.util.LiveNetworkBufferChipState
 import com.zuekotv.app.util.PlaybackMemoryPolicy
 import com.zuekotv.app.util.ResolvedPlaybackMemory
+import com.zuekotv.app.util.SeriesPlaybackAutomationHelper
+import com.zuekotv.app.util.SubtitleSyncHelper
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import java.util.Locale
@@ -421,7 +426,9 @@ fun ProPlayerScreen(
     var activeAudioSlot by remember { mutableIntStateOf(0) }
     var showSecondChannelPicker by remember { mutableStateOf(false) }
 
-    // Isolated Live Technical Monitor (0% overhead when closed; polls every 2s on Dispatchers.IO only while visible)
+    // Discreet Live Network & Buffer Corner Chip + Technical Monitor (0% overhead when closed)
+    var showNetworkBufferChip by remember { mutableStateOf(false) }
+    var networkBufferChipState by remember { mutableStateOf(LiveNetworkBufferChipState()) }
     var showLiveMonitor by remember { mutableStateOf(false) }
     var pinLiveMonitor by remember { mutableStateOf(false) }
     var liveMonitorMetrics by remember { mutableStateOf(LivePlayerMonitorMetrics()) }
@@ -574,6 +581,46 @@ fun ProPlayerScreen(
         if (!memoryEnabled || showTracksDialog || !memoryReadyToSave) return@LaunchedEffect
         delay(1_500L)
         persistPlaybackMemory()
+    }
+
+    val isNetworkChipVisible = !isMiniView && !isInPipMode && showNetworkBufferChip
+
+    LaunchedEffect(isNetworkChipVisible, primaryPlayer, request.isTorrentStream) {
+        if (!isNetworkChipVisible) return@LaunchedEffect
+        val uid = Process.myUid()
+        var prevRxBytes = runCatching { TrafficStats.getUidRxBytes(uid) }.getOrDefault(-1L)
+        var prevSampleElapsedMs = android.os.SystemClock.elapsedRealtime()
+        while (true) {
+            runCatching {
+                if (effectiveController.isCurrentActivePlayer(primaryPlayer)) {
+                    val nowMs = android.os.SystemClock.elapsedRealtime()
+                    val curRxBytes = runCatching { TrafficStats.getUidRxBytes(uid) }.getOrDefault(-1L)
+                    val elapsedSec = ((nowMs - prevSampleElapsedMs).coerceAtLeast(250L)) / 1000.0
+                    val uidRate = if (prevRxBytes >= 0L && curRxBytes >= prevRxBytes) {
+                        ((curRxBytes - prevRxBytes) / elapsedSec).toLong()
+                    } else 0L
+                    prevRxBytes = curRxBytes
+                    prevSampleElapsedMs = nowMs
+
+                    val p2pRate = if (request.isTorrentStream) torrentState.downloadSpeedBytesPerSec else 0L
+                    val effectiveRate = maxOf(uidRate, p2pRate)
+                    val bufAheadMs = (primaryPlayer.bufferedPosition - primaryPlayer.currentPosition).coerceAtLeast(0L)
+                    val vFmt = primaryPlayer.videoFormat
+                    val vWidth = vFmt?.width?.takeIf { it > 0 } ?: primaryPlayer.videoSize.width
+                    val vHeight = vFmt?.height?.takeIf { it > 0 } ?: primaryPlayer.videoSize.height
+                    val bufferingNow = primaryPlayer.playbackState == Player.STATE_BUFFERING
+
+                    networkBufferChipState = LiveNetworkBufferChipState(
+                        downloadBytesPerSec = effectiveRate,
+                        videoWidth = vWidth,
+                        videoHeight = vHeight,
+                        bufferAheadMs = bufAheadMs,
+                        isBuffering = bufferingNow
+                    )
+                }
+            }
+            delay(1_000L)
+        }
     }
 
     val isMonitorCurrentlyVisible = !isMiniView && !isInPipMode && !isTouchLocked && showLiveMonitor && (hudVisible || pinLiveMonitor)
@@ -772,7 +819,9 @@ fun ProPlayerScreen(
                             onClose()
                         } else if (hasAnyNextEpisode && !nextEpCancelled) {
                             showNextEpPrompt = true
-                            if (nextEpCountdown == null) nextEpCountdown = 5
+                            if (nextEpCountdown == null) {
+                                nextEpCountdown = SeriesPlaybackAutomationHelper.NEXT_EPISODE_COUNTDOWN_SEC
+                            }
                         }
                     }
                 }
@@ -820,20 +869,21 @@ fun ProPlayerScreen(
         }
     }
 
-    // Positive Subtitle Sync Delay (+0.5s increments) without interrupting video playback
+    // Positive Subtitle Sync Delay (+250ms increments) without interrupting video playback
     LaunchedEffect(rawPlayerCues, subtitleSyncOffsetMs) {
-        if (subtitleSyncOffsetMs > 0L) {
-            delay(subtitleSyncOffsetMs)
+        val posDelay = SubtitleSyncHelper.computePositiveDelayMs(subtitleSyncOffsetMs)
+        if (posDelay > 0L) {
+            delay(posDelay)
             delayedSubtitleCues = rawPlayerCues
         } else {
             delayedSubtitleCues = emptyList()
         }
     }
 
-    // Negative Subtitle Sync Advance (-0.5s increments) for external subtitle tracks via ClippingMediaSource
+    // Negative Subtitle Sync Advance (-250ms increments) for external subtitle tracks via ClippingMediaSource
     var lastAppliedNegClipUs by remember(request.streamKey) { mutableLongStateOf(0L) }
     LaunchedEffect(subtitleSyncOffsetMs, request.streamKey) {
-        val desiredClipUs = if (subtitleSyncOffsetMs < 0L) (-subtitleSyncOffsetMs) * 1000L else 0L
+        val desiredClipUs = SubtitleSyncHelper.computeNegativeClipUs(subtitleSyncOffsetMs)
         if (desiredClipUs != lastAppliedNegClipUs && effectivePlayRequest.externalSubtitles.isNotEmpty()) {
             lastAppliedNegClipUs = desiredClipUs
             runCatching {
@@ -870,7 +920,7 @@ fun ProPlayerScreen(
                     else -> SourceFallbackStage.FORCE_PROGRESSIVE_TS
                 }
                 val tryVlcUa = reconnectAttempt >= 2
-                val negClipUs = if (subtitleSyncOffsetMs < 0L) (-subtitleSyncOffsetMs) * 1000L else 0L
+                val negClipUs = SubtitleSyncHelper.computeNegativeClipUs(subtitleSyncOffsetMs)
                 primaryPlayer.setMediaSource(
                     MainPlayerController.buildSafeIptvMediaSource(
                         context = context,
@@ -889,7 +939,7 @@ fun ProPlayerScreen(
         }
     }
 
-    // Periodic Position Poll + Save + Final 30s "Siguiente: SxEy" Prompt Detection
+    // Periodic Position Poll + Save + Final 15s Auto Next Episode Countdown Detection
     LaunchedEffect(primaryPlayer, request.streamKey, hasAnyNextEpisode, nextEpCancelled, sleepStopAtEnd) {
         var ticks = 0
         while (true) {
@@ -898,15 +948,17 @@ fun ProPlayerScreen(
                     currentPosMs = primaryPlayer.currentPosition.coerceAtLeast(0L)
                     durationMs = primaryPlayer.duration.coerceAtLeast(0L)
 
-                    if (hasAnyNextEpisode &&
-                        !nextEpCancelled &&
-                        !sleepStopAtEnd &&
-                        durationMs > 45_000L &&
-                        durationMs - currentPosMs in 1L..30_000L
+                    if (SeriesPlaybackAutomationHelper.shouldStartAutoNextCountdown(
+                            hasNextEpisode = hasAnyNextEpisode,
+                            currentPositionMs = currentPosMs,
+                            durationMs = durationMs,
+                            cancelled = nextEpCancelled,
+                            sleepStopAtEnd = sleepStopAtEnd
+                        )
                     ) {
                         showNextEpPrompt = true
-                        if (durationMs - currentPosMs <= 8_000L && nextEpCountdown == null) {
-                            nextEpCountdown = 5
+                        if (nextEpCountdown == null) {
+                            nextEpCountdown = SeriesPlaybackAutomationHelper.NEXT_EPISODE_COUNTDOWN_SEC
                         }
                     }
 
@@ -932,7 +984,7 @@ fun ProPlayerScreen(
         }
     }
 
-    // Auto-advance Next Episode Countdown in final seconds / ended
+    // Auto-advance Next Episode Countdown (15s -> 0s)
     LaunchedEffect(nextEpCountdown) {
         val currentCount = nextEpCountdown ?: return@LaunchedEffect
         if (currentCount <= 0) {
@@ -1004,16 +1056,18 @@ fun ProPlayerScreen(
         }
     }
 
-    val showFloatingSkipIntro = request.mediaType == MediaType.SERIES &&
-        !skipIntroDismissed &&
-        !showNextEpPrompt &&
+    val showFloatingSkipIntro = !showNextEpPrompt &&
         !hudVisible &&
         !showChannelDrawer &&
         !isInPipMode &&
         !isTouchLocked &&
         fatalStreamError == null &&
-        currentPosMs in 3_000L..180_000L &&
-        (durationMs == 0L || durationMs > 210_000L)
+        SeriesPlaybackAutomationHelper.shouldShowSkipIntro(
+            isSeries = request.mediaType == MediaType.SERIES,
+            currentPositionMs = currentPosMs,
+            durationMs = durationMs,
+            dismissed = skipIntroDismissed
+        )
 
     // Keep D-Pad focus deterministic across fullscreen player, Skip Intro, Next Episode card, HUD, and Channel Drawer
     LaunchedEffect(
@@ -1719,7 +1773,30 @@ fun ProPlayerScreen(
             }
         }
 
-        // --- Isolated Top-Right Live Technical Monitor Card (Auto-hides with HUD unless Pinned) ---
+        // --- Discreet Optional Corner Chip: Live Network Speed, Real Resolution & Buffer Status ---
+        if (isNetworkChipVisible) {
+            LiveNetworkBufferCornerChip(
+                state = networkBufferChipState,
+                isTorrentStream = request.isTorrentStream,
+                torrentSeeds = torrentState.seeds,
+                showExtendedDetails = showLiveMonitor,
+                onToggleExtendedDetails = {
+                    showLiveMonitor = !showLiveMonitor
+                    pinLiveMonitor = showLiveMonitor
+                },
+                onCloseChip = {
+                    showNetworkBufferChip = false
+                    showLiveMonitor = false
+                },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .statusBarsPadding()
+                    .displayCutoutPadding()
+                    .padding(top = if (hudVisible) 64.dp else 14.dp, end = 18.dp)
+            )
+        }
+
+        // --- Isolated Top-Right Live Technical Monitor Card (Optional Extended Stats) ---
         if (isMonitorCurrentlyVisible) {
             LivePlayerTechnicalMonitorCard(
                 metrics = liveMonitorMetrics,
@@ -1735,7 +1812,15 @@ fun ProPlayerScreen(
                     .align(Alignment.TopEnd)
                     .statusBarsPadding()
                     .displayCutoutPadding()
-                    .padding(top = if (hudVisible) 66.dp else 14.dp, end = 16.dp)
+                    .padding(
+                        top = when {
+                            hudVisible && isNetworkChipVisible -> 108.dp
+                            hudVisible -> 66.dp
+                            isNetworkChipVisible -> 56.dp
+                            else -> 14.dp
+                        },
+                        end = 16.dp
+                    )
             )
         }
 
@@ -1796,7 +1881,7 @@ fun ProPlayerScreen(
             }
         }
 
-        // --- Discrete Floating "Saltar Intro (+85s)" Button (First 3 min of Series Episodes) ---
+        // --- Discrete Floating "⏭ Saltar Intro (+85s)" Button (First 4 Minutes of Series Episodes) ---
         if (showFloatingSkipIntro) {
             GlassPanel(
                 modifier = Modifier
@@ -1812,13 +1897,14 @@ fun ProPlayerScreen(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     GlassButton(
-                        text = "Saltar Intro (+85s)",
-                        icon = ZuekoIcons.FastForward,
+                        text = "⏭ Saltar Intro (+85s)",
                         accent = true,
                         modifier = Modifier.focusRequester(skipIntroFocusRequester),
                         onClick = {
-                            val target = (primaryPlayer.currentPosition + 85_000L)
-                                .coerceAtMost(durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
+                            val target = SeriesPlaybackAutomationHelper.computeSkipIntroTargetMs(
+                                currentPositionMs = primaryPlayer.currentPosition,
+                                durationMs = durationMs
+                            )
                             primaryPlayer.seekTo(target)
                             currentPosMs = target
                             skipIntroDismissed = true
@@ -1837,22 +1923,20 @@ fun ProPlayerScreen(
             }
         }
 
-        // --- Floating "Siguiente: SxEy" Liquid Glass Card (Final 30s or Ended) ---
+        // --- Discreet Floating "Siguiente Episodio" Card with 15-Second Auto Countdown & "Cancelar" ---
         if (!isInPipMode && !isTouchLocked && showNextEpPrompt && hasAnyNextEpisode && !nextEpCancelled) {
+            val activeCountdown = nextEpCountdown ?: SeriesPlaybackAutomationHelper.NEXT_EPISODE_COUNTDOWN_SEC
+            val countdownProgress = (1f - (activeCountdown.coerceIn(0, 15) / 15f)).coerceIn(0.05f, 1f)
             GlassPanel(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .padding(end = 24.dp, bottom = if (hudVisible) 144.dp else 28.dp)
-                    .width(356.dp),
-                extraOpacityBoost = 0.48f
+                    .width(360.dp),
+                extraOpacityBoost = 0.52f
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Text(
-                        text = if (nextEpCountdown != null) {
-                            "Siguiente: $nextEpShortTag en ${nextEpCountdown}s"
-                        } else {
-                            "Siguiente: $nextEpShortTag"
-                        },
+                        text = "Siguiente episodio ($nextEpShortTag) en ${activeCountdown}s",
                         color = ZuekoCyan,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.sp
@@ -1867,6 +1951,16 @@ fun ProPlayerScreen(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
+                    Spacer(Modifier.height(8.dp))
+                    LinearProgressIndicator(
+                        progress = { countdownProgress },
+                        color = ZuekoCyan,
+                        trackColor = Color.White.copy(alpha = 0.16f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(4.dp)
+                            .clip(RoundedCornerShape(50))
+                    )
                     Spacer(Modifier.height(12.dp))
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         GlassButton(
@@ -1876,7 +1970,7 @@ fun ProPlayerScreen(
                             onClick = { triggerPlayNextEpisode() }
                         )
                         GlassButton(
-                            text = "Ocultar",
+                            text = "Cancelar",
                             onClick = {
                                 nextEpCancelled = true
                                 showNextEpPrompt = false
@@ -2140,9 +2234,12 @@ fun ProPlayerScreen(
                                     icon = ZuekoIcons.FastForward,
                                     onClick = {
                                         hudInteractionTick++
-                                        val target = (primaryPlayer.currentPosition + 85_000L)
-                                            .coerceAtMost(durationMs.takeIf { it > 0 } ?: Long.MAX_VALUE)
+                                        val target = SeriesPlaybackAutomationHelper.computeSkipIntroTargetMs(
+                                            currentPositionMs = primaryPlayer.currentPosition,
+                                            durationMs = durationMs
+                                        )
                                         primaryPlayer.seekTo(target)
+                                        currentPosMs = target
                                         skipIntroDismissed = true
                                         gestureOverlayText = "⏭ Intro saltada (+85s)"
                                         gestureOverlayTick++
@@ -2223,7 +2320,7 @@ fun ProPlayerScreen(
                                 )
                             }
 
-                            // Labeled Multi-Track PRO Controls: Audio | Modo Noche | Subtítulos SRT/VTT | Desfase -250ms/+250ms | Relación de Aspecto | Fuentes
+                            // Labeled Multi-Track PRO Controls: Audio | Modo Noche | Subtítulos SRT/VTT | Desfase -250ms/0ms/+250ms | Relación de Aspecto | Fuentes
                             GlassButton(
                                 text = "Audio",
                                 icon = ZuekoIcons.AudioWave,
@@ -2251,7 +2348,7 @@ fun ProPlayerScreen(
                             )
 
                             GlassButton(
-                                text = "Subtítulos SRT/VTT",
+                                text = "Subtítulos",
                                 icon = ZuekoIcons.Subtitles,
                                 accent = subtitleSyncOffsetMs != 0L,
                                 onClick = {
@@ -2267,19 +2364,30 @@ fun ProPlayerScreen(
                                     accent = subtitleSyncOffsetMs < 0L,
                                     onClick = {
                                         hudInteractionTick++
-                                        subtitleSyncOffsetMs = (subtitleSyncOffsetMs - 250L).coerceIn(-15_000L, 15_000L)
-                                        gestureOverlayText = String.format(Locale.US, "Desfase Subtítulos: %+d ms", subtitleSyncOffsetMs)
+                                        subtitleSyncOffsetMs = SubtitleSyncHelper.nudgeMinus250Ms(subtitleSyncOffsetMs)
+                                        gestureOverlayText = "Desfase Subtítulos: ${SubtitleSyncHelper.formatOffsetLabel(subtitleSyncOffsetMs)}"
                                         gestureOverlayTick++
                                     }
                                 )
+                                if (subtitleSyncOffsetMs != 0L) {
+                                    GlassButton(
+                                        text = "Sub 0ms",
+                                        onClick = {
+                                            hudInteractionTick++
+                                            subtitleSyncOffsetMs = SubtitleSyncHelper.resetOffsetMs()
+                                            gestureOverlayText = "Subtítulos sincronizados (0 ms)"
+                                            gestureOverlayTick++
+                                        }
+                                    )
+                                }
                                 GlassButton(
                                     text = "Sub +250ms",
                                     icon = ZuekoIcons.Subtitles,
                                     accent = subtitleSyncOffsetMs > 0L,
                                     onClick = {
                                         hudInteractionTick++
-                                        subtitleSyncOffsetMs = (subtitleSyncOffsetMs + 250L).coerceIn(-15_000L, 15_000L)
-                                        gestureOverlayText = String.format(Locale.US, "Desfase Subtítulos: %+d ms", subtitleSyncOffsetMs)
+                                        subtitleSyncOffsetMs = SubtitleSyncHelper.nudgePlus250Ms(subtitleSyncOffsetMs)
+                                        gestureOverlayText = "Desfase Subtítulos: ${SubtitleSyncHelper.formatOffsetLabel(subtitleSyncOffsetMs)}"
                                         gestureOverlayTick++
                                     }
                                 )
@@ -2355,14 +2463,15 @@ fun ProPlayerScreen(
                                 }
                             )
 
-                            // Isolated Live Technical Monitor (Memory, Torrent Cache vs StatFs, Resolution & Codecs)
+                            // Discreet Live Network & Buffer Corner Chip (Speed, Real Resolution & Buffer Status)
                             GlassButton(
-                                text = "Monitor",
+                                text = "Monitor Red",
                                 icon = ZuekoIcons.MonitorStats,
-                                accent = showLiveMonitor,
+                                accent = showNetworkBufferChip,
                                 onClick = {
                                     hudInteractionTick++
-                                    showLiveMonitor = !showLiveMonitor
+                                    showNetworkBufferChip = !showNetworkBufferChip
+                                    if (!showNetworkBufferChip) showLiveMonitor = false
                                 }
                             )
 
@@ -2967,16 +3076,20 @@ private fun ExoSurfaceBox(
     } else {
         android.graphics.Color.WHITE
     }
-    val bgColor = if (subtitleBg == SubtitleBgOption.DARK) {
-        android.graphics.Color.argb(185, 0, 0, 0)
-    } else {
-        android.graphics.Color.TRANSPARENT
+    val bgColor = when (subtitleBg) {
+        SubtitleBgOption.DARK -> android.graphics.Color.argb(215, 0, 0, 0)
+        SubtitleBgOption.TRANSLUCENT -> android.graphics.Color.argb(140, 8, 12, 24)
+        SubtitleBgOption.TRANSPARENT -> android.graphics.Color.TRANSPARENT
     }
-    val captionStyle = remember(fgColor, bgColor) {
+    val winColor = when (subtitleBg) {
+        SubtitleBgOption.TRANSLUCENT -> android.graphics.Color.argb(52, 4, 6, 16)
+        else -> android.graphics.Color.TRANSPARENT
+    }
+    val captionStyle = remember(fgColor, bgColor, winColor) {
         CaptionStyleCompat(
             fgColor,
             bgColor,
-            android.graphics.Color.TRANSPARENT,
+            winColor,
             CaptionStyleCompat.EDGE_TYPE_DROP_SHADOW,
             android.graphics.Color.BLACK,
             Typeface.DEFAULT_BOLD
@@ -3056,6 +3169,97 @@ private fun ExoSurfaceBox(
                 },
                 modifier = Modifier.fillMaxSize()
             )
+        }
+    }
+}
+
+@Composable
+private fun LiveNetworkBufferCornerChip(
+    state: LiveNetworkBufferChipState,
+    isTorrentStream: Boolean,
+    torrentSeeds: Int,
+    showExtendedDetails: Boolean,
+    onToggleExtendedDetails: () -> Unit,
+    onCloseChip: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val bufferColor = when {
+        state.isBuffering -> ZuekoAmber
+        state.bufferAheadMs >= 2_500L -> ZuekoEmerald
+        else -> ZuekoSky
+    }
+
+    GlassPanel(
+        modifier = modifier,
+        shape = RoundedCornerShape(50),
+        extraOpacityBoost = 0.52f
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Icon(
+                imageVector = ZuekoIcons.MonitorStats,
+                contentDescription = null,
+                tint = ZuekoCyan,
+                modifier = Modifier.size(14.dp)
+            )
+            Text(
+                text = buildString {
+                    append("⬇ ")
+                    append(state.speedLabel)
+                    if (isTorrentStream) {
+                        append(" (🌱 ")
+                        append(torrentSeeds)
+                        append(")")
+                    }
+                },
+                color = Color.White,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp
+            )
+            Text(text = "•", color = ZuekoTextSecondary, fontSize = 11.sp)
+            Text(
+                text = state.resolutionLabel,
+                color = ZuekoSky,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.sp
+            )
+            Text(text = "•", color = ZuekoTextSecondary, fontSize = 11.sp)
+            Text(
+                text = "Buffer: ${state.bufferLabel}",
+                color = bufferColor,
+                fontWeight = FontWeight.SemiBold,
+                fontSize = 11.sp
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .background(if (showExtendedDetails) ZuekoViolet.copy(alpha = 0.45f) else Color.White.copy(alpha = 0.12f))
+                    .clickable { onToggleExtendedDetails() }
+                    .padding(horizontal = 7.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = if (showExtendedDetails) "−RAM" else "+RAM",
+                    color = Color.White,
+                    fontSize = 9.5.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(50))
+                    .clickable { onCloseChip() }
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            ) {
+                Text(
+                    text = "✕",
+                    color = ZuekoTextSecondary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            }
         }
     }
 }
@@ -3180,8 +3384,91 @@ private fun TrackSelectorDialog(
                     .heightIn(max = 560.dp)
                     .verticalScroll(rememberScrollState())
             ) {
-                Text("Audio, Modo Noche y Subtítulos", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color.White)
+                Text("Subtítulos Pro, Sincronizador y Audio", fontWeight = FontWeight.Bold, fontSize = 18.sp, color = Color.White)
                 Spacer(Modifier.height(12.dp))
+
+                // Live Subtitle Synchronizer (-250ms / 0ms / +250ms)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "Sincronizador de subtítulos en vivo",
+                        color = dynAccent,
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp
+                    )
+                    Text(
+                        text = SubtitleSyncHelper.formatOffsetLabel(subtitleSyncOffsetMs),
+                        color = if (subtitleSyncOffsetMs == 0L) ZuekoTextSecondary else ZuekoAmber,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.sp
+                    )
+                }
+                Spacer(Modifier.height(6.dp))
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    GlassButton(
+                        text = "-250ms",
+                        accent = subtitleSyncOffsetMs < 0L,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                        onClick = {
+                            onSetSubtitleSyncOffsetMs(SubtitleSyncHelper.nudgeMinus250Ms(subtitleSyncOffsetMs))
+                        }
+                    )
+                    GlassButton(
+                        text = "0ms (Reset)",
+                        accent = subtitleSyncOffsetMs == 0L,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                        onClick = {
+                            onSetSubtitleSyncOffsetMs(SubtitleSyncHelper.resetOffsetMs())
+                        }
+                    )
+                    GlassButton(
+                        text = "+250ms",
+                        accent = subtitleSyncOffsetMs > 0L,
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                        onClick = {
+                            onSetSubtitleSyncOffsetMs(SubtitleSyncHelper.nudgePlus250Ms(subtitleSyncOffsetMs))
+                        }
+                    )
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                Text("Tamaño y Estilo Pro (Lectura en TV)", color = dynAccent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SubtitleSizeOption.entries.forEach { opt ->
+                        GlassFilterChip(
+                            label = opt.label,
+                            selected = subtitleSize == opt,
+                            onClick = { onUpdateSubtitleStyle(opt, null, null) }
+                        )
+                    }
+                }
+                Spacer(Modifier.height(6.dp))
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SubtitleBgOption.entries.forEach { opt ->
+                        GlassFilterChip(
+                            label = "Fondo ${opt.label}",
+                            selected = subtitleBg == opt,
+                            onClick = { onUpdateSubtitleStyle(null, null, opt) }
+                        )
+                    }
+                    SubtitleColorOption.entries.forEach { opt ->
+                        GlassFilterChip(
+                            label = "Texto ${opt.label}",
+                            selected = subtitleColor == opt,
+                            onClick = { onUpdateSubtitleStyle(null, opt, null) }
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
 
                 // Voice / Audio Boost (+10 dB) via LoudnessEnhancer
                 GlassFocusableCard(
@@ -3208,80 +3495,6 @@ private fun TrackSelectorDialog(
                             )
                         }
                         Switch(checked = voiceBoostEnabled, onCheckedChange = null)
-                    }
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                // Subtitle Sync (-250ms / 0ms / +250ms)
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = "Desfase de subtítulos",
-                        color = dynAccent,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp
-                    )
-                    Text(
-                        text = String.format(Locale.US, "%+d ms (%+.2fs)", subtitleSyncOffsetMs, subtitleSyncOffsetMs / 1000f),
-                        color = if (subtitleSyncOffsetMs == 0L) ZuekoTextSecondary else ZuekoAmber,
-                        fontWeight = FontWeight.Bold,
-                        fontSize = 13.sp
-                    )
-                }
-                Spacer(Modifier.height(6.dp))
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    GlassFilterChip(
-                        label = "-250ms",
-                        selected = subtitleSyncOffsetMs < 0L,
-                        onClick = { onSetSubtitleSyncOffsetMs(subtitleSyncOffsetMs - 250L) }
-                    )
-                    GlassFilterChip(
-                        label = "0ms (Normal)",
-                        selected = subtitleSyncOffsetMs == 0L,
-                        onClick = { onSetSubtitleSyncOffsetMs(0L) }
-                    )
-                    GlassFilterChip(
-                        label = "+250ms",
-                        selected = subtitleSyncOffsetMs > 0L,
-                        onClick = { onSetSubtitleSyncOffsetMs(subtitleSyncOffsetMs + 250L) }
-                    )
-                }
-
-                Spacer(Modifier.height(14.dp))
-
-                Text("Estilo de subtítulos", color = dynAccent, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                Spacer(Modifier.height(6.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SubtitleSizeOption.entries.forEach { opt ->
-                        GlassFilterChip(
-                            label = opt.label,
-                            selected = subtitleSize == opt,
-                            onClick = { onUpdateSubtitleStyle(opt, null, null) }
-                        )
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    SubtitleColorOption.entries.forEach { opt ->
-                        GlassFilterChip(
-                            label = "Texto ${opt.label}",
-                            selected = subtitleColor == opt,
-                            onClick = { onUpdateSubtitleStyle(null, opt, null) }
-                        )
-                    }
-                    SubtitleBgOption.entries.forEach { opt ->
-                        GlassFilterChip(
-                            label = "Fondo ${opt.label}",
-                            selected = subtitleBg == opt,
-                            onClick = { onUpdateSubtitleStyle(null, null, opt) }
-                        )
                     }
                 }
 

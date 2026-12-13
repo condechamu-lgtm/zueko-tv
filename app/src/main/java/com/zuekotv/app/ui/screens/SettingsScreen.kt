@@ -285,17 +285,34 @@ fun SettingsScreen(
         BundledWallpaper.entries.chunked(gridColumns)
     }
 
-    val torrentCacheMbText = remember(torrentCacheBytes) {
-        val mb = torrentCacheBytes.toDouble() / (1024.0 * 1024.0)
-        String.format(Locale.US, "%.1f MB", mb)
+    var cacheMeasureTick by remember { mutableStateOf(0) }
+    var smartCacheSnapshot by remember {
+        mutableStateOf(com.zuekotv.app.util.SmartCacheUsageSnapshot())
     }
 
-    val liveHealth = remember(torrentCacheBytes, doctorReport?.checkedAtMs) {
+    LaunchedEffect(torrentCacheBytes, cacheMeasureTick, activeHubTab, doctorReport?.checkedAtMs) {
+        if (cacheMeasureTick > 0) {
+            delay(450L)
+        }
+        smartCacheSnapshot = com.zuekotv.app.util.SmartCacheCleaner.measureUsage(
+            context = context,
+            reportedTorrentBytes = torrentCacheBytes
+        )
+    }
+
+    val triggerSmartCacheClean: () -> Unit = {
+        onFreeRamAndCacheNow()
+        cacheMeasureTick += 1
+    }
+
+    val torrentCacheMbText = smartCacheSnapshot.torrentBufferMbText
+
+    val liveHealth = remember(torrentCacheBytes, cacheMeasureTick, doctorReport?.checkedAtMs) {
         BestUrlSelectorEngine.readDeviceHealthTelemetry(context)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Fixed Header + Quick Doctor AI / RAM Release + 5 Hub Tabs
+        // Fixed Header + Quick Doctor AI / Smart Cache Cleaner + 5 Hub Tabs
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -315,7 +332,7 @@ fun SettingsScreen(
                         color = Color.White
                     )
                     Text(
-                        text = "RAM libre: ${liveHealth.availRamMb}/${liveHealth.totalRamMb} MB • Disco libre: ${liveHealth.freeDiskMb} MB • Caché: $torrentCacheMbText",
+                        text = "RAM libre: ${liveHealth.availRamMb}/${liveHealth.totalRamMb} MB • Disco libre: ${liveHealth.freeDiskMb} MB • Coil: ${smartCacheSnapshot.coilImageCacheMbText} • Torrents: $torrentCacheMbText",
                         fontSize = 11.5.sp,
                         color = ZuekoEmerald,
                         maxLines = 1,
@@ -328,7 +345,7 @@ fun SettingsScreen(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     GlassButton(
-                        text = if (isRunningDoctorAi) "Analizando..." else "🩺 Diagnóstico IA",
+                        text = if (isRunningDoctorAi) "Analizando..." else "Diagnóstico IA",
                         icon = ZuekoIcons.SaturnOrb,
                         accent = activeHubTab == SettingsHubSubTab.SYSTEM_AI_PLAYER,
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
@@ -338,10 +355,9 @@ fun SettingsScreen(
                         }
                     )
                     GlassButton(
-                        text = "Liberar RAM y Caché ahora",
-                        icon = Icons.Default.Delete,
+                        text = "🧹 Liberar Caché",
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                        onClick = onFreeRamAndCacheNow
+                        onClick = triggerSmartCacheClean
                     )
                     GlassButton(
                         text = "Enviar desde Celular (QR)",
@@ -763,14 +779,14 @@ fun SettingsScreen(
                                     onClick = onOpenQrMagic
                                 )
                                 GlassButton(
-                                    text = "Exportar respaldo (.json)",
+                                    text = "Exportar zueko-backup.json",
                                     onClick = {
-                                        runCatching { exportBackupLauncher.launch("zueko-tv-config.json") }
+                                        runCatching { exportBackupLauncher.launch(com.zuekotv.app.data.backup.BackupManager.DEFAULT_BACKUP_FILENAME) }
                                             .onFailure { onOpenQrMagic() }
                                     }
                                 )
                                 GlassButton(
-                                    text = "Importar respaldo (.json)",
+                                    text = "Importar zueko-backup.json",
                                     onClick = {
                                         runCatching { importBackupLauncher.launch(arrayOf("application/json", "*/*")) }
                                             .onFailure { onOpenQrMagic() }
@@ -1211,28 +1227,55 @@ fun SettingsScreen(
 
                             // Real-time TV Health Monitor Strip
                             Text(
-                                text = "Monitor en tiempo real: RAM disponible ${liveHealth.availRamMb}/${liveHealth.totalRamMb} MB • Almacenamiento libre ${liveHealth.freeDiskMb} MB • Caché Torrent $torrentCacheMbText • Caché Imágenes ${liveHealth.imageCacheMb} MB",
+                                text = "Monitor en tiempo real: RAM disponible ${liveHealth.availRamMb}/${liveHealth.totalRamMb} MB • Almacenamiento libre ${liveHealth.freeDiskMb} MB",
                                 color = ZuekoSky,
                                 fontSize = 12.5.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
 
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            // v1.4.1 PRO — Smart Cache Cleaner (Coil Image Cache + Temporary Torrent Buffers)
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .background(Color(0xB8080D1B))
+                                    .border(1.dp, ZuekoSky.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                                    .padding(14.dp),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                GlassButton(
-                                    text = if (isRunningDoctorAi) "Analizando addons, M3U, red y RAM..." else "Analizar mi app ahora",
-                                    icon = ZuekoIcons.Sparkles,
-                                    accent = true,
-                                    enabled = !isRunningDoctorAi,
-                                    onClick = onRunDoctorAiNow
+                                Text(
+                                    text = "🧹 Limpiador de Caché Inteligente",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 14.sp
                                 )
-                                GlassButton(
-                                    text = "Liberar RAM y Caché ahora",
-                                    icon = Icons.Default.Delete,
-                                    onClick = onFreeRamAndCacheNow
+                                Text(
+                                    text = "• Caché de imágenes (Coil): ${smartCacheSnapshot.coilImageCacheMbText}   • Buffers temporales de torrents: ${smartCacheSnapshot.torrentBufferMbText}",
+                                    color = ZuekoEmerald,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 12.5.sp
                                 )
+                                Text(
+                                    text = "Borra únicamente archivos temporales en caché sin tocar perfiles, favoritos, fondos propios, complementos Stremio ni listas M3U.",
+                                    color = ZuekoTextSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    GlassButton(
+                                        text = "🧹 Liberar Caché",
+                                        accent = true,
+                                        onClick = triggerSmartCacheClean
+                                    )
+                                    GlassButton(
+                                        text = if (isRunningDoctorAi) "Analizando addons, M3U, red y RAM..." else "Analizar mi app ahora",
+                                        icon = ZuekoIcons.Sparkles,
+                                        enabled = !isRunningDoctorAi,
+                                        onClick = onRunDoctorAiNow
+                                    )
+                                }
                             }
 
                             if (isRunningDoctorAi) {
@@ -1765,34 +1808,34 @@ fun SettingsScreen(
                             )
 
                             Text(
-                                text = "📦 Exportar / Importar Configuración Zueko (Backup Portátil JSON / QR)",
+                                text = "📦 Respaldo 1-Clic (zueko-backup.json — Ajustes y Puente QR)",
                                 color = dynAccent,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 14.5.sp
                             )
                             Text(
-                                text = "Clona o transfiere todas tus URLs de listas M3U (+ EPG), complementos Stremio (manifest.json), favoritos y Mi Plan de la Semana entre celular, tablet y Android TV.",
+                                text = "Exporta e importa un único archivo zueko-backup.json con todas tus listas M3U personalizadas, addons de Stremio, favoritos y preferencias de interfaz/fondos.",
                                 color = ZuekoTextSecondary,
                                 fontSize = 12.sp
                             )
 
                             SettingsSwitchCard(
-                                title = "Incluir API Key de Groq al exportar .json",
+                                title = "Incluir API Key de Groq en zueko-backup.json",
                                 subtitle = "Desmarcado por defecto por seguridad.",
                                 checked = includeGroqKeyInBackup,
                                 onToggle = { includeGroqKeyInBackup = !includeGroqKeyInBackup }
                             )
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                 GlassButton(
-                                    text = "Exportar Configuración Zueko (.json)",
+                                    text = "Exportar zueko-backup.json",
                                     accent = true,
                                     onClick = {
-                                        runCatching { exportBackupLauncher.launch("backup-zueko-tv.json") }
+                                        runCatching { exportBackupLauncher.launch(com.zuekotv.app.data.backup.BackupManager.DEFAULT_BACKUP_FILENAME) }
                                             .onFailure { onOpenQrMagic() }
                                     }
                                 )
                                 GlassButton(
-                                    text = "Importar Configuración Zueko (.json)",
+                                    text = "Importar zueko-backup.json",
                                     onClick = {
                                         runCatching { importBackupLauncher.launch(arrayOf("application/json", "*/*")) }
                                             .onFailure { onOpenQrMagic() }

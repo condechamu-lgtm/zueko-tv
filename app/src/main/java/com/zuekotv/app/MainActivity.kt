@@ -210,8 +210,24 @@ class MainActivity : ComponentActivity() {
                 }
             }
 
-            // Enforce landscape lock in TV mode and flexible rotation in Mobile/Tablet mode
+            // Enforce landscape lock in TV mode, flexible rotation in Mobile/Tablet mode,
+            // and Android 12+ smooth auto-enter Picture-in-Picture when going Home on mobile
             LaunchedEffect(themeSlice.deviceUiMode, activePlayback != null) {
+                val isTvMode = themeSlice.deviceUiMode == DeviceUiMode.TV ||
+                    (themeSlice.deviceUiMode == DeviceUiMode.UNSET && packageManager.hasSystemFeature("android.software.leanback"))
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    val canAutoPip = activePlayback != null &&
+                        !isTvMode &&
+                        !viewModel.playerController.audioOnlyBackgroundKeepAlive
+                    runCatching {
+                        setPictureInPictureParams(
+                            PictureInPictureParams.Builder()
+                                .setAspectRatio(Rational(16, 9))
+                                .setAutoEnterEnabled(canAutoPip)
+                                .build()
+                        )
+                    }
+                }
                 if (activePlayback == null) {
                     when (themeSlice.deviceUiMode) {
                         DeviceUiMode.TV -> {
@@ -241,15 +257,20 @@ class MainActivity : ComponentActivity() {
         if (viewModel.playerController.audioOnlyBackgroundKeepAlive) {
             return
         }
-        val playing = viewModel.activePlayback.value != null && !viewModel.isMiniPlayer.value
+        val playing = viewModel.activePlayback.value != null
         val uiMode = viewModel.settings.value.deviceUiMode
         val isTv = uiMode == DeviceUiMode.TV ||
             (uiMode == DeviceUiMode.UNSET && packageManager.hasSystemFeature("android.software.leanback"))
         if (playing && !isTv && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val params = PictureInPictureParams.Builder()
+            if (viewModel.isMiniPlayer.value) {
+                viewModel.setMiniPlayer(false)
+            }
+            val builder = PictureInPictureParams.Builder()
                 .setAspectRatio(Rational(16, 9))
-                .build()
-            runCatching { enterPictureInPictureMode(params) }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                builder.setAutoEnterEnabled(true)
+            }
+            runCatching { enterPictureInPictureMode(builder.build()) }
         }
     }
 

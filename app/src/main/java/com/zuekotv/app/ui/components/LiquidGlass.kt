@@ -226,15 +226,15 @@ fun CosmicBackgroundLayer(
 
                     spec.preset == PresetWallpaper.BUNDLED_IMAGE -> {
                         val bundled = spec.bundled
-                        val bundledReq = remember(bundled.resId, isTv) {
+                        val bundledReq = remember(bundled.resId) {
                             ImageRequest.Builder(context)
                                 .data(bundled.resId)
-                                .size(if (isTv) 1280 else 1920, if (isTv) 720 else 1080)
-                                .precision(coil.size.Precision.INEXACT)
-                                .bitmapConfig(Bitmap.Config.RGB_565)
-                                .allowRgb565(true)
+                                .size(coil.size.Size.ORIGINAL)
+                                .precision(coil.size.Precision.EXACT)
+                                .bitmapConfig(Bitmap.Config.ARGB_8888)
+                                .allowRgb565(false)
                                 .allowHardware(true)
-                                .memoryCacheKey("wp_bundled_${bundled.name}_${if (isTv) "tv" else "mob"}")
+                                .memoryCacheKey("wp_bundled_orig_${bundled.name}")
                                 .crossfade(false)
                                 .build()
                         }
@@ -250,16 +250,16 @@ fun CosmicBackgroundLayer(
                         val cacheStamp = remember(sharpFile.absolutePath, spec.customTimestamp) {
                             sharpFile.lastModified().takeIf { it > 0L } ?: spec.customTimestamp
                         }
-                        val sharpReq = remember(sharpFile.absolutePath, cacheStamp, isTv) {
+                        val sharpReq = remember(sharpFile.absolutePath, cacheStamp) {
                             ImageRequest.Builder(context)
                                 .data(sharpFile)
-                                .size(if (isTv) 1280 else 1920, if (isTv) 720 else 1080)
-                                .precision(coil.size.Precision.INEXACT)
-                                .bitmapConfig(Bitmap.Config.RGB_565)
-                                .allowRgb565(true)
+                                .size(coil.size.Size.ORIGINAL)
+                                .precision(coil.size.Precision.EXACT)
+                                .bitmapConfig(Bitmap.Config.ARGB_8888)
+                                .allowRgb565(false)
                                 .allowHardware(true)
-                                .memoryCacheKey("wp_sharp_${cacheStamp}")
-                                .diskCacheKey("wp_sharp_${cacheStamp}")
+                                .memoryCacheKey("wp_sharp_orig_${sharpFile.name}_$cacheStamp")
+                                .diskCacheKey("wp_sharp_orig_${sharpFile.name}_$cacheStamp")
                                 .crossfade(false)
                                 .build()
                         }

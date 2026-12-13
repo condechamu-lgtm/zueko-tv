@@ -3,14 +3,18 @@ package com.zuekotv.app.util
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
 import android.net.Uri
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileOutputStream
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 data class CachedWallpaperPaths(
     val sharpPath: String,
@@ -18,11 +22,28 @@ data class CachedWallpaperPaths(
     val timestamp: Long
 )
 
+data class ExifOrientationTransform(
+    val rotationDegrees: Float,
+    val flipHorizontal: Boolean,
+    val flipVertical: Boolean
+) {
+    val isIdentity: Boolean
+        get() = rotationDegrees == 0f && !flipHorizontal && !flipVertical
+
+    val swapsDimensions: Boolean
+        get() {
+            val norm = ((rotationDegrees.roundToInt() % 360) + 360) % 360
+            return norm == 90 || norm == 270
+        }
+}
+
 object WallpaperCacheManager {
 
     const val SHARP_FILENAME = "custom_wallpaper.jpg"
     const val BLUR_FILENAME = "custom_wallpaper_blur.jpg"
     const val CUSTOM_BACKGROUNDS_DIR = "custom_backgrounds"
+    const val MAX_4K_DIMENSION_PX = 3840
+    const val PRO_ENCODE_QUALITY = 95
 
     @Suppress("DEPRECATION")
     private fun webpFormat(): Bitmap.CompressFormat =
@@ -31,6 +52,74 @@ object WallpaperCacheManager {
         } else {
             Bitmap.CompressFormat.WEBP
         }
+
+    fun computeExifTransform(exifOrientation: Int): ExifOrientationTransform {
+        return when (exifOrientation) {
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL ->
+                ExifOrientationTransform(0f, flipHorizontal = true, flipVertical = false)
+            ExifInterface.ORIENTATION_ROTATE_180 ->
+                ExifOrientationTransform(180f, flipHorizontal = false, flipVertical = false)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL ->
+                ExifOrientationTransform(0f, flipHorizontal = false, flipVertical = true)
+            ExifInterface.ORIENTATION_TRANSPOSE ->
+                ExifOrientationTransform(90f, flipHorizontal = true, flipVertical = false)
+            ExifInterface.ORIENTATION_ROTATE_90 ->
+                ExifOrientationTransform(90f, flipHorizontal = false, flipVertical = false)
+            ExifInterface.ORIENTATION_TRANSVERSE ->
+                ExifOrientationTransform(270f, flipHorizontal = true, flipVertical = false)
+            ExifInterface.ORIENTATION_ROTATE_270 ->
+                ExifOrientationTransform(270f, flipHorizontal = false, flipVertical = false)
+            else ->
+                ExifOrientationTransform(0f, flipHorizontal = false, flipVertical = false)
+        }
+    }
+
+    fun compute4kTargetDimensions(
+        srcWidth: Int,
+        srcHeight: Int,
+        maxDimensionPx: Int = MAX_4K_DIMENSION_PX
+    ): Pair<Int, Int> {
+        val safeW = max(1, srcWidth)
+        val safeH = max(1, srcHeight)
+        val safeCap = max(1, maxDimensionPx)
+        val longest = max(safeW, safeH)
+        if (longest <= safeCap) return safeW to safeH
+        val ratio = safeCap.toFloat() / longest.toFloat()
+        val outW = max(1, (safeW * ratio).roundToInt())
+        val outH = max(1, (safeH * ratio).roundToInt())
+        return outW to outH
+    }
+
+    fun detectOriginalImageExtension(bytes: ByteArray): String? {
+        if (bytes.size >= 3 &&
+            (bytes[0].toInt() and 0xFF) == 0xFF &&
+            (bytes[1].toInt() and 0xFF) == 0xD8 &&
+            (bytes[2].toInt() and 0xFF) == 0xFF
+        ) {
+            return "jpg"
+        }
+        if (bytes.size >= 8 &&
+            (bytes[0].toInt() and 0xFF) == 0x89 &&
+            bytes[1] == 'P'.code.toByte() &&
+            bytes[2] == 'N'.code.toByte() &&
+            bytes[3] == 'G'.code.toByte()
+        ) {
+            return "png"
+        }
+        if (bytes.size >= 12 &&
+            bytes[0] == 'R'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte() &&
+            bytes[3] == 'F'.code.toByte() &&
+            bytes[8] == 'W'.code.toByte() &&
+            bytes[9] == 'E'.code.toByte() &&
+            bytes[10] == 'B'.code.toByte() &&
+            bytes[11] == 'P'.code.toByte()
+        ) {
+            return "webp"
+        }
+        return null
+    }
 
     fun getCustomBackgroundsDir(context: Context): File {
         val dir = File(context.filesDir, CUSTOM_BACKGROUNDS_DIR)
@@ -52,8 +141,78 @@ object WallpaperCacheManager {
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
             if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return@withContext null
 
+            val exifOrientation = runCatching {
+                ByteArrayInputStream(bytes).use { stream ->
+                    ExifInterface(stream).getAttributeInt(
+                        ExifInterface.TAG_ORIENTATION,
+                        ExifInterface.ORIENTATION_NORMAL
+                    )
+                }
+            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+            val exifTransform = computeExifTransform(exifOrientation)
+
+            val ts = System.currentTimeMillis()
+            val galleryDir = getCustomBackgroundsDir(context)
+            val blurGalleryFile = File(context.filesDir, "custom_bg_${ts}_blur.jpg")
+
+            val origExt = detectOriginalImageExtension(bytes)
+            val canDirectCopy = exifTransform.isIdentity &&
+                max(boundsOpts.outWidth, boundsOpts.outHeight) <= MAX_4K_DIMENSION_PX &&
+                origExt != null
+
+            if (canDirectCopy && origExt != null) {
+                val sharpGalleryFile = File(galleryDir, "custom_bg_${ts}.$origExt")
+                FileOutputStream(sharpGalleryFile).use { out ->
+                    out.write(bytes)
+                }
+
+                // Decode lightweight downsampled bitmap strictly for blur & legacy fallback
+                var thumbSample = 1
+                while (max(boundsOpts.outWidth, boundsOpts.outHeight) / thumbSample > 640) {
+                    thumbSample *= 2
+                }
+                val thumbOpts = BitmapFactory.Options().apply {
+                    inSampleSize = thumbSample
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
+                }
+                val thumbBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, thumbOpts)
+                if (thumbBitmap != null) {
+                    val scaledW = max(120, thumbBitmap.width / 2)
+                    val scaledH = max(68, thumbBitmap.height / 2)
+                    val small = Bitmap.createScaledBitmap(thumbBitmap, scaledW, scaledH, true)
+                    val blurredBitmap = fastStackBlur(small, radius = 14)
+                    FileOutputStream(blurGalleryFile).use { out ->
+                        blurredBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                    }
+                    runCatching {
+                        if (origExt == "jpg") {
+                            FileOutputStream(File(context.filesDir, SHARP_FILENAME)).use { out ->
+                                out.write(bytes)
+                            }
+                        } else {
+                            FileOutputStream(File(context.filesDir, SHARP_FILENAME)).use { out ->
+                                thumbBitmap.compress(Bitmap.CompressFormat.JPEG, PRO_ENCODE_QUALITY, out)
+                            }
+                        }
+                        FileOutputStream(File(context.filesDir, BLUR_FILENAME)).use { out ->
+                            blurredBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
+                        }
+                    }
+                    if (small !== thumbBitmap) thumbBitmap.recycle()
+                    if (small !== blurredBitmap) small.recycle()
+                    blurredBitmap.recycle()
+                }
+
+                return@withContext CachedWallpaperPaths(
+                    sharpPath = sharpGalleryFile.absolutePath,
+                    blurredPath = blurGalleryFile.absolutePath,
+                    timestamp = ts
+                )
+            }
+
+            // Full 4K (3840px) + EXIF orientation correction pipeline at 95% quality
             var sampleSize = 1
-            while (boundsOpts.outWidth / sampleSize > 2560 || boundsOpts.outHeight / sampleSize > 1440) {
+            while (max(boundsOpts.outWidth, boundsOpts.outHeight) / (sampleSize * 2) >= MAX_4K_DIMENSION_PX) {
                 sampleSize *= 2
             }
             val decodeOpts = BitmapFactory.Options().apply {
@@ -63,47 +222,75 @@ object WallpaperCacheManager {
             val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
                 ?: return@withContext null
 
-            val maxW = 1920f
-            val maxH = 1080f
-            val ratio = min(1f, min(maxW / rawBitmap.width.toFloat(), maxH / rawBitmap.height.toFloat()))
-            val targetW = max(1, (rawBitmap.width * ratio).toInt())
-            val targetH = max(1, (rawBitmap.height * ratio).toInt())
-            val sharpBitmap = if (targetW != rawBitmap.width || targetH != rawBitmap.height) {
-                Bitmap.createScaledBitmap(rawBitmap, targetW, targetH, true).also {
-                    if (it !== rawBitmap) rawBitmap.recycle()
+            val orientedW = if (exifTransform.swapsDimensions) rawBitmap.height else rawBitmap.width
+            val orientedH = if (exifTransform.swapsDimensions) rawBitmap.width else rawBitmap.height
+            val (targetW, targetH) = compute4kTargetDimensions(orientedW, orientedH, MAX_4K_DIMENSION_PX)
+
+            val sharpBitmap = if (!exifTransform.isIdentity || targetW != orientedW || targetH != orientedH) {
+                val matrix = Matrix()
+                if (exifTransform.flipHorizontal || exifTransform.flipVertical) {
+                    matrix.postScale(
+                        if (exifTransform.flipHorizontal) -1f else 1f,
+                        if (exifTransform.flipVertical) -1f else 1f,
+                        rawBitmap.width / 2f,
+                        rawBitmap.height / 2f
+                    )
+                }
+                if (exifTransform.rotationDegrees != 0f) {
+                    matrix.postRotate(
+                        exifTransform.rotationDegrees,
+                        rawBitmap.width / 2f,
+                        rawBitmap.height / 2f
+                    )
+                }
+                val orientedBitmap = if (!exifTransform.isIdentity) {
+                    Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true).also {
+                        if (it !== rawBitmap) rawBitmap.recycle()
+                    }
+                } else {
+                    rawBitmap
+                }
+                if (targetW != orientedBitmap.width || targetH != orientedBitmap.height) {
+                    Bitmap.createScaledBitmap(orientedBitmap, targetW, targetH, true).also {
+                        if (it !== orientedBitmap) orientedBitmap.recycle()
+                    }
+                } else {
+                    orientedBitmap
                 }
             } else {
                 rawBitmap
             }
 
-            val ts = System.currentTimeMillis()
-            val galleryDir = getCustomBackgroundsDir(context)
-            val sharpGalleryFile = File(galleryDir, "custom_bg_${ts}.webp")
-            val blurGalleryFile = File(context.filesDir, "custom_bg_${ts}_blur.jpg")
+            val encodeAsWebp = origExt == "png" || origExt == "webp"
+            val sharpGalleryFile = File(
+                galleryDir,
+                if (encodeAsWebp) "custom_bg_${ts}.webp" else "custom_bg_${ts}.jpg"
+            )
 
-            val scaledW = max(120, sharpBitmap.width / 4)
-            val scaledH = max(68, sharpBitmap.height / 4)
+            val scaledW = max(120, sharpBitmap.width / 6)
+            val scaledH = max(68, sharpBitmap.height / 6)
             val small = Bitmap.createScaledBitmap(sharpBitmap, scaledW, scaledH, true)
             val blurredBitmap = fastStackBlur(small, radius = 14)
 
             FileOutputStream(sharpGalleryFile).use { out ->
-                sharpBitmap.compress(webpFormat(), 82, out)
+                val fmt = if (encodeAsWebp) webpFormat() else Bitmap.CompressFormat.JPEG
+                sharpBitmap.compress(fmt, PRO_ENCODE_QUALITY, out)
             }
             FileOutputStream(blurGalleryFile).use { out ->
                 blurredBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
             }
 
-            // Also keep primary custom_wallpaper.jpg synced for backward compatibility
+            // Also keep primary custom_wallpaper.jpg synced for backward compatibility at 95% quality
             runCatching {
                 FileOutputStream(File(context.filesDir, SHARP_FILENAME)).use { out ->
-                    sharpBitmap.compress(Bitmap.CompressFormat.JPEG, 90, out)
+                    sharpBitmap.compress(Bitmap.CompressFormat.JPEG, PRO_ENCODE_QUALITY, out)
                 }
                 FileOutputStream(File(context.filesDir, BLUR_FILENAME)).use { out ->
                     blurredBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
                 }
             }
 
-            if (small !== blurredBitmap) small.recycle()
+            if (small !== blurredBitmap && small !== sharpBitmap) small.recycle()
             sharpBitmap.recycle()
             blurredBitmap.recycle()
 

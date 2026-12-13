@@ -501,6 +501,18 @@ fun ZuekoAiCenterModal(
 
                     ZuekoAiCenterSection.DOCTOR_AI -> {
                         val activeAddons = vodAddons.count { it.isEnabled }
+                        var cacheStats by remember {
+                            mutableStateOf(com.zuekotv.app.util.SmartCacheUsageSnapshot())
+                        }
+                        LaunchedEffect(torrentCacheBytes, ramSampleTick) {
+                            if (ramSampleTick > 0) {
+                                kotlinx.coroutines.delay(450L)
+                            }
+                            cacheStats = com.zuekotv.app.util.SmartCacheCleaner.measureUsage(
+                                context = context,
+                                reportedTorrentBytes = torrentCacheBytes
+                            )
+                        }
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -517,9 +529,14 @@ fun ZuekoAiCenterModal(
                                     accent = ZuekoCyan
                                 )
                                 DoctorMetricPill(
-                                    title = "Memoria RAM & Caché",
-                                    value = "${usedRamMb} / ${totalRamMb} MB • P2P ${SystemStorageAndMonitorHelper.formatBytesCompact(torrentCacheBytes)}",
+                                    title = "Caché Imágenes (Coil) y Torrents",
+                                    value = "Coil: ${cacheStats.coilImageCacheMbText} • Torrents: ${cacheStats.torrentBufferMbText}",
                                     accent = ZuekoEmerald
+                                )
+                                DoctorMetricPill(
+                                    title = "Memoria RAM",
+                                    value = "${usedRamMb} / ${totalRamMb} MB",
+                                    accent = ZuekoSky
                                 )
                             }
 
@@ -528,19 +545,19 @@ fun ZuekoAiCenterModal(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 GlassButton(
-                                    text = "🩺 Analizar señales IPTV (6h caché)",
+                                    text = "🧹 Liberar Caché",
                                     accent = true,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-                                    onClick = onRunSmartSignalDoctor
-                                )
-                                GlassButton(
-                                    text = "🧹 Liberar RAM y Caché temporal",
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
                                     onClick = {
                                         runCatching { context.imageLoader.memoryCache?.clear() }
                                         onClearCachesAndRam()
                                         ramSampleTick++
                                     }
+                                )
+                                GlassButton(
+                                    text = "🩺 Analizar señales IPTV (6h caché)",
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                    onClick = onRunSmartSignalDoctor
                                 )
                                 GlassButton(
                                     text = "Leer last_crash.txt",

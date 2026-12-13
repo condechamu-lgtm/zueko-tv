@@ -3588,22 +3588,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             rawPath = cached.sharpPath,
                             blurredPath = cached.blurredPath,
                             timestamp = cached.timestamp,
-                            keepRandomMode = settings.value.randomWallpaperEnabled
+                            keepRandomMode = false
                         )
-                        appendQrLog("¡Foto recibida y guardada en Fondos Dinámicos!")
+                        if (!settings.value.useGlobalFixedWallpaper) {
+                            val activeStyle = com.zuekotv.app.ui.components.resolveActiveWallpaperVisualStyle(
+                                destination = _currentDestination.value,
+                                homeStyleMode = settings.value.homeVisualStyleMode
+                            )
+                            repo.settingsRepo.saveStyleWallpaperBinding(
+                                style = activeStyle,
+                                binding = com.zuekotv.app.data.model.StyleWallpaperBinding(
+                                    sourceKind = com.zuekotv.app.data.model.StyleWallpaperSourceKind.CUSTOM_IMAGE,
+                                    customImagePath = cached.sharpPath
+                                )
+                            )
+                        }
+                        appendQrLog("¡Foto 4K recibida y aplicada al fondo del TV!")
                         cached.sharpPath
                     }
                 },
                 onExportBackupJson = { includeKey ->
                     runCatching {
-                        val json = repo.backupManager.exportBackupJson(includeGroqApiKey = includeKey)
-                        appendQrLog("Respaldo .json descargado en tu celular")
+                        val json = repo.backupManager.exportBackupJson(
+                            includeGroqApiKey = includeKey,
+                            extraMultiBlockFavorites = _multiBlockSnapshot.value.favoriteKeys
+                        )
+                        appendQrLog("Respaldo zueko-backup.json descargado en tu celular")
                         json
                     }
                 },
                 onImportBackupJson = { rawJson ->
                     repo.backupManager.importBackupJson(rawJson).map { addedIds ->
                         viewModelScope.launch {
+                            val parsed = runCatching {
+                                com.zuekotv.app.data.backup.BackupManager.parsePortableSnapshotJson(rawJson)
+                            }.getOrNull()
+                            if (parsed != null && parsed.multiBlockFavoriteKeys.isNotEmpty()) {
+                                _multiBlockSnapshot.value = repo.multiBlockIptvRepo.mergeFavoriteKeys(
+                                    current = _multiBlockSnapshot.value,
+                                    restoredKeys = parsed.multiBlockFavoriteKeys
+                                )
+                            }
                             for (id in addedIds) {
                                 repo.dao.getSourceById(id)?.let { src ->
                                     runCatching { repo.syncSource(src) }
@@ -3611,9 +3636,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                             }
                             repo.vodEngine.clearCatalogCache()
                             refreshAllAddonAndCatalogRows()
+                            if (parsed?.settings?.externalPremiumM3uUrls?.isNotEmpty() == true) {
+                                refreshMultiBlockIptvInternal(silent = true)
+                            }
                         }
-                        appendQrLog("¡Configuración restaurada desde respaldo .json!")
-                        "Configuración restaurada"
+                        appendQrLog("¡Respaldo zueko-backup.json restaurado con éxito!")
+                        "Respaldo zueko-backup.json restaurado"
                     }
                 },
                 onUploadGalleryBackgroundBytes = { bytes ->
@@ -4002,12 +4030,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun exportBackupToUri(uri: Uri, includeGroqKey: Boolean = false) {
         viewModelScope.launch {
             runCatching {
-                val json = repo.backupManager.exportBackupJson(includeGroqApiKey = includeGroqKey)
+                val json = repo.backupManager.exportBackupJson(
+                    includeGroqApiKey = includeGroqKey,
+                    extraMultiBlockFavorites = _multiBlockSnapshot.value.favoriteKeys
+                )
                 getApplication<Application>().contentResolver.openOutputStream(uri)?.use { out ->
                     out.write(json.toByteArray(Charsets.UTF_8))
                 } ?: throw IllegalStateException("No se pudo abrir el archivo destino")
             }
-                .onSuccess { emitToast("Respaldo .json exportado con éxito") }
+                .onSuccess { emitToast("Respaldo zueko-backup.json exportado con éxito") }
                 .onFailure { e -> emitToast("Error exportando respaldo: ${e.message}") }
         }
     }
@@ -4018,8 +4049,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             runCatching {
                 val raw = getApplication<Application>().contentResolver.openInputStream(uri)?.use {
                     it.readBytes().toString(Charsets.UTF_8)
-                } ?: throw IllegalStateException("No se pudo leer el archivo .json")
+                } ?: throw IllegalStateException("No se pudo leer zueko-backup.json")
+                val parsed = runCatching {
+                    com.zuekotv.app.data.backup.BackupManager.parsePortableSnapshotJson(raw)
+                }.getOrNull()
                 val addedIds = repo.backupManager.importBackupJson(raw).getOrThrow()
+                if (parsed != null && parsed.multiBlockFavoriteKeys.isNotEmpty()) {
+                    _multiBlockSnapshot.value = repo.multiBlockIptvRepo.mergeFavoriteKeys(
+                        current = _multiBlockSnapshot.value,
+                        restoredKeys = parsed.multiBlockFavoriteKeys
+                    )
+                }
                 for (id in addedIds) {
                     repo.dao.getSourceById(id)?.let { src ->
                         runCatching { repo.syncSource(src) }
@@ -4027,8 +4067,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 repo.vodEngine.clearCatalogCache()
                 refreshAllAddonAndCatalogRows()
+                if (parsed?.settings?.externalPremiumM3uUrls?.isNotEmpty() == true) {
+                    refreshMultiBlockIptvInternal(silent = true)
+                }
             }
-                .onSuccess { emitToast("¡Copia de seguridad restaurada correctamente!") }
+                .onSuccess { emitToast("¡Respaldo zueko-backup.json restaurado correctamente!") }
                 .onFailure { e -> emitToast("Error importando respaldo: ${e.message}") }
             _isSyncing.value = false
         }
@@ -5380,17 +5423,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun freeRamAndAllCachesNow() {
         viewModelScope.launch {
             val app = getApplication<Application>()
-            runCatching { app.imageLoader.memoryCache?.clear() }
-            runCatching { app.imageLoader.diskCache?.clear() }
-            val freedTorrent = repo.torrentEngine.clearCacheNow()
-            val freedSubs = GroqAiService.clearTranslatedSubtitlesCache(app.cacheDir)
+            val freedBytes = com.zuekotv.app.util.SmartCacheCleaner.cleanTemporaryCachesOnly(
+                context = app,
+                torrentEngine = repo.torrentEngine,
+                isPlaybackActive = _activePlayback.value != null
+            )
             _torrentCacheBytes.value = repo.torrentEngine.getCurrentCacheBytes()
             runCatching { System.gc() }
-            val totalMb = (freedTorrent + freedSubs).toDouble() / (1024.0 * 1024.0)
+            val totalMb = freedBytes.toDouble() / (1024.0 * 1024.0)
             emitToast(
                 String.format(
                     Locale.US,
-                    "🧹 RAM liberada + Cachés limpiados (%.1f MB liberados en disco)",
+                    "🧹 Caché temporal liberada (%.1f MB liberados • perfiles, favoritos y M3U intactos)",
                     totalMb
                 )
             )
@@ -6135,13 +6179,22 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearTemporaryCachesForDoctor() {
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val app = getApplication<Application>()
             runCatching { repo.vodEngine.clearCatalogCache() }
-            runCatching { GroqAiService.clearTranslatedSubtitlesCache(getApplication<Application>().cacheDir) }
-            if (_activePlayback.value == null) {
-                runCatching { repo.torrentEngine.clearCacheNow() }
-            }
+            val freedBytes = com.zuekotv.app.util.SmartCacheCleaner.cleanTemporaryCachesOnly(
+                context = app,
+                torrentEngine = repo.torrentEngine,
+                isPlaybackActive = _activePlayback.value != null
+            )
             _torrentCacheBytes.value = repo.torrentEngine.getCurrentCacheBytes()
-            emitToast("🧹 Doctor Zueko AI: RAM y caché temporal liberadas")
+            val totalMb = freedBytes.toDouble() / (1024.0 * 1024.0)
+            emitToast(
+                String.format(
+                    Locale.US,
+                    "🧹 Caché temporal liberada (%.1f MB • perfiles, favoritos y M3U intactos)",
+                    totalMb
+                )
+            )
         }
     }
 

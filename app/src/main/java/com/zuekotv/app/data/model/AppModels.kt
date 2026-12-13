@@ -176,6 +176,7 @@ enum class SubtitleColorOption(val label: String) {
 
 enum class SubtitleBgOption(val label: String) {
     TRANSPARENT("Transparente"),
+    TRANSLUCENT("Translúcido"),
     DARK("Oscuro")
 }
 
@@ -900,8 +901,8 @@ enum class WallpaperVisualStyle(val label: String, val defaultAtmosphereDesc: St
 }
 
 enum class WallpaperFitMode(val label: String) {
-    COVER("Cubrir"),
-    FIT("Ajustar")
+    COVER("Cubrir Pantalla"),
+    FIT("Ajustar Completa")
 }
 
 enum class StyleWallpaperSourceKind(val label: String) {

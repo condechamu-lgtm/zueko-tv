@@ -1,15 +1,13 @@
 package com.zuekotv.app.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectTransformGestures
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -20,27 +18,29 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -68,11 +68,11 @@ import com.zuekotv.app.data.prefs.AppSettingsState
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoAmber
 import com.zuekotv.app.ui.theme.ZuekoCyan
-import com.zuekotv.app.ui.theme.ZuekoEmerald
 import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoViolet
 import com.zuekotv.app.ui.viewmodel.AppDestination
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -145,7 +145,7 @@ fun Modifier.applyGpuWallpaperTransform(config: WallpaperTransformConfig): Modif
 }
 
 /**
- * Renders the 3 signature v1.4.0 GPU default backgrounds (60 FPS Canvas, zero bitmap allocation):
+ * Renders the 3 signature GPU default backgrounds (60 FPS Canvas, zero bitmap allocation):
  *  1. [WallpaperVisualStyle.ORBIT_INFINITE]: Deep cosmic nebula & orbital horizon (Image 1).
  *  2. [WallpaperVisualStyle.FLUID_WAVES_SATURN]: Space nebula with luminous ringed Saturn (Image 2).
  *  3. [WallpaperVisualStyle.M3U_NEON_SPHERES]: Dark starry sky with subtle neon HUD depth (Image 5).
@@ -169,7 +169,6 @@ fun StyleDefaultCosmicCanvas(
                         end = Offset(w, h)
                     )
                 )
-                // Distant cosmic nebula clouds
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(Color(0x4438BDF8), Color(0x186366F1), Color.Transparent),
@@ -198,7 +197,6 @@ fun StyleDefaultCosmicCanvas(
                         end = Offset(w, h)
                     )
                 )
-                // Warm golden-cyan-violet cosmic dust matching Image 2
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(Color(0x38F59E0B), Color(0x1CA855F7), Color.Transparent),
@@ -218,7 +216,6 @@ fun StyleDefaultCosmicCanvas(
                     radius = minDim * 0.65f
                 )
 
-                // Majestic GPU-painted Saturn with multi-band luminous rings in upper-right sky
                 val sx = w * 0.77f
                 val sy = h * 0.24f
                 val planetR = minDim * 0.115f
@@ -227,7 +224,6 @@ fun StyleDefaultCosmicCanvas(
                 val ringInnerRx = planetR * 1.92f
                 val ringInnerRy = planetR * 0.56f
 
-                // Back ring glow + Saturn body + front ring highlight
                 rotate(degrees = -19f, pivot = Offset(sx, sy)) {
                     drawOval(
                         brush = Brush.linearGradient(
@@ -252,7 +248,6 @@ fun StyleDefaultCosmicCanvas(
                     )
                 }
 
-                // Saturn sphere with atmospheric bands and sunlit rim
                 drawCircle(
                     brush = Brush.radialGradient(
                         colors = listOf(
@@ -276,7 +271,6 @@ fun StyleDefaultCosmicCanvas(
             }
 
             WallpaperVisualStyle.M3U_NEON_SPHERES -> {
-                // Deep dark starry cosmos for Image 5 (Esferas Neón M3U)
                 drawRect(
                     brush = Brush.verticalGradient(
                         colors = listOf(Color(0xFF02040B), Color(0xFF060B1D), Color(0xFF080518), Color(0xFF020308))
@@ -294,7 +288,6 @@ fun StyleDefaultCosmicCanvas(
             }
         }
 
-        // Crisp GPU starfield across all 3 cosmic styles
         val starDensity = if (style == WallpaperVisualStyle.M3U_NEON_SPHERES) 96 else 72
         for (i in 0 until starDensity) {
             val sp = DETERMINISTIC_STARFIELD[i]
@@ -348,11 +341,36 @@ fun WallpaperVeilAndVignetteOverlay(
 }
 
 /**
- * v1.4.0 PRO — Fullscreen Interactive Wallpaper Adjustment Studio (`Ajustes → Fondos` & Top Bar shortcut).
- * Supports both D-Pad (TV) and Touch gestures (Mobile: pinch-to-zoom, drag position, rotate),
- * per-style assignment, custom gallery/QR image preservation, and "👁️ Ver guía de interfaz" preview wireframe.
+ * Wraps each focusable Studio item with a [BringIntoViewRequester] so TV D-Pad remote focus
+ * automatically scrolls both horizontally inside its [LazyRow] and vertically inside the [LazyColumn].
  */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun StudioAutoScrollItem(
+    content: @Composable (Modifier) -> Unit
+) {
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    val mod = Modifier
+        .bringIntoViewRequester(bringIntoViewRequester)
+        .onFocusChanged { state ->
+            if (state.isFocused || state.hasFocus) {
+                scope.launch {
+                    runCatching { bringIntoViewRequester.bringIntoView() }
+                }
+            }
+        }
+    content(mod)
+}
+
+/**
+ * v1.4.1 PRO — Fullscreen Interactive Wallpaper Adjustment Studio (`Ajustes → Fondos` & Top Bar shortcut).
+ * - Full TV D-Pad & Touch scrolling: lower controls panel uses `LazyColumn(fillMaxHeight(0.45f))` and every
+ *   control row uses `LazyRow` + [BringIntoViewRequester] with safe `24.dp` TV overscan margin.
+ * - True 4K `Size.ORIGINAL` live preview with clean toggle between **Ajustar Completa (`ContentScale.Fit`)**
+ *   and **Cubrir Pantalla (`ContentScale.Crop`)**, keeping Zoom, Position (`offsetX/Y`), Flip, Rotation, and Veil intact.
+ */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun WallpaperProStudioModal(
     settings: AppSettingsState,
@@ -393,7 +411,7 @@ fun WallpaperProStudioModal(
         settings.resolveBindingForStyle(editingStyle)
     }
 
-    // Build preview settings reflecting the style currently being edited in the Studio
+    // Build preview settings reflecting the style currently being edited in the Studio (rendered via Size.ORIGINAL)
     val previewSettings = remember(settings, editingStyle, liveTransform, scopeKey) {
         val updatedMap = WallpaperTransformConfig.decodeMap(settings.wallpaperTransformsJson).toMutableMap()
         updatedMap[scopeKey] = liveTransform
@@ -402,6 +420,8 @@ fun WallpaperProStudioModal(
             backgroundDim = liveTransform.veilDarkness
         )
     }
+
+    val overscanPad = 24.dp
 
     Box(
         modifier = Modifier
@@ -428,7 +448,7 @@ fun WallpaperProStudioModal(
                 } else Modifier
             )
     ) {
-        // 1. Live GPU Background Preview
+        // 1. Live 4K Size.ORIGINAL GPU Background Preview
         CosmicBackgroundLayer(
             settings = previewSettings,
             activeVisualStyle = editingStyle,
@@ -443,12 +463,12 @@ fun WallpaperProStudioModal(
             )
         }
 
-        // 3. Top Floating Quick Bar (Always accessible to toggle "👁️ Ver guía de interfaz" & close)
+        // 3. Top Floating Quick Bar (24.dp safe overscan margin)
         Row(
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .padding(horizontal = 24.dp, vertical = 16.dp),
+                .padding(horizontal = overscanPad, vertical = if (isTv) overscanPad else 16.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -459,16 +479,18 @@ fun WallpaperProStudioModal(
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        text = "🎨 Estudio Pro de Fondos GPU",
+                        text = "🎨 Estudio Pro de Fondos 4K",
                         color = Color.White,
                         fontWeight = FontWeight.ExtraBold,
                         fontSize = 14.sp
                     )
                     Text(
-                        text = "• Zoom ${String.format(Locale.US, "%.2fx", liveTransform.zoom)} • Velo ${(liveTransform.veilDarkness * 100).roundToInt()}%",
+                        text = "• ${liveTransform.fitMode.label} • Zoom ${String.format(Locale.US, "%.2fx", liveTransform.zoom)} • Velo ${(liveTransform.veilDarkness * 100).roundToInt()}%",
                         color = ZuekoCyan,
                         fontWeight = FontWeight.Bold,
-                        fontSize = 12.sp
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -488,299 +510,448 @@ fun WallpaperProStudioModal(
             }
         }
 
-        // 4. Studio Controls Panel (hidden when viewing clean UI wireframe guide so user sees full screen!)
+        // 4. Studio Controls Panel — LazyColumn(fillMaxHeight(0.45f)) + LazyRow with BringIntoViewRequester + 24.dp overscan
         if (!showUiWireframeGuide) {
             GlassPanel(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 18.dp),
+                    .padding(start = overscanPad, end = overscanPad, bottom = if (isTv) overscanPad else 14.dp),
                 shape = RoundedCornerShape(24.dp),
-                extraOpacityBoost = 0.56f
+                extraOpacityBoost = 0.58f
             ) {
-                Column(
+                LazyColumn(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(18.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .fillMaxHeight(0.45f),
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     // Row A: Style target selector + Fixed global toggle
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        WallpaperVisualStyle.entries.forEach { st ->
-                            GlassFilterChip(
-                                label = st.label,
-                                selected = !settings.useGlobalFixedWallpaper && editingStyle == st,
-                                onClick = {
-                                    if (settings.useGlobalFixedWallpaper) onSetUseGlobalFixed(false)
-                                    editingStyle = st
-                                }
-                            )
-                        }
-                        GlassFilterChip(
-                            label = if (settings.useGlobalFixedWallpaper) "🔒 Fondo Fijo Toda la App ✓" else "🔒 Usar Fondo Fijo Global",
-                            selected = settings.useGlobalFixedWallpaper,
-                            onClick = { onSetUseGlobalFixed(!settings.useGlobalFixedWallpaper) }
-                        )
-                    }
-
-                    // Row B: Background Source for selected style (Default / Bundled WebP / Custom Photo / QR)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        if (!settings.useGlobalFixedWallpaper) {
-                            GlassFilterChip(
-                                label = "✨ ${editingStyle.defaultAtmosphereDesc}",
-                                selected = currentStyleBinding.sourceKind == StyleWallpaperSourceKind.STYLE_DEFAULT,
-                                onClick = {
-                                    onSaveStyleBinding(
-                                        editingStyle,
-                                        currentStyleBinding.copy(sourceKind = StyleWallpaperSourceKind.STYLE_DEFAULT)
-                                    )
-                                }
-                            )
-                        }
-                        GlassFilterChip(
-                            label = "🖼️ Galería WebP (45)",
-                            selected = showBundledPicker ||
-                                (!settings.useGlobalFixedWallpaper && currentStyleBinding.sourceKind == StyleWallpaperSourceKind.BUNDLED_WEBP),
-                            onClick = { showBundledPicker = !showBundledPicker }
-                        )
-                        GlassFilterChip(
-                            label = "📸 Elegir Imagen Propia",
-                            selected = !settings.useGlobalFixedWallpaper &&
-                                currentStyleBinding.sourceKind == StyleWallpaperSourceKind.CUSTOM_IMAGE,
-                            onClick = {
-                                onPickCustomGalleryImage(if (settings.useGlobalFixedWallpaper) null else editingStyle)
-                            }
-                        )
-                        if (settings.customWallpaperPath.isNotBlank() && !settings.useGlobalFixedWallpaper) {
-                            GlassFilterChip(
-                                label = "📌 Usar mi última foto subida",
-                                selected = currentStyleBinding.sourceKind == StyleWallpaperSourceKind.CUSTOM_IMAGE &&
-                                    currentStyleBinding.customImagePath == settings.customWallpaperPath,
-                                onClick = {
-                                    onSaveStyleBinding(
-                                        editingStyle,
-                                        StyleWallpaperBinding(
-                                            sourceKind = StyleWallpaperSourceKind.CUSTOM_IMAGE,
-                                            customImagePath = settings.customWallpaperPath
-                                        )
-                                    )
-                                }
-                            )
-                        }
-                        GlassFilterChip(
-                            label = "📱 Subir por Puente QR",
-                            selected = false,
-                            onClick = onOpenQrUpload
-                        )
-                    }
-
-                    if (showBundledPicker) {
+                    item(key = "row_styles") {
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            contentPadding = PaddingValues(vertical = 4.dp)
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            contentPadding = PaddingValues(horizontal = 2.dp)
                         ) {
-                            items(BundledWallpaper.entries, key = { it.name }) { wp ->
-                                val isChosen = if (settings.useGlobalFixedWallpaper) {
-                                    settings.bundledWallpaper == wp
-                                } else {
-                                    currentStyleBinding.sourceKind == StyleWallpaperSourceKind.BUNDLED_WEBP &&
-                                        currentStyleBinding.bundledWallpaperName == wp.name
-                                }
-                                GlassFocusableCard(
-                                    onClick = {
-                                        if (settings.useGlobalFixedWallpaper) {
-                                            onSelectGlobalBundled(wp)
-                                        } else {
-                                            onSaveStyleBinding(
-                                                editingStyle,
-                                                currentStyleBinding.copy(
-                                                    sourceKind = StyleWallpaperSourceKind.BUNDLED_WEBP,
-                                                    bundledWallpaperName = wp.name
-                                                )
-                                            )
+                            items(WallpaperVisualStyle.entries, key = { "style_${it.name}" }) { st ->
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassFilterChip(
+                                        label = st.label,
+                                        selected = !settings.useGlobalFixedWallpaper && editingStyle == st,
+                                        modifier = autoMod,
+                                        onClick = {
+                                            if (settings.useGlobalFixedWallpaper) onSetUseGlobalFixed(false)
+                                            editingStyle = st
                                         }
-                                    },
-                                    selected = isChosen,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.size(width = 112.dp, height = 64.dp)
-                                ) {
-                                    val thumbReq = remember(wp.resId) {
-                                        ImageRequest.Builder(context)
-                                            .data(wp.resId)
-                                            .size(240, 135)
-                                            .allowHardware(true)
-                                            .build()
+                                    )
+                                }
+                            }
+                            item(key = "toggle_global_fixed") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassFilterChip(
+                                        label = if (settings.useGlobalFixedWallpaper) "🔒 Fondo Fijo Toda la App ✓" else "🔒 Usar Fondo Fijo Global",
+                                        selected = settings.useGlobalFixedWallpaper,
+                                        modifier = autoMod,
+                                        onClick = { onSetUseGlobalFixed(!settings.useGlobalFixedWallpaper) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Row B: Background Source (Style Default / Custom 4K Photo / Last Uploaded / Puente QR 25 MB / Bundled WebP)
+                    item(key = "row_sources") {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            contentPadding = PaddingValues(horizontal = 2.dp)
+                        ) {
+                            if (!settings.useGlobalFixedWallpaper) {
+                                item(key = "src_default") {
+                                    StudioAutoScrollItem { autoMod ->
+                                        GlassFilterChip(
+                                            label = "✨ ${editingStyle.defaultAtmosphereDesc}",
+                                            selected = currentStyleBinding.sourceKind == StyleWallpaperSourceKind.STYLE_DEFAULT,
+                                            modifier = autoMod,
+                                            onClick = {
+                                                onSaveStyleBinding(
+                                                    editingStyle,
+                                                    currentStyleBinding.copy(sourceKind = StyleWallpaperSourceKind.STYLE_DEFAULT)
+                                                )
+                                            }
+                                        )
                                     }
-                                    Box(modifier = Modifier.fillMaxSize()) {
-                                        AsyncImage(
-                                            model = thumbReq,
-                                            contentDescription = wp.label,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier.fillMaxSize()
+                                }
+                            }
+                            item(key = "src_custom_gallery") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassFilterChip(
+                                        label = "📸 Elegir Imagen Propia (4K)",
+                                        selected = !settings.useGlobalFixedWallpaper &&
+                                            currentStyleBinding.sourceKind == StyleWallpaperSourceKind.CUSTOM_IMAGE,
+                                        modifier = autoMod,
+                                        onClick = {
+                                            onPickCustomGalleryImage(if (settings.useGlobalFixedWallpaper) null else editingStyle)
+                                        }
+                                    )
+                                }
+                            }
+                            if (settings.customWallpaperPath.isNotBlank() && !settings.useGlobalFixedWallpaper) {
+                                item(key = "src_last_custom") {
+                                    StudioAutoScrollItem { autoMod ->
+                                        GlassFilterChip(
+                                            label = "📌 Usar mi última foto subida",
+                                            selected = currentStyleBinding.sourceKind == StyleWallpaperSourceKind.CUSTOM_IMAGE &&
+                                                currentStyleBinding.customImagePath == settings.customWallpaperPath,
+                                            modifier = autoMod,
+                                            onClick = {
+                                                onSaveStyleBinding(
+                                                    editingStyle,
+                                                    StyleWallpaperBinding(
+                                                        sourceKind = StyleWallpaperSourceKind.CUSTOM_IMAGE,
+                                                        customImagePath = settings.customWallpaperPath
+                                                    )
+                                                )
+                                            }
                                         )
-                                        Text(
-                                            text = wp.label,
-                                            color = Color.White,
-                                            fontSize = 9.sp,
-                                            fontWeight = FontWeight.Bold,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                            modifier = Modifier
-                                                .align(Alignment.BottomStart)
-                                                .fillMaxWidth()
-                                                .background(Color.Black.copy(alpha = 0.6f))
-                                                .padding(horizontal = 5.dp, vertical = 2.dp)
-                                        )
+                                    }
+                                }
+                            }
+                            item(key = "src_qr_upload") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassFilterChip(
+                                        label = "📱 Subir por Puente QR (hasta 25 MB)",
+                                        selected = false,
+                                        modifier = autoMod,
+                                        onClick = onOpenQrUpload
+                                    )
+                                }
+                            }
+                            item(key = "src_bundled_webp") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassFilterChip(
+                                        label = "🖼️ Galería WebP (45)",
+                                        selected = showBundledPicker ||
+                                            (!settings.useGlobalFixedWallpaper && currentStyleBinding.sourceKind == StyleWallpaperSourceKind.BUNDLED_WEBP),
+                                        modifier = autoMod,
+                                        onClick = { showBundledPicker = !showBundledPicker }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Optional Row B2: Bundled WebP Picker Row
+                    if (showBundledPicker) {
+                        item(key = "row_bundled_picker") {
+                            LazyRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp)
+                            ) {
+                                items(BundledWallpaper.entries, key = { "wp_${it.name}" }) { wp ->
+                                    val isChosen = if (settings.useGlobalFixedWallpaper) {
+                                        settings.bundledWallpaper == wp
+                                    } else {
+                                        currentStyleBinding.sourceKind == StyleWallpaperSourceKind.BUNDLED_WEBP &&
+                                            currentStyleBinding.bundledWallpaperName == wp.name
+                                    }
+                                    StudioAutoScrollItem { autoMod ->
+                                        GlassFocusableCard(
+                                            onClick = {
+                                                if (settings.useGlobalFixedWallpaper) {
+                                                    onSelectGlobalBundled(wp)
+                                                } else {
+                                                    onSaveStyleBinding(
+                                                        editingStyle,
+                                                        currentStyleBinding.copy(
+                                                            sourceKind = StyleWallpaperSourceKind.BUNDLED_WEBP,
+                                                            bundledWallpaperName = wp.name
+                                                        )
+                                                    )
+                                                }
+                                            },
+                                            selected = isChosen,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = autoMod.size(width = 112.dp, height = 64.dp)
+                                        ) {
+                                            val thumbReq = remember(wp.resId) {
+                                                ImageRequest.Builder(context)
+                                                    .data(wp.resId)
+                                                    .size(240, 135)
+                                                    .allowHardware(true)
+                                                    .build()
+                                            }
+                                            Box(modifier = Modifier.fillMaxSize()) {
+                                                AsyncImage(
+                                                    model = thumbReq,
+                                                    contentDescription = wp.label,
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier.fillMaxSize()
+                                                )
+                                                Text(
+                                                    text = wp.label,
+                                                    color = Color.White,
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                    modifier = Modifier
+                                                        .align(Alignment.BottomStart)
+                                                        .fillMaxWidth()
+                                                        .background(Color.Black.copy(alpha = 0.6f))
+                                                        .padding(horizontal = 5.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
                         }
                     }
 
-                    // Row C: D-Pad & Touch GPU Transform Controls (Zoom, Position, Flip, Rotate, Cover/Fit, Veil, Vignette)
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        GlassButton(
-                            text = "Zoom -",
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = { commitTransform(liveTransform.nudgeZoom(-0.1f)) }
-                        )
-                        GlassButton(
-                            text = "Zoom + (${String.format(Locale.US, "%.1fx", liveTransform.zoom)})",
-                            accent = liveTransform.zoom != 1.0f,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = { commitTransform(liveTransform.nudgeZoom(+0.1f)) }
-                        )
-                        GlassButton(
-                            text = "←",
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = { commitTransform(liveTransform.nudgeOffset(-0.08f, 0f)) }
-                        )
-                        GlassButton(
-                            text = "→",
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = { commitTransform(liveTransform.nudgeOffset(+0.08f, 0f)) }
-                        )
-                        GlassButton(
-                            text = "↑",
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = { commitTransform(liveTransform.nudgeOffset(0f, -0.08f)) }
-                        )
-                        GlassButton(
-                            text = "↓",
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = { commitTransform(liveTransform.nudgeOffset(0f, +0.08f)) }
-                        )
-                        GlassButton(
-                            text = "⇄ Voltear H",
-                            accent = liveTransform.flipHorizontal,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = {
-                                commitTransform(liveTransform.copy(flipHorizontal = !liveTransform.flipHorizontal))
-                            }
-                        )
-                        GlassButton(
-                            text = "⇅ Voltear V",
-                            accent = liveTransform.flipVertical,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = {
-                                commitTransform(liveTransform.copy(flipVertical = !liveTransform.flipVertical))
-                            }
-                        )
-                        GlassButton(
-                            text = "⟳ Rotar 90°",
-                            accent = liveTransform.rotationDegrees != 0f,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = { commitTransform(liveTransform.rotate90()) }
-                        )
-                        GlassButton(
-                            text = "-5°",
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = { commitTransform(liveTransform.nudgeRotation(-5f)) }
-                        )
-                        GlassButton(
-                            text = "+5° (${liveTransform.rotationDegrees.roundToInt()}°)",
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = { commitTransform(liveTransform.nudgeRotation(+5f)) }
-                        )
-                        GlassButton(
-                            text = "Modo: ${liveTransform.fitMode.label}",
-                            accent = liveTransform.fitMode == WallpaperFitMode.FIT,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = {
-                                val nextFit = if (liveTransform.fitMode == WallpaperFitMode.COVER) {
-                                    WallpaperFitMode.FIT
-                                } else {
-                                    WallpaperFitMode.COVER
+                    // Row C: Clean Fit vs Cover Toggle (sin recortes) + Zoom & Position
+                    item(key = "row_fit_zoom_pos") {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            contentPadding = PaddingValues(horizontal = 2.dp)
+                        ) {
+                            item(key = "fit_complete") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "Ajustar Completa",
+                                        accent = liveTransform.fitMode == WallpaperFitMode.FIT,
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                        onClick = {
+                                            commitTransform(liveTransform.copy(fitMode = WallpaperFitMode.FIT))
+                                        }
+                                    )
                                 }
-                                commitTransform(liveTransform.copy(fitMode = nextFit))
                             }
-                        )
-                        GlassButton(
-                            text = "Velo -",
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = {
-                                commitTransform(liveTransform.copy(veilDarkness = liveTransform.veilDarkness - 0.05f))
+                            item(key = "fit_cover") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "Cubrir Pantalla",
+                                        accent = liveTransform.fitMode == WallpaperFitMode.COVER,
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                        onClick = {
+                                            commitTransform(liveTransform.copy(fitMode = WallpaperFitMode.COVER))
+                                        }
+                                    )
+                                }
                             }
-                        )
-                        GlassButton(
-                            text = "Velo + (${(liveTransform.veilDarkness * 100).roundToInt()}%)",
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = {
-                                commitTransform(liveTransform.copy(veilDarkness = liveTransform.veilDarkness + 0.05f))
+                            item(key = "zoom_minus") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "Zoom -",
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                        onClick = { commitTransform(liveTransform.nudgeZoom(-0.1f)) }
+                                    )
+                                }
                             }
-                        )
-                        GlassButton(
-                            text = if (liveTransform.sideVignette) "Viñeta: Sí" else "Viñeta: No",
-                            accent = liveTransform.sideVignette,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = {
-                                commitTransform(liveTransform.copy(sideVignette = !liveTransform.sideVignette))
+                            item(key = "zoom_plus") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "Zoom + (${String.format(Locale.US, "%.1fx", liveTransform.zoom)})",
+                                        accent = liveTransform.zoom != 1.0f,
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                        onClick = { commitTransform(liveTransform.nudgeZoom(+0.1f)) }
+                                    )
+                                }
                             }
-                        )
-                        GlassButton(
-                            text = "Restablecer",
-                            icon = Icons.Default.Refresh,
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                            onClick = {
-                                val def = WallpaperTransformConfig()
-                                liveTransform = def
-                                onResetTransform(scopeKey)
+                            item(key = "pos_left") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "←",
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp),
+                                        onClick = { commitTransform(liveTransform.nudgeOffset(-0.08f, 0f)) }
+                                    )
+                                }
                             }
-                        )
+                            item(key = "pos_right") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "→",
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp),
+                                        onClick = { commitTransform(liveTransform.nudgeOffset(+0.08f, 0f)) }
+                                    )
+                                }
+                            }
+                            item(key = "pos_up") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "↑",
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp),
+                                        onClick = { commitTransform(liveTransform.nudgeOffset(0f, -0.08f)) }
+                                    )
+                                }
+                            }
+                            item(key = "pos_down") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "↓",
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp),
+                                        onClick = { commitTransform(liveTransform.nudgeOffset(0f, +0.08f)) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Row D: Rotation, Flip, Veil Darkness, Side Vignette & Reset
+                    item(key = "row_rot_flip_veil") {
+                        LazyRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            contentPadding = PaddingValues(horizontal = 2.dp)
+                        ) {
+                            item(key = "rot_90") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "⟳ Rotar 90°",
+                                        accent = liveTransform.rotationDegrees != 0f,
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                        onClick = { commitTransform(liveTransform.rotate90()) }
+                                    )
+                                }
+                            }
+                            item(key = "rot_m5") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "-5°",
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                        onClick = { commitTransform(liveTransform.nudgeRotation(-5f)) }
+                                    )
+                                }
+                            }
+                            item(key = "rot_p5") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "+5° (${liveTransform.rotationDegrees.roundToInt()}°)",
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                        onClick = { commitTransform(liveTransform.nudgeRotation(+5f)) }
+                                    )
+                                }
+                            }
+                            item(key = "flip_h") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "⇄ Voltear H",
+                                        accent = liveTransform.flipHorizontal,
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                        onClick = {
+                                            commitTransform(liveTransform.copy(flipHorizontal = !liveTransform.flipHorizontal))
+                                        }
+                                    )
+                                }
+                            }
+                            item(key = "flip_v") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "⇅ Voltear V",
+                                        accent = liveTransform.flipVertical,
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                        onClick = {
+                                            commitTransform(liveTransform.copy(flipVertical = !liveTransform.flipVertical))
+                                        }
+                                    )
+                                }
+                            }
+                            item(key = "veil_minus") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "Velo -",
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                        onClick = {
+                                            commitTransform(liveTransform.copy(veilDarkness = liveTransform.veilDarkness - 0.05f))
+                                        }
+                                    )
+                                }
+                            }
+                            item(key = "veil_plus") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "Velo + (${(liveTransform.veilDarkness * 100).roundToInt()}%)",
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                        onClick = {
+                                            commitTransform(liveTransform.copy(veilDarkness = liveTransform.veilDarkness + 0.05f))
+                                        }
+                                    )
+                                }
+                            }
+                            item(key = "vignette_toggle") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = if (liveTransform.sideVignette) "Viñeta: Sí" else "Viñeta: No",
+                                        accent = liveTransform.sideVignette,
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                        onClick = {
+                                            commitTransform(liveTransform.copy(sideVignette = !liveTransform.sideVignette))
+                                        }
+                                    )
+                                }
+                            }
+                            item(key = "reset_transform") {
+                                StudioAutoScrollItem { autoMod ->
+                                    GlassButton(
+                                        text = "Restablecer",
+                                        icon = Icons.Default.Refresh,
+                                        modifier = autoMod,
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 7.dp),
+                                        onClick = {
+                                            val def = WallpaperTransformConfig()
+                                            liveTransform = def
+                                            onResetTransform(scopeKey)
+                                        }
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     if (!isTv) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Oscuridad del velo:", color = ZuekoTextSecondary, fontSize = 12.sp)
-                            Slider(
-                                value = liveTransform.veilDarkness,
-                                onValueChange = { v -> commitTransform(liveTransform.copy(veilDarkness = v)) },
-                                valueRange = WallpaperTransformConfig.MIN_VEIL..WallpaperTransformConfig.MAX_VEIL,
-                                colors = SliderDefaults.colors(thumbColor = ZuekoCyan, activeTrackColor = ZuekoSky),
-                                modifier = Modifier.weight(1f)
-                            )
-                            Text(
-                                text = "💡 Pellizca o arrastra el fondo con 2 dedos",
-                                color = ZuekoAmber,
-                                fontSize = 11.sp
-                            )
+                        item(key = "row_mobile_slider") {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Oscuridad del velo:", color = ZuekoTextSecondary, fontSize = 12.sp)
+                                Slider(
+                                    value = liveTransform.veilDarkness,
+                                    onValueChange = { v -> commitTransform(liveTransform.copy(veilDarkness = v)) },
+                                    valueRange = WallpaperTransformConfig.MIN_VEIL..WallpaperTransformConfig.MAX_VEIL,
+                                    colors = SliderDefaults.colors(thumbColor = ZuekoCyan, activeTrackColor = ZuekoSky),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "💡 Pellizca o arrastra el fondo con 2 dedos",
+                                    color = ZuekoAmber,
+                                    fontSize = 11.sp
+                                )
+                            }
                         }
                     }
                 }

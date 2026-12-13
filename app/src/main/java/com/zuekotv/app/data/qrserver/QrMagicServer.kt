@@ -128,7 +128,12 @@ class QrMagicServer(
                 }
             }
 
-            val safeLen = contentLength.coerceIn(0, 25 * 1024 * 1024)
+            if (contentLength > MAX_UPLOAD_BYTES) {
+                writeJson(output, 413, false, "La imagen o archivo supera el límite máximo de 25 MB")
+                return
+            }
+
+            val safeLen = contentLength.coerceIn(0, MAX_UPLOAD_BYTES)
             val bodyBytes = ByteArray(safeLen)
             var readTotal = 0
             while (readTotal < safeLen) {
@@ -136,7 +141,11 @@ class QrMagicServer(
                 if (n <= 0) break
                 readTotal += n
             }
-            val bodyString = String(bodyBytes, 0, readTotal, Charsets.UTF_8)
+            val bodyString = if (path == "/api/wallpaper-raw") {
+                ""
+            } else {
+                String(bodyBytes, 0, readTotal, Charsets.UTF_8)
+            }
 
             when {
                 method == "GET" && (path == "/" || path == "/index.html") -> {
@@ -155,7 +164,7 @@ class QrMagicServer(
                     )
                 }
 
-                method == "GET" && path == "/api/backup/export" -> {
+                method == "GET" && (path == "/api/backup/export" || path == "/zueko-backup.json") -> {
                     val includeKey = queryParams["includeGroqKey"] == "1" || queryParams["includeGroqKey"] == "true"
                     val res = onExportBackupJson(includeKey)
                     res.fold(
@@ -165,7 +174,7 @@ class QrMagicServer(
                                 status = 200,
                                 contentType = "application/json; charset=utf-8",
                                 body = jsonText,
-                                extraHeader = "Content-Disposition: attachment; filename=\"zueko-tv-config.json\"\r\n"
+                                extraHeader = "Content-Disposition: attachment; filename=\"zueko-backup.json\"\r\n"
                             )
                         },
                         onFailure = { err ->
@@ -277,8 +286,26 @@ class QrMagicServer(
                         onUploadWallpaperBytes(decoded)
                     }
                     res.fold(
-                        onSuccess = { writeJson(output, 200, true, "¡Foto guardada en Fondos Dinámicos del TV!") },
+                        onSuccess = { writeJson(output, 200, true, "¡Foto 4K guardada en el TV!") },
                         onFailure = { err -> writeJson(output, 500, false, err.message ?: "Error guardando fondo") }
+                    )
+                }
+
+                method == "POST" && path == "/api/wallpaper-raw" -> {
+                    if (readTotal <= 0) {
+                        writeJson(output, 400, false, "Selecciona una imagen válida (máx. 25 MB)")
+                        return
+                    }
+                    val rawBytes = if (readTotal == bodyBytes.size) bodyBytes else bodyBytes.copyOf(readTotal)
+                    val mode = queryParams["mode"].orEmpty()
+                    val res = if (mode == "gallery") {
+                        onUploadGalleryBackgroundBytes(rawBytes)
+                    } else {
+                        onUploadWallpaperBytes(rawBytes)
+                    }
+                    res.fold(
+                        onSuccess = { writeJson(output, 200, true, "¡Foto original (EXIF + hasta 4K) aplicada en ZUEKO TV!") },
+                        onFailure = { err -> writeJson(output, 500, false, err.message ?: "Error procesando foto 4K") }
                     )
                 }
 
@@ -394,6 +421,8 @@ class QrMagicServer(
     }
 
     companion object {
+        const val MAX_UPLOAD_BYTES = 25 * 1024 * 1024
+
         private fun escapeHtml(s: String): String = s
             .replace("&", "&amp;")
             .replace("<", "&lt;")
@@ -581,11 +610,11 @@ async function applyConfig(btn) {
   <div class="pane active" id="paneSend">
 
   <div class="card">
-    <h2>🖼️ Subir fotos de fondo al TV (Rotación 1 min)</h2>
-    <label>Selecciona una o varias fotos de tu celular para enviarlas al almacenamiento del TV</label>
+    <h2>🖼️ Subir fotos de fondo 4K al TV (hasta 25 MB, EXIF auto)</h2>
+    <label>Selecciona una o varias fotos en calidad original (hasta 4K 3840px y 25 MB sin recortes)</label>
     <input type="file" id="bgGalleryFiles" accept="image/*" multiple />
-    <button onclick="sendGalleryWallpapers(this)">Subir fotos de fondo al TV</button>
-    <button class="btn-secondary" onclick="sendSingleFixedWallpaper(this)">Fijar 1ª foto como fondo inmediato</button>
+    <button onclick="sendSingleFixedWallpaper(this)">Fijar 1ª foto como fondo inmediato (4K)</button>
+    <button class="btn-secondary" onclick="sendGalleryWallpapers(this)">Subir fotos a la rotación del TV</button>
   </div>
 
   <div class="card">
@@ -603,7 +632,7 @@ async function applyConfig(btn) {
   </div>
 
   <div class="card">
-    <h2>📺 + Añadir Lista M3U / M3U8 (URL o Archivo)</h2>
+    <h2>📺 Añadir Lista M3U / M3U8 (URL o Archivo)</h2>
     <label>Nombre de la lista</label>
     <input id="m3uName" placeholder="Ej: Mi IPTV M3U" />
     <label>URL M3U / M3U8</label>
@@ -637,15 +666,16 @@ async function applyConfig(btn) {
   </div>
 
   <div class="card">
-    <h2>💾 Respaldo / Restauración de Configuración (.json)</h2>
+    <h2>💾 Respaldo 1-Clic (zueko-backup.json)</h2>
+    <p style="margin:0 0 8px;font-size:12px;color:#94a3b8;">Incluye listas M3U personalizadas, addons de Stremio, favoritos y preferencias de interfaz/fondos.</p>
     <label class="chk-row">
       <input type="checkbox" id="incGroqKey" />
-      <span>Incluir API Key de Groq en el archivo .json</span>
+      <span>Incluir API Key de Groq en zueko-backup.json</span>
     </label>
-    <button class="btn-secondary" onclick="downloadBackup()">Descargar configuración del TV (.json)</button>
-    <label style="margin-top:14px">Restaurar archivo .json en el TV:</label>
+    <button class="btn-secondary" onclick="downloadBackup()">⬇ Exportar zueko-backup.json</button>
+    <label style="margin-top:14px">Importar zueko-backup.json en el TV:</label>
     <input type="file" id="backupFile" accept=".json,application/json" />
-    <button onclick="sendBackupJson(this)">Restaurar Configuración en el TV</button>
+    <button onclick="sendBackupJson(this)">⬆ Restaurar zueko-backup.json</button>
   </div>
 
   <div class="card">
@@ -793,27 +823,48 @@ function sendGroqKey(btn) {
 }
 function downloadBackup() {
   const inc = document.getElementById('incGroqKey').checked ? '1' : '0';
-  window.location.href = '/api/backup/export?includeGroqKey=' + inc;
+  window.location.href = '/zueko-backup.json?includeGroqKey=' + inc;
 }
-function compressImageFileToBase64(file) {
+function compressImage4kBase64(file) {
   return new Promise((resolve, reject) => {
     const img = new Image();
     const url = URL.createObjectURL(file);
     img.onload = () => {
-      const maxW = 1920;
-      const maxH = 1080;
-      const scale = Math.min(1, Math.min(maxW / img.width, maxH / img.height));
+      const maxDim = 3840;
+      const longest = Math.max(img.width, img.height);
+      const scale = longest > maxDim ? (maxDim / longest) : 1;
       const c = document.createElement('canvas');
       c.width = Math.max(1, Math.round(img.width * scale));
       c.height = Math.max(1, Math.round(img.height * scale));
       c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-      const b64 = c.toDataURL('image/jpeg', 0.86);
+      const b64 = c.toDataURL('image/jpeg', 0.95);
       URL.revokeObjectURL(url);
       resolve(b64);
     };
     img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Imagen inválida')); };
     img.src = url;
   });
+}
+async function uploadPhotoPreservingQuality(file, mode) {
+  const maxBytes = 25 * 1024 * 1024;
+  const mime = (file.type || '').toLowerCase();
+  const isDirectSupported = mime === 'image/jpeg' || mime === 'image/jpg' || mime === 'image/png' || mime === 'image/webp';
+  if (file.size > 0 && file.size <= maxBytes && isDirectSupported) {
+    const r = await fetch('/api/wallpaper-raw?mode=' + encodeURIComponent(mode), {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: file
+    });
+    return await r.json();
+  }
+  const b64 = await compressImage4kBase64(file);
+  const endpoint = mode === 'gallery' ? '/api/wallpaper-gallery' : '/api/wallpaper';
+  const r = await fetch(endpoint, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ imageBase64: b64 })
+  });
+  return await r.json();
 }
 async function sendGalleryWallpapers(btn) {
   const files = Array.from(document.getElementById('bgGalleryFiles').files || []);
@@ -823,17 +874,11 @@ async function sendGalleryWallpapers(btn) {
   let okCount = 0;
   try {
     for (let i = 0; i < files.length; i++) {
-      btn.textContent = 'Subiendo foto ' + (i + 1) + ' de ' + files.length + '...';
-      const b64 = await compressImageFileToBase64(files[i]);
-      const r = await fetch('/api/wallpaper-gallery', {
-        method: 'POST',
-        headers: {'Content-Type':'application/json'},
-        body: JSON.stringify({ imageBase64: b64 })
-      });
-      const d = await r.json();
-      if (d.ok) okCount++;
+      btn.textContent = 'Subiendo foto 4K ' + (i + 1) + ' de ' + files.length + '...';
+      const d = await uploadPhotoPreservingQuality(files[i], 'gallery');
+      if (d && d.ok) okCount++;
     }
-    showToast('¡' + okCount + ' foto(s) añadidas a la rotación del TV!', okCount > 0);
+    showToast('¡' + okCount + ' foto(s) 4K añadidas a la rotación del TV!', okCount > 0);
   } catch (e) {
     showToast('Error enviando fotos al TV', false);
   } finally {
@@ -844,12 +889,23 @@ async function sendGalleryWallpapers(btn) {
 async function sendSingleFixedWallpaper(btn) {
   const f = (document.getElementById('bgGalleryFiles').files || [])[0];
   if (!f) return showToast('Elige una imagen primero', false);
-  const b64 = await compressImageFileToBase64(f);
-  postJson('/api/wallpaper', { imageBase64: b64 }, btn);
+  if (f.size > 25 * 1024 * 1024) return showToast('La foto supera el límite de 25 MB', false);
+  btn.disabled = true;
+  const orig = btn.textContent;
+  btn.textContent = 'Enviando foto 4K original...';
+  try {
+    const d = await uploadPhotoPreservingQuality(f, 'fixed');
+    showToast((d && d.message) || 'Foto aplicada', !!(d && d.ok));
+  } catch (e) {
+    showToast('Error enviando foto al TV', false);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = orig;
+  }
 }
 function sendBackupJson(btn) {
   const f = document.getElementById('backupFile').files[0];
-  if (!f) return showToast('Selecciona un archivo .json', false);
+  if (!f) return showToast('Selecciona zueko-backup.json', false);
   const reader = new FileReader();
   reader.onload = () => postJson('/api/backup/import', {
     backupJson: reader.result

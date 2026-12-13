@@ -75,23 +75,28 @@ object BackgroundAtmosphereEngine {
         if (item == null) return
         val loader = Coil.imageLoader(context)
         val builder = ImageRequest.Builder(context)
-            .bitmapConfig(Bitmap.Config.RGB_565)
+            .size(coil.size.Size.ORIGINAL)
+            .precision(coil.size.Precision.EXACT)
+            .bitmapConfig(Bitmap.Config.ARGB_8888)
+            .allowRgb565(false)
+            .allowHardware(true)
             .crossfade(false)
 
         val request = when {
             item.isCustomPhoto -> {
                 val file = File(item.customFilePath)
                 if (!file.exists()) return
+                val stamp = file.lastModified()
                 builder
                     .data(file)
-                    .memoryCacheKey("wp_sharp_${file.lastModified()}")
-                    .diskCacheKey("wp_sharp_${file.lastModified()}")
+                    .memoryCacheKey("wp_sharp_orig_${file.name}_$stamp")
+                    .diskCacheKey("wp_sharp_orig_${file.name}_$stamp")
                     .build()
             }
             item.bundled != null -> {
                 builder
                     .data(item.bundled.resId)
-                    .memoryCacheKey("wp_bundled_${item.bundled.name}")
+                    .memoryCacheKey("wp_bundled_orig_${item.bundled.name}")
                     .build()
             }
             else -> return

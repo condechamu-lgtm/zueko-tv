@@ -665,6 +665,8 @@ class AppSettingsRepository(private val context: Context) {
         hideBaseCatalog: Boolean = false,
         bufferProfile: String = "",
         torrentMaxPeers: Int = 50,
+        torrentMaxCacheMb: Int = 512,
+        turboTvModeEnabled: Boolean = true,
         voiceBoostEnabled: Boolean = false,
         preferredAudioLang: String = "",
         preferredSubtitleLang: String = "",
@@ -679,6 +681,7 @@ class AppSettingsRepository(private val context: Context) {
         bundledWallpaper: String,
         randomWallpaperEnabled: Boolean = false,
         randomWallpaperInterval: String = "",
+        excludedWallpaperKeys: Set<String> = emptySet(),
         dynamicAccentEnabled: Boolean = true,
         enableRealBlur: Boolean,
         parentalPinHash: String,
@@ -690,7 +693,12 @@ class AppSettingsRepository(private val context: Context) {
         groqSmartSearchEnabled: Boolean = true,
         groqStreamAssistantEnabled: Boolean = true,
         autoPlayBestUrlAi: Boolean = false,
-        autoSyncHours: Int
+        autoSyncHours: Int,
+        homeVisualStyleMode: String = "",
+        useGlobalFixedWallpaper: Boolean = false,
+        perStyleWallpaperBindingsJson: String = "",
+        wallpaperTransformsJson: String = "",
+        externalPremiumM3uUrls: String = ""
     ) {
         context.dataStore.edit { prefs ->
             if (deviceUiMode.isNotBlank()) {
@@ -708,6 +716,8 @@ class AppSettingsRepository(private val context: Context) {
                 }
             }
             prefs[Keys.TORRENT_MAX_PEERS] = torrentMaxPeers.coerceIn(20, 100)
+            prefs[Keys.TORRENT_MAX_CACHE_MB] = torrentMaxCacheMb.coerceIn(256, 2048)
+            prefs[Keys.TURBO_TV_MODE] = turboTvModeEnabled
             prefs[Keys.VOICE_BOOST] = voiceBoostEnabled
             if (preferredAudioLang.isNotBlank()) {
                 runCatching { PreferredAudioLang.valueOf(preferredAudioLang) }.getOrNull()?.let {
@@ -754,6 +764,9 @@ class AppSettingsRepository(private val context: Context) {
                     prefs[Keys.RANDOM_WALLPAPER_INTERVAL] = it.name
                 }
             }
+            if (excludedWallpaperKeys.isNotEmpty()) {
+                prefs[Keys.EXCLUDED_WALLPAPER_KEYS] = excludedWallpaperKeys.joinToString("\n")
+            }
             prefs[Keys.DYNAMIC_ACCENT_ENABLED] = dynamicAccentEnabled
             prefs[Keys.REAL_BLUR_12] = enableRealBlur
             prefs[Keys.PARENTAL_PIN_HASH] = parentalPinHash
@@ -770,6 +783,34 @@ class AppSettingsRepository(private val context: Context) {
             prefs[Keys.GROQ_STREAM_ASSISTANT] = groqStreamAssistantEnabled
             prefs[Keys.AUTO_PLAY_BEST_URL_AI] = autoPlayBestUrlAi
             prefs[Keys.AUTO_SYNC_HOURS] = autoSyncHours
+            if (homeVisualStyleMode.isNotBlank()) {
+                runCatching { com.zuekotv.app.data.model.HomeVisualStyleMode.valueOf(homeVisualStyleMode) }
+                    .getOrNull()
+                    ?.let { prefs[Keys.HOME_VISUAL_STYLE_MODE] = it.name }
+            }
+            prefs[Keys.USE_GLOBAL_FIXED_WALLPAPER] = useGlobalFixedWallpaper
+            if (perStyleWallpaperBindingsJson.isNotBlank()) {
+                val validatedBindings = com.zuekotv.app.data.model.StyleWallpaperBinding.decodeMap(perStyleWallpaperBindingsJson)
+                if (validatedBindings.isNotEmpty()) {
+                    prefs[Keys.PER_STYLE_WALLPAPER_BINDINGS] =
+                        com.zuekotv.app.data.model.StyleWallpaperBinding.encodeMap(validatedBindings)
+                }
+            }
+            if (wallpaperTransformsJson.isNotBlank()) {
+                val validatedTransforms = com.zuekotv.app.data.model.WallpaperTransformConfig.decodeMap(wallpaperTransformsJson)
+                if (validatedTransforms.isNotEmpty()) {
+                    prefs[Keys.WALLPAPER_TRANSFORMS_JSON] =
+                        com.zuekotv.app.data.model.WallpaperTransformConfig.encodeMap(validatedTransforms)
+                }
+            }
+            if (externalPremiumM3uUrls.isNotBlank()) {
+                val cleanUrls = externalPremiumM3uUrls
+                    .split("\n")
+                    .map { it.trim() }
+                    .filter { it.startsWith("http", ignoreCase = true) }
+                    .distinct()
+                prefs[Keys.EXTERNAL_PREMIUM_M3U_URLS] = cleanUrls.joinToString("\n")
+            }
         }
     }
 

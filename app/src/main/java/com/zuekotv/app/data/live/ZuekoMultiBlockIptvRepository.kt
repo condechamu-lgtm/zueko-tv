@@ -252,6 +252,27 @@ class ZuekoMultiBlockIptvRepository(
         }
     }
 
+    suspend fun mergeFavoriteKeys(
+        current: MultiBlockIptvSnapshot,
+        restoredKeys: Set<String>,
+        nowMs: Long = System.currentTimeMillis()
+    ): MultiBlockIptvSnapshot = ioMutex.withLock {
+        withContext(Dispatchers.IO) {
+            if (restoredKeys.isEmpty()) return@withContext current
+            val nextFavs = LinkedHashSet(current.favoriteKeys)
+            restoredKeys.filter { it.isNotBlank() }.forEach { nextFavs.add(it) }
+            val deadSet = ZuekoMultiBlockIptvEngine.pruneExpiredDeadUrls(current.deadUrlTimestamps, nowMs).keys
+            val next = current.copy(
+                colombiaChannels = ZuekoMultiBlockIptvEngine.applyHealthAndFavorites(current.colombiaChannels, deadSet, nextFavs),
+                latamChannels = ZuekoMultiBlockIptvEngine.applyHealthAndFavorites(current.latamChannels, deadSet, nextFavs),
+                premiumChannels = ZuekoMultiBlockIptvEngine.applyHealthAndFavorites(current.premiumChannels, deadSet, nextFavs),
+                favoriteKeys = nextFavs
+            )
+            saveInternal(next)
+            next
+        }
+    }
+
     /**
      * Bounded-concurrency Smart Signal Doctor probe for active rows (populates 6h dead-URL cache).
      */

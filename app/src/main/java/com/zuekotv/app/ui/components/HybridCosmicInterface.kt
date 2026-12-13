@@ -446,15 +446,18 @@ fun InfiniteOrbitalPlanetCarousel(
                     }
                 }
 
-                // Clean Title + Match/Rating Badge beneath Planet
+                // Clean Title + Match/Rating Badge beneath Planet (crisp local text shadow for 0% veil legibility)
                 Text(
                     text = card.title,
-                    color = if (depth.isFront) Color.White else Color.White.copy(alpha = 0.82f),
+                    color = if (depth.isFront) Color.White else Color.White.copy(alpha = 0.88f),
                     fontWeight = if (depth.isFront) FontWeight.ExtraBold else FontWeight.SemiBold,
                     fontSize = if (depth.isFront) 12.5.sp else 10.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
+                    style = androidx.compose.material3.LocalTextStyle.current.copy(
+                        shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                    ),
                     modifier = Modifier.width(138.dp)
                 )
 
@@ -491,16 +494,25 @@ fun InfiniteOrbitalPlanetCarousel(
             }
         }
 
-        // Subtle Left/Right Orbital Spin Hints + Full Catalog Counter
-        Text(
-            text = "◀ Órbita Infinita (${frontIndex + 1}/${pureItems.size}) ▶",
-            color = if (orbitFocused) ZuekoCyan else ZuekoTextSecondary.copy(alpha = 0.65f),
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
+        // Subtle Left/Right Orbital Spin Hints + Full Catalog Counter in compact local crystal pill
+        Box(
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(end = 10.dp, top = 2.dp)
-        )
+                .padding(end = 8.dp, top = 2.dp)
+                .clip(RoundedCornerShape(50))
+                .background(Color(0x80070B18))
+                .padding(horizontal = 8.dp, vertical = 2.dp)
+        ) {
+            Text(
+                text = "◀ Órbita Infinita (${frontIndex + 1}/${pureItems.size}) ▶",
+                color = if (orbitFocused) ZuekoCyan else Color.White.copy(alpha = 0.88f),
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                style = androidx.compose.material3.LocalTextStyle.current.copy(
+                    shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                )
+            )
+        }
     }
 }
 
@@ -705,8 +717,8 @@ fun FluidWaveCatalogRow(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(accentA.copy(alpha = 0.22f))
-                        .border(1.dp, accentA.copy(alpha = 0.72f), RoundedCornerShape(6.dp))
+                        .background(Color(0x99070B18))
+                        .border(1.dp, accentA.copy(alpha = 0.78f), RoundedCornerShape(6.dp))
                         .padding(horizontal = 6.dp, vertical = 2.dp)
                 ) {
                     Text(
@@ -722,7 +734,10 @@ fun FluidWaveCatalogRow(
                     fontWeight = FontWeight.ExtraBold,
                     fontSize = if (isTv) 14.sp else 16.sp,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    style = androidx.compose.material3.LocalTextStyle.current.copy(
+                        shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                    )
                 )
             }
 

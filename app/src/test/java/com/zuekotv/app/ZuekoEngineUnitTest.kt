@@ -1347,8 +1347,8 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(22, BuildConfig.VERSION_CODE)
-        assertEquals("1.4.3", BuildConfig.VERSION_NAME)
+        assertEquals(23, BuildConfig.VERSION_CODE)
+        assertEquals("1.4.4", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
             ?: java.io.File("app/signing/zueko-fixed.jks")
@@ -2522,13 +2522,13 @@ class ZuekoEngineUnitTest {
             flipVertical = false,
             rotationDegrees = -45f,
             fitMode = com.zuekotv.app.data.model.WallpaperFitMode.FIT,
-            veilDarkness = 0.01f,
+            veilDarkness = -0.35f,
             sideVignette = true
         )
         val clamped = raw.clamped()
         assertEquals(3.0f, clamped.zoom, 0.001f)
         assertEquals(315f, clamped.rotationDegrees, 0.001f)
-        assertEquals(0.15f, clamped.veilDarkness, 0.001f)
+        assertEquals(0.0f, clamped.veilDarkness, 0.001f)
         assertTrue(clamped.flipHorizontal)
         assertEquals(com.zuekotv.app.data.model.WallpaperFitMode.FIT, clamped.fitMode)
 
@@ -3074,9 +3074,10 @@ class ZuekoEngineUnitTest {
         assertEquals(3840 to 2160, com.zuekotv.app.ui.components.computeWallpaperScreenDecodePx(3840, 2160, isTv = true))
         assertEquals(1920 to 1080, com.zuekotv.app.ui.components.computeWallpaperScreenDecodePx(1080, 1920, isTv = true))
 
-        // 2. Lighter default veil (24%) so wallpapers shine clearly on TV
-        assertEquals(0.24f, com.zuekotv.app.data.model.WallpaperTransformConfig().veilDarkness, 0.001f)
-        assertEquals(0.24f, com.zuekotv.app.data.prefs.AppSettingsState().backgroundDim, 0.001f)
+        // 2. Bright default veil (15%) & vignette off so wallpapers shine clearly on TV & Mobile
+        assertEquals(0.15f, com.zuekotv.app.data.model.WallpaperTransformConfig().veilDarkness, 0.001f)
+        assertFalse(com.zuekotv.app.data.model.WallpaperTransformConfig().sideVignette)
+        assertEquals(0.15f, com.zuekotv.app.data.prefs.AppSettingsState().backgroundDim, 0.001f)
 
         // 3. Bundled WebP Gallery wallpapers (45 WebPs) activate cleanly on Android TV even when useGlobalFixedWallpaper == false
         assertTrue(BundledWallpaper.entries.size >= 45)
@@ -3150,5 +3151,49 @@ class ZuekoEngineUnitTest {
         assertEquals(25, math.advanceOrbitIndex(160, +30, fullOrbitPool.size))
         assertEquals(135, math.advanceOrbitIndex(5, -35, fullOrbitPool.size))
     }
+
+    @Test
+    fun v144_trueZeroPercentVeilFullOriginalBrightness_15PercentDefault_vignetteOff_andLegacyMigration() {
+        // 1. Default Veil = 15% (0.15f), Vignette = false, MIN_VEIL = 0% (0.0f)
+        val def = com.zuekotv.app.data.model.WallpaperTransformConfig()
+        assertEquals(0.0f, com.zuekotv.app.data.model.WallpaperTransformConfig.MIN_VEIL, 0.0001f)
+        assertEquals(0.15f, com.zuekotv.app.data.model.WallpaperTransformConfig.DEFAULT_VEIL, 0.0001f)
+        assertEquals(0.15f, def.veilDarkness, 0.0001f)
+        assertFalse(def.sideVignette)
+        assertEquals(0.15f, com.zuekotv.app.data.prefs.AppSettingsState().backgroundDim, 0.0001f)
+
+        // 2. True 0% Veil + Vignette No persists and round-trips through JSON at exact 0.0f (100% original brightness)
+        val zeroVeil = def.copy(veilDarkness = 0.0f, sideVignette = false).clamped()
+        assertEquals(0.0f, zeroVeil.veilDarkness, 0.0001f)
+        assertFalse(zeroVeil.sideVignette)
+        val roundTrippedZero = com.zuekotv.app.data.model.WallpaperTransformConfig.fromJson(zeroVeil.toJson())
+        assertEquals(0.0f, roundTrippedZero.veilDarkness, 0.0001f)
+        assertFalse(roundTrippedZero.sideVignette)
+
+        // 3. Upgrade migration resets legacy 56%/45% veil & vig=true while keeping user zoom, offset, rotation & FIT mode intact
+        val legacyJson = com.zuekotv.app.data.model.WallpaperTransformConfig.encodeMap(
+            mapOf(
+                "GLOBAL_CUSTOM_IMAGE" to com.zuekotv.app.data.model.WallpaperTransformConfig(
+                    zoom = 1.35f,
+                    offsetX = 0.20f,
+                    offsetY = -0.15f,
+                    rotationDegrees = 90f,
+                    fitMode = com.zuekotv.app.data.model.WallpaperFitMode.FIT,
+                    veilDarkness = 0.56f,
+                    sideVignette = true
+                )
+            )
+        )
+        val migratedJson = com.zuekotv.app.data.model.WallpaperTransformConfig.migrateLegacyMapToV144BrightDefaults(legacyJson)
+        val migratedCfg = com.zuekotv.app.data.model.WallpaperTransformConfig.decodeMap(migratedJson)["GLOBAL_CUSTOM_IMAGE"]!!
+        assertEquals(1.35f, migratedCfg.zoom, 0.0001f)
+        assertEquals(0.20f, migratedCfg.offsetX, 0.0001f)
+        assertEquals(-0.15f, migratedCfg.offsetY, 0.0001f)
+        assertEquals(90f, migratedCfg.rotationDegrees, 0.0001f)
+        assertEquals(com.zuekotv.app.data.model.WallpaperFitMode.FIT, migratedCfg.fitMode)
+        assertEquals(0.15f, migratedCfg.veilDarkness, 0.0001f)
+        assertFalse(migratedCfg.sideVignette)
+    }
 }
+
 

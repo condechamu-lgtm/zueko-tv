@@ -911,12 +911,12 @@ fun SettingsScreen(
 
                             // Scrim / Opacity / Blur Sliders right near the top for instant visual feedback
                             GlassTvSlider(
-                                label = "Oscurecimiento adaptable (Scrim para lectura perfecta)",
+                                label = "Velo oscuro sobre el fondo (0% = brillo y color 100% original)",
                                 valueText = "${(settings.backgroundDim * 100).roundToInt()}%",
                                 value = settings.backgroundDim,
-                                valueRange = 0.05f..0.94f,
+                                valueRange = 0.0f..0.85f,
                                 onValueChange = onUpdateBackgroundDim,
-                                stepsCount = 25,
+                                stepsCount = 17,
                                 formatValue = { "${(it * 100).roundToInt()}%" }
                             )
 

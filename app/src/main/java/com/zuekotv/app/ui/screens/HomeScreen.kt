@@ -1250,8 +1250,8 @@ fun HomeScreen(
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(5.dp))
-                                    .background(ZuekoViolet.copy(alpha = 0.25f))
-                                    .border(0.8.dp, ZuekoViolet.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
+                                    .background(Color(0x99070B18))
+                                    .border(0.8.dp, ZuekoViolet.copy(alpha = 0.75f), RoundedCornerShape(5.dp))
                                     .padding(horizontal = 5.dp, vertical = 1.dp)
                             ) {
                                 Text(
@@ -1269,7 +1269,10 @@ fun HomeScreen(
                                 fontSize = if (isTv) TvVisualDensitySpec.TV_CATEGORY_TITLE_SP.sp else 16.sp,
                                 lineHeight = if (isTv) 14.sp else 19.sp,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                style = androidx.compose.material3.LocalTextStyle.current.copy(
+                                    shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                                )
                             )
                         }
                         if (isTv) {

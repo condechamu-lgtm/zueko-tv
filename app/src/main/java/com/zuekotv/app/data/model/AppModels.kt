@@ -967,7 +967,7 @@ data class WallpaperTransformConfig(
     val rotationDegrees: Float = 0.0f,
     val fitMode: WallpaperFitMode = WallpaperFitMode.COVER,
     val veilDarkness: Float = DEFAULT_VEIL,
-    val sideVignette: Boolean = true
+    val sideVignette: Boolean = false
 ) {
     fun clamped(): WallpaperTransformConfig {
         val safeZoom = if (zoom.isFinite()) zoom.coerceIn(MIN_ZOOM, MAX_ZOOM) else 1.0f
@@ -1012,9 +1012,9 @@ data class WallpaperTransformConfig(
         const val MAX_ZOOM = 3.0f
         const val MIN_OFFSET = -1.0f
         const val MAX_OFFSET = 1.0f
-        const val MIN_VEIL = 0.15f
+        const val MIN_VEIL = 0.0f
         const val MAX_VEIL = 0.85f
-        const val DEFAULT_VEIL = 0.24f
+        const val DEFAULT_VEIL = 0.15f
 
         fun fromJson(obj: org.json.JSONObject?): WallpaperTransformConfig {
             if (obj == null) return WallpaperTransformConfig()
@@ -1030,8 +1030,25 @@ data class WallpaperTransformConfig(
                 rotationDegrees = obj.optDouble("rot", 0.0).toFloat(),
                 fitMode = fit,
                 veilDarkness = obj.optDouble("veil", DEFAULT_VEIL.toDouble()).toFloat(),
-                sideVignette = obj.optBoolean("vig", true)
+                sideVignette = obj.optBoolean("vig", false)
             ).clamped()
+        }
+
+        /**
+         * Preserves user Zoom, Position, Flip, Rotation, and Fit/Cover mode across upgrades while resetting
+         * pre-v1.4.4 dark veil (`56%`/`45%`) and vignette (`true`) to `15%` veil + `sideVignette = false`.
+         */
+        fun migrateLegacyMapToV144BrightDefaults(rawJson: String): String {
+            if (rawJson.isBlank()) return ""
+            val decoded = decodeMap(rawJson)
+            if (decoded.isEmpty()) return ""
+            val migrated = decoded.mapValues { (_, cfg) ->
+                cfg.copy(
+                    veilDarkness = DEFAULT_VEIL,
+                    sideVignette = false
+                ).clamped()
+            }
+            return encodeMap(migrated)
         }
 
         fun encodeMap(map: Map<String, WallpaperTransformConfig>): String {

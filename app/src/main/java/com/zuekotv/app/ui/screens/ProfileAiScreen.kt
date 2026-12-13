@@ -325,10 +325,10 @@ fun ProfileAiScreen(
                     }
 
                     GlassTvSlider(
-                        label = "Oscurecimiento adaptable (Scrim Lectura Liquid Glass)",
+                        label = "Velo oscuro sobre el fondo (0% = brillo 100% real)",
                         valueText = "${(settings.backgroundDim * 100).roundToInt()}%",
                         value = settings.backgroundDim,
-                        valueRange = 0.20f..0.90f,
+                        valueRange = 0.0f..0.85f,
                         onValueChange = onUpdateBackgroundDim,
                         formatValue = { "${(it * 100).roundToInt()}%" }
                     )

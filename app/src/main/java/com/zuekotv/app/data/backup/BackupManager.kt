@@ -407,7 +407,7 @@ class BackupManager(
                         .getOrDefault(com.zuekotv.app.data.model.SubtitleBgOption.DARK),
                     tmdbApiKey = s.optString("tmdbApiKey", ""),
                     glassOpacity = s.optDouble("glassOpacity", 0.22).toFloat(),
-                    backgroundDim = s.optDouble("backgroundDim", 0.56).toFloat(),
+                    backgroundDim = s.optDouble("backgroundDim", 0.15).toFloat(),
                     backgroundBlur = s.optDouble("backgroundBlur", 0.0).toFloat(),
                     presetWallpaper = runCatching { com.zuekotv.app.data.model.PresetWallpaper.valueOf(s.optString("presetWallpaper")) }
                         .getOrDefault(com.zuekotv.app.data.model.PresetWallpaper.COSMIC_NEBULA),

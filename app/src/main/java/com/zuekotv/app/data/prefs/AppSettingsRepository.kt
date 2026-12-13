@@ -48,7 +48,7 @@ data class AppSettingsState(
     val subtitleBg: SubtitleBgOption = SubtitleBgOption.DARK,
     val tmdbApiKey: String = "",
     val glassOpacity: Float = 0.22f,
-    val backgroundDim: Float = 0.24f,
+    val backgroundDim: Float = 0.15f,
     val backgroundBlur: Float = 0.0f,
     val presetWallpaper: PresetWallpaper = PresetWallpaper.BUNDLED_IMAGE,
     val bundledWallpaper: BundledWallpaper = BundledWallpaper.PACK_01,
@@ -113,7 +113,8 @@ data class AppSettingsState(
             veilDarkness = backgroundDim.coerceIn(
                 com.zuekotv.app.data.model.WallpaperTransformConfig.MIN_VEIL,
                 com.zuekotv.app.data.model.WallpaperTransformConfig.MAX_VEIL
-            )
+            ),
+            sideVignette = false
         )
     }
 
@@ -150,7 +151,8 @@ class AppSettingsRepository(private val context: Context) {
         val SUBTITLE_BG = stringPreferencesKey("subtitle_bg")
         val TMDB_API_KEY = stringPreferencesKey("tmdb_api_key")
         val GLASS_OPACITY = floatPreferencesKey("glass_opacity")
-        val BACKGROUND_DIM = floatPreferencesKey("background_dim")
+        val BACKGROUND_DIM = floatPreferencesKey("background_dim_v144")
+        val VEIL_V144_MIGRATED = booleanPreferencesKey("wallpaper_veil_migrated_v144")
         val BACKGROUND_BLUR = floatPreferencesKey("background_blur")
         val PRESET_WALLPAPER = stringPreferencesKey("preset_wallpaper_v120")
         val PRESET_WALLPAPER_TV = stringPreferencesKey("preset_wallpaper_tv_v123")
@@ -291,6 +293,14 @@ class AppSettingsRepository(private val context: Context) {
             rawExtPrem.split("\n").map { it.trim() }.filter { it.startsWith("http", ignoreCase = true) }.distinct()
         }
 
+        val veilMigrated = prefs[Keys.VEIL_V144_MIGRATED] ?: false
+        val rawTransformsJson = prefs[Keys.WALLPAPER_TRANSFORMS_JSON].orEmpty()
+        val effectiveTransformsJson = if (veilMigrated || rawTransformsJson.isBlank()) {
+            rawTransformsJson
+        } else {
+            com.zuekotv.app.data.model.WallpaperTransformConfig.migrateLegacyMapToV144BrightDefaults(rawTransformsJson)
+        }
+
         AppSettingsState(
             isLoaded = true,
             deviceUiMode = uiMode,
@@ -310,7 +320,7 @@ class AppSettingsRepository(private val context: Context) {
             subtitleBg = subBg,
             tmdbApiKey = prefs[Keys.TMDB_API_KEY] ?: "",
             glassOpacity = (prefs[Keys.GLASS_OPACITY] ?: 0.22f).coerceIn(0.06f, 0.55f),
-            backgroundDim = (prefs[Keys.BACKGROUND_DIM] ?: 0.24f).coerceIn(0.05f, 0.94f),
+            backgroundDim = (prefs[Keys.BACKGROUND_DIM] ?: 0.15f).coerceIn(0.0f, 0.85f),
             backgroundBlur = (prefs[Keys.BACKGROUND_BLUR] ?: 0.0f).coerceIn(0.0f, 1.0f),
             presetWallpaper = preset,
             bundledWallpaper = bundled,
@@ -346,7 +356,7 @@ class AppSettingsRepository(private val context: Context) {
             homeVisualStyleMode = homeStyleMode,
             useGlobalFixedWallpaper = prefs[Keys.USE_GLOBAL_FIXED_WALLPAPER] ?: false,
             perStyleWallpaperBindingsJson = prefs[Keys.PER_STYLE_WALLPAPER_BINDINGS] ?: "",
-            wallpaperTransformsJson = prefs[Keys.WALLPAPER_TRANSFORMS_JSON] ?: "",
+            wallpaperTransformsJson = effectiveTransformsJson,
             externalPremiumM3uUrls = extPremList
         )
     }
@@ -383,13 +393,18 @@ class AppSettingsRepository(private val context: Context) {
     ) {
         val clamped = config.clamped()
         context.dataStore.edit { prefs ->
-            val current = com.zuekotv.app.data.model.WallpaperTransformConfig.decodeMap(
-                prefs[Keys.WALLPAPER_TRANSFORMS_JSON].orEmpty()
-            ).toMutableMap()
+            val raw = prefs[Keys.WALLPAPER_TRANSFORMS_JSON].orEmpty()
+            val seedJson = if (prefs[Keys.VEIL_V144_MIGRATED] == true || raw.isBlank()) {
+                raw
+            } else {
+                com.zuekotv.app.data.model.WallpaperTransformConfig.migrateLegacyMapToV144BrightDefaults(raw)
+            }
+            val current = com.zuekotv.app.data.model.WallpaperTransformConfig.decodeMap(seedJson).toMutableMap()
             current[scopeKey.ifBlank { "GLOBAL" }] = clamped
             prefs[Keys.WALLPAPER_TRANSFORMS_JSON] =
                 com.zuekotv.app.data.model.WallpaperTransformConfig.encodeMap(current)
             prefs[Keys.BACKGROUND_DIM] = clamped.veilDarkness
+            prefs[Keys.VEIL_V144_MIGRATED] = true
         }
     }
 
@@ -528,7 +543,27 @@ class AppSettingsRepository(private val context: Context) {
     }
 
     suspend fun setBackgroundDim(value: Float) {
-        context.dataStore.edit { it[Keys.BACKGROUND_DIM] = value.coerceIn(0.05f, 0.94f) }
+        val clampedDim = value.coerceIn(0.0f, 0.85f)
+        context.dataStore.edit { prefs ->
+            prefs[Keys.BACKGROUND_DIM] = clampedDim
+            val raw = prefs[Keys.WALLPAPER_TRANSFORMS_JSON].orEmpty()
+            if (raw.isNotBlank()) {
+                val seedJson = if (prefs[Keys.VEIL_V144_MIGRATED] == true) {
+                    raw
+                } else {
+                    com.zuekotv.app.data.model.WallpaperTransformConfig.migrateLegacyMapToV144BrightDefaults(raw)
+                }
+                val current = com.zuekotv.app.data.model.WallpaperTransformConfig.decodeMap(seedJson)
+                if (current.isNotEmpty()) {
+                    val synced = current.mapValues { (_, cfg) ->
+                        cfg.copy(veilDarkness = clampedDim).clamped()
+                    }
+                    prefs[Keys.WALLPAPER_TRANSFORMS_JSON] =
+                        com.zuekotv.app.data.model.WallpaperTransformConfig.encodeMap(synced)
+                }
+            }
+            prefs[Keys.VEIL_V144_MIGRATED] = true
+        }
     }
 
     suspend fun setBackgroundBlur(value: Float) {
@@ -767,7 +802,8 @@ class AppSettingsRepository(private val context: Context) {
                 prefs[Keys.TMDB_API_KEY] = tmdbApiKey.trim()
             }
             prefs[Keys.GLASS_OPACITY] = glassOpacity.coerceIn(0.06f, 0.55f)
-            prefs[Keys.BACKGROUND_DIM] = backgroundDim.coerceIn(0.05f, 0.94f)
+            prefs[Keys.BACKGROUND_DIM] = backgroundDim.coerceIn(0.0f, 0.85f)
+            prefs[Keys.VEIL_V144_MIGRATED] = true
             prefs[Keys.BACKGROUND_BLUR] = backgroundBlur.coerceIn(0.0f, 1.0f)
             prefs[Keys.PRESET_WALLPAPER] = presetWallpaper
             prefs[Keys.PRESET_WALLPAPER_TV] = presetWallpaper

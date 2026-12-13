@@ -324,6 +324,8 @@ fun CosmicBackgroundLayer(
                             model = sharpReq,
                             contentDescription = null,
                             contentScale = contentScale,
+                            alpha = 1.0f,
+                            colorFilter = null,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .zIndex(0f)
@@ -362,6 +364,8 @@ fun CosmicBackgroundLayer(
                             model = bundledReq,
                             contentDescription = null,
                             contentScale = contentScale,
+                            alpha = 1.0f,
+                            colorFilter = null,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .zIndex(0f)
@@ -791,8 +795,11 @@ fun GlassFilterChip(
                 text = label,
                 fontSize = if (isTv) 11.5.sp else 13.sp,
                 fontWeight = if (selected || isFocused) FontWeight.Bold else FontWeight.Medium,
-                color = if (selected || isFocused) Color.White else ZuekoTextSecondary,
-                maxLines = 1
+                color = if (selected || isFocused) Color.White else ZuekoTextPrimary,
+                maxLines = 1,
+                style = androidx.compose.material3.LocalTextStyle.current.copy(
+                    shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                )
             )
         }
     }
@@ -1146,14 +1153,7 @@ fun TopStatusBar(
         modifier = modifier
             .fillMaxWidth()
             .height(if (isTv) 54.dp else 52.dp)
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        Color(0x88060914),
-                        Color(0x38060914)
-                    )
-                )
-            )
+            .background(Color.Transparent)
     ) {
         Row(
             modifier = Modifier
@@ -1162,17 +1162,24 @@ fun TopStatusBar(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            // 1. Left: Official ZUEKO TV Logo (100% Untouched) + Horizontal Navigation Tabs
+            // 1. Left: Official ZUEKO TV Logo (100% Untouched) + Horizontal Navigation Tabs in compact crystal pills
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Image(
-                    painter = painterResource(id = com.zuekotv.app.R.drawable.zueko_logo),
-                    contentDescription = "ZUEKO TV",
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier.height(if (isTv) 30.dp else 27.dp)
-                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(Color(0x52060A16))
+                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                ) {
+                    Image(
+                        painter = painterResource(id = com.zuekotv.app.R.drawable.zueko_logo),
+                        contentDescription = "ZUEKO TV",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier.height(if (isTv) 30.dp else 27.dp)
+                    )
+                }
 
                 if (isTv && onNavigateTab != null) {
                     Row(
@@ -1191,9 +1198,12 @@ fun TopStatusBar(
                             ) { focused ->
                                 Text(
                                     text = tabLabel,
-                                    color = if (isActive || focused) Color.White else com.zuekotv.app.ui.theme.ZuekoTextSecondary,
+                                    color = if (isActive || focused) Color.White else com.zuekotv.app.ui.theme.ZuekoTextPrimary,
                                     fontWeight = if (isActive || focused) FontWeight.ExtraBold else FontWeight.SemiBold,
                                     fontSize = 10.5.sp,
+                                    style = androidx.compose.material3.LocalTextStyle.current.copy(
+                                        shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                                    ),
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                 )
                             }
@@ -1203,8 +1213,8 @@ fun TopStatusBar(
                     Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(50))
-                            .background(com.zuekotv.app.ui.theme.ZuekoViolet.copy(alpha = 0.22f))
-                            .border(1.dp, com.zuekotv.app.ui.theme.ZuekoViolet.copy(alpha = 0.60f), RoundedCornerShape(50))
+                            .background(Color(0x88080D1C))
+                            .border(1.dp, com.zuekotv.app.ui.theme.ZuekoViolet.copy(alpha = 0.65f), RoundedCornerShape(50))
                             .padding(horizontal = 9.dp, vertical = 3.dp)
                     ) {
                         Text(
@@ -1213,7 +1223,10 @@ fun TopStatusBar(
                             fontWeight = FontWeight.Bold,
                             fontSize = 11.5.sp,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            style = androidx.compose.material3.LocalTextStyle.current.copy(
+                                shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                            )
                         )
                     }
                 }
@@ -1245,11 +1258,14 @@ fun TopStatusBar(
                         )
                         Text(
                             text = if (isTv) "Buscar películas, series, canales o trama..." else "Buscar...",
-                            color = if (isFocused) Color.White else com.zuekotv.app.ui.theme.ZuekoTextSecondary,
+                            color = if (isFocused) Color.White else com.zuekotv.app.ui.theme.ZuekoTextPrimary,
                             fontWeight = FontWeight.Medium,
                             fontSize = 11.5.sp,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            style = androidx.compose.material3.LocalTextStyle.current.copy(
+                                shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                            )
                         )
                     }
                 }

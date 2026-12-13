@@ -341,7 +341,10 @@ fun StyleDefaultCosmicCanvas(
 }
 
 /**
- * Lightened veil (`15%–85%`) + subtle side vignette overlay so chosen wallpapers remain vivid and clearly visible on Android TV & Mobile.
+ * Single Unified Wallpaper Veil (`0%–85%`, default `15%`) & Optional Side Vignette (`false` by default):
+ * - Controlled 100% by the user's `veilDarkness` (`veloAlpha`) and `sideVignette`.
+ * - When `veloAlpha == 0%` and `sideVignette == false`, draws ZERO dark layers or gradients so the wallpaper
+ *   renders at 100% original brightness and real colors (`alpha = 1.0f`).
  */
 @Composable
 fun WallpaperVeilAndVignetteOverlay(
@@ -349,12 +352,21 @@ fun WallpaperVeilAndVignetteOverlay(
     modifier: Modifier = Modifier
 ) {
     val c = config.clamped()
-    val effectiveVeilAlpha = (c.veilDarkness * 0.82f).coerceIn(0.08f, 0.85f)
-    Box(
-        modifier = modifier
-            .fillMaxSize()
-            .background(Color(0xFF040611).copy(alpha = effectiveVeilAlpha))
-    ) {
+    val veloAlpha = c.veilDarkness.coerceIn(
+        WallpaperTransformConfig.MIN_VEIL,
+        WallpaperTransformConfig.MAX_VEIL
+    )
+    if (veloAlpha <= 0.001f && !c.sideVignette) {
+        return
+    }
+    Box(modifier = modifier.fillMaxSize()) {
+        if (veloAlpha > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = veloAlpha))
+            )
+        }
         if (c.sideVignette) {
             Box(
                 modifier = Modifier
@@ -362,10 +374,10 @@ fun WallpaperVeilAndVignetteOverlay(
                     .background(
                         Brush.horizontalGradient(
                             colors = listOf(
-                                Color(0x6603050E),
+                                Color(0x55000000),
                                 Color.Transparent,
                                 Color.Transparent,
-                                Color(0x3803050E)
+                                Color(0x33000000)
                             )
                         )
                     )
@@ -582,7 +594,7 @@ fun WallpaperProStudioModal(
                     )
                 }
 
-                // 3. Top Floating Quick Bar (24.dp safe overscan margin + "v1.4.3 TV" title)
+                // 3. Top Floating Quick Bar (24.dp safe overscan margin + "v1.4.4 TV" title)
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -598,7 +610,7 @@ fun WallpaperProStudioModal(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = "🎨 Estudio Pro de Fondos • v1.4.3 TV",
+                                text = "🎨 Estudio Pro de Fondos • v1.4.4 TV",
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 14.sp
@@ -715,7 +727,7 @@ fun WallpaperProStudioModal(
                                 }
                             }
 
-                            // Row 2: Rotar, Voltear, Velo, Viñeta y Restablecer
+                            // Row 2: Rotar, Voltear, Velo (0%–85%), Viñeta y Restablecer
                             item(key = "row_rot_flip_veil") {
                                 LazyRow(
                                     modifier = Modifier
@@ -759,6 +771,16 @@ fun WallpaperProStudioModal(
                                             selected = liveTransform.flipVertical,
                                             onClick = {
                                                 commitTransform(liveTransform.copy(flipVertical = !liveTransform.flipVertical))
+                                            }
+                                        )
+                                    }
+                                    item(key = "veil_zero") {
+                                        val isFullBright = liveTransform.veilDarkness <= 0.001f && !liveTransform.sideVignette
+                                        StudioFocusablePill(
+                                            label = "☀️ Velo 0%",
+                                            selected = isFullBright,
+                                            onClick = {
+                                                commitTransform(liveTransform.copy(veilDarkness = 0.0f, sideVignette = false))
                                             }
                                         )
                                     }
@@ -951,6 +973,8 @@ fun WallpaperProStudioModal(
                                                         model = thumbReq,
                                                         contentDescription = wp.label,
                                                         contentScale = ContentScale.Crop,
+                                                        alpha = 1.0f,
+                                                        colorFilter = null,
                                                         modifier = Modifier.fillMaxSize()
                                                     )
                                                     Text(
@@ -980,7 +1004,7 @@ fun WallpaperProStudioModal(
                                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Text("Oscuridad del velo:", color = ZuekoTextSecondary, fontSize = 12.sp)
+                                        Text("Velo (0% = brillo 100%):", color = ZuekoTextSecondary, fontSize = 12.sp)
                                         Slider(
                                             value = liveTransform.veilDarkness,
                                             onValueChange = { v -> commitTransform(liveTransform.copy(veilDarkness = v)) },

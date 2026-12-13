@@ -2,9 +2,15 @@ package com.zuekotv.app.ui.components
 
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -75,6 +81,7 @@ import androidx.compose.ui.input.key.type
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -85,6 +92,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
+import com.zuekotv.app.R
 import com.zuekotv.app.data.live.MultiBlockChannel
 import com.zuekotv.app.data.model.HomeVisualStyleMode
 import com.zuekotv.app.data.model.MediaType
@@ -893,7 +901,8 @@ fun DynamicStremioHeroBanner(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 GlassButton(
-                    text = "▶ Reproducir",
+                    text = "Reproducir",
+                    icon = Icons.Default.PlayArrow,
                     accent = true,
                     contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
                     onClick = { onPlayNow(card) }
@@ -1095,7 +1104,10 @@ fun CosmicNavIconCanvas(
 }
 
 /**
- * Image 1 & Image 3 — Compact floating `"RULETA / Girar 🪐"` tab anchored on the middle-right edge.
+ * Compact horizontal floating `"RULETA / Girar"` tab anchored on the middle-right edge:
+ * - Translucent dark crystal pill (`RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp)`) with neon purple/cyan border.
+ * - `R.drawable.ic_ruleta_wheel` on the left protruding slightly with smooth GPU rotation (`graphicsLayer`).
+ * - `"RULETA"` in bold white on top and `"Girar"` in sky blue (`ZuekoSky`) below (no vertical box, no emoji).
  */
 @Composable
 fun FloatingRouletteEdgeTab(
@@ -1103,7 +1115,17 @@ fun FloatingRouletteEdgeTab(
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
-    val tabShape = RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp, topEnd = 6.dp, bottomEnd = 6.dp)
+    val tabShape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp)
+    val infiniteTransition = rememberInfiniteTransition(label = "roulette_edge_idle_spin")
+    val idleAngleState = infiniteTransition.animateFloat(
+        initialValue = 0f,
+        targetValue = 360f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 24_000, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "roulette_edge_wheel_angle"
+    )
 
     Box(
         modifier = modifier
@@ -1113,49 +1135,68 @@ fun FloatingRouletteEdgeTab(
                 scaleX = s
                 scaleY = s
             }
-            .clip(tabShape)
-            .background(
-                Brush.linearGradient(
-                    colors = if (focused) {
-                        listOf(Color(0xEE1A1240), Color(0xEE0D223C))
-                    } else {
-                        listOf(Color(0xCC0D1226), Color(0xCC160F30))
-                    }
-                )
-            )
-            .border(
-                width = if (focused) 2.dp else 1.2.dp,
-                brush = Brush.verticalGradient(listOf(ZuekoCyan, ZuekoAmber, ZuekoViolet)),
-                shape = tabShape
-            )
             .focusable()
-            .clickable(onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 10.dp),
-        contentAlignment = Alignment.Center
+            .clickable(onClick = onClick),
+        contentAlignment = Alignment.CenterStart
     ) {
-        Column(
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(3.dp)
+        // Horizontal Dark Crystal Pill with Neon Purple / Cyan Border
+        Box(
+            modifier = Modifier
+                .padding(start = 18.dp)
+                .clip(tabShape)
+                .background(
+                    Brush.horizontalGradient(
+                        colors = if (focused) {
+                            listOf(Color(0xEB18133E), Color(0xEB0C1E38))
+                        } else {
+                            listOf(Color(0xD60C1126), Color(0xDF130E2E))
+                        }
+                    )
+                )
+                .border(
+                    width = if (focused) 2.dp else 1.3.dp,
+                    brush = Brush.horizontalGradient(
+                        if (focused) listOf(ZuekoCyan, ZuekoSky, ZuekoViolet)
+                        else listOf(ZuekoViolet, ZuekoCyan)
+                    ),
+                    shape = tabShape
+                )
+                .padding(start = 42.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
+            contentAlignment = Alignment.CenterStart
         ) {
-            CosmicNavIconCanvas(
-                glyph = CosmicSideNavGlyph.GLOWING_SATURN_AI,
-                highlighted = focused,
-                modifier = Modifier.size(22.dp)
-            )
-            Text(
-                text = "RULETA",
-                color = Color.White,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 9.5.sp,
-                letterSpacing = 0.6.sp
-            )
-            Text(
-                text = "Girar 🪐",
-                color = if (focused) ZuekoAmber else ZuekoCyan,
-                fontWeight = FontWeight.Bold,
-                fontSize = 9.sp
-            )
+            Column(
+                horizontalAlignment = Alignment.Start,
+                verticalArrangement = Arrangement.spacedBy(1.dp)
+            ) {
+                Text(
+                    text = "RULETA",
+                    color = Color.White,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 11.sp,
+                    letterSpacing = 0.7.sp,
+                    maxLines = 1
+                )
+                Text(
+                    text = "Girar",
+                    color = ZuekoSky,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 10.sp,
+                    maxLines = 1
+                )
+            }
         }
+
+        // Protruding Left Wheel Asset (`ic_ruleta_wheel.webp`) with smooth GPU-only rotation
+        Image(
+            painter = painterResource(id = R.drawable.ic_ruleta_wheel),
+            contentDescription = "Ruleta Orbital",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .size(56.dp)
+                .graphicsLayer {
+                    rotationZ = idleAngleState.value
+                }
+        )
     }
 }
 
@@ -1363,102 +1404,108 @@ fun ContextualOrbitalRouletteModal(
                     )
                 }
 
-                // Body: 12-Sector Glowing Cosmic Wheel with Tilted Saturn Ring + Winner Card
+                // Body: Transparent `ic_ruleta_wheel` spinning at 60 FPS + fixed RULETA ORBITAL / GIRAR buttons below + Winner Card
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(22.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    // Left: 12-Sector Neon Wheel + Tilted Saturn Ring (Image 4 exact geometry)
-                    Box(
-                        contentAlignment = Alignment.Center,
-                        modifier = Modifier.size(if (isTv) 236.dp else 188.dp)
+                    // Left: Large `ic_ruleta_wheel.webp` spinning cleanly + fixed "RULETA ORBITAL" and "GIRAR" buttons underneath
+                    var orbitBtnFocused by remember { mutableStateOf(false) }
+                    var spinBtnFocused by remember { mutableStateOf(false) }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
-                        Canvas(
+                        Image(
+                            painter = painterResource(id = R.drawable.ic_ruleta_wheel),
+                            contentDescription = "Ruleta Orbital",
+                            contentScale = ContentScale.Fit,
                             modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer { rotationZ = wheelRotation }
-                        ) {
-                            val cx = size.width * 0.5f
-                            val cy = size.height * 0.5f
-                            val r = minOf(cx, cy) * 0.80f
-                            val sectorColors = listOf(
-                                Color(0xFF1E3A8A),
-                                Color(0xFF4C1D95),
-                                Color(0xFF0E7490),
-                                Color(0xFF701A75),
-                                Color(0xFF1D4ED8),
-                                Color(0xFF6D28D9),
-                                Color(0xFF0F766E),
-                                Color(0xFF92400E),
-                                Color(0xFF1E40AF),
-                                Color(0xFF5B21B6),
-                                Color(0xFF155E75),
-                                Color(0xFF831843)
-                            )
-                            val sweep = 360f / 12f
-                            for (i in 0 until 12) {
-                                val startDeg = i * sweep
-                                drawArc(
-                                    color = sectorColors[i],
-                                    startAngle = startDeg,
-                                    sweepAngle = sweep - 1.5f,
-                                    useCenter = true,
-                                    topLeft = Offset(cx - r, cy - r),
-                                    size = Size(r * 2f, r * 2f)
-                                )
-                            }
-                            drawCircle(
-                                brush = Brush.sweepGradient(
-                                    listOf(ZuekoCyan, ZuekoAmber, ZuekoViolet, ZuekoSky, ZuekoCyan),
-                                    center = Offset(cx, cy)
-                                ),
-                                radius = r,
-                                center = Offset(cx, cy),
-                                style = Stroke(width = 4f)
-                            )
-                        }
+                                .size(if (isTv) 232.dp else 192.dp)
+                                .graphicsLayer {
+                                    rotationZ = wheelRotation
+                                }
+                                .clickable { triggerSpin() }
+                        )
 
-                        // Stationary tilted Saturn ring + top pointer + center GIRAR 🪐 hub
-                        Canvas(modifier = Modifier.fillMaxSize()) {
-                            val cx = size.width * 0.5f
-                            val cy = size.height * 0.5f
-                            rotate(-20f, Offset(cx, cy)) {
-                                drawOval(
-                                    brush = Brush.horizontalGradient(
-                                        listOf(ZuekoCyan, ZuekoAmber, ZuekoViolet, ZuekoCyan)
-                                    ),
-                                    topLeft = Offset(4f, cy - size.height * 0.17f),
-                                    size = Size(size.width - 8f, size.height * 0.34f),
-                                    style = Stroke(width = 3.2f)
-                                )
-                            }
-                            // Top golden pointer triangle
-                            val ptr = Path().apply {
-                                moveTo(cx - 9f, 8f)
-                                lineTo(cx + 9f, 8f)
-                                lineTo(cx, 26f)
-                                close()
-                            }
-                            drawPath(ptr, color = ZuekoAmber)
-                        }
-
+                        // Fixed "RULETA ORBITAL" Neon Pill Button (never spins upside-down)
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
+                                .onFocusChanged { orbitBtnFocused = it.isFocused }
+                                .graphicsLayer {
+                                    val s = if (orbitBtnFocused) 1.05f else 1.0f
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                                .clip(RoundedCornerShape(50))
                                 .background(
-                                    Brush.radialGradient(listOf(Color(0xFF1E1B4B), Color(0xFF090D1E)))
+                                    Brush.horizontalGradient(
+                                        listOf(Color(0xEB0E273F), Color(0xEB22143D))
+                                    )
                                 )
-                                .border(2.dp, ZuekoAmber, CircleShape)
+                                .border(
+                                    width = if (orbitBtnFocused) 2.dp else 1.5.dp,
+                                    brush = Brush.horizontalGradient(
+                                        listOf(ZuekoCyan, Color(0xFFE879F9))
+                                    ),
+                                    shape = RoundedCornerShape(50)
+                                )
+                                .focusable()
                                 .clickable { triggerSpin() }
-                                .padding(horizontal = 12.dp, vertical = 14.dp),
+                                .padding(horizontal = 18.dp, vertical = 5.dp),
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = if (isSpinning) "🪐..." else "GIRAR 🪐",
+                                text = "RULETA ORBITAL",
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 10.5.sp
+                                fontSize = 11.5.sp,
+                                letterSpacing = 0.6.sp,
+                                maxLines = 1
+                            )
+                        }
+
+                        // Fixed "GIRAR" Lower Button directly below RULETA ORBITAL
+                        val girarShape = RoundedCornerShape(
+                            topStart = 6.dp,
+                            topEnd = 6.dp,
+                            bottomStart = 14.dp,
+                            bottomEnd = 14.dp
+                        )
+                        Box(
+                            modifier = Modifier
+                                .onFocusChanged { spinBtnFocused = it.isFocused }
+                                .graphicsLayer {
+                                    val s = if (spinBtnFocused) 1.06f else 1.0f
+                                    scaleX = s
+                                    scaleY = s
+                                }
+                                .clip(girarShape)
+                                .background(
+                                    Brush.horizontalGradient(
+                                        if (spinBtnFocused) listOf(Color(0xF0153152), Color(0xF02B1650))
+                                        else listOf(Color(0xE60E213C), Color(0xE61F133A))
+                                    )
+                                )
+                                .border(
+                                    width = if (spinBtnFocused) 1.8.dp else 1.2.dp,
+                                    brush = Brush.horizontalGradient(listOf(ZuekoSky, ZuekoViolet)),
+                                    shape = girarShape
+                                )
+                                .focusable()
+                                .clickable { triggerSpin() }
+                                .padding(horizontal = 22.dp, vertical = 5.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Text(
+                                text = "GIRAR",
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 11.sp,
+                                letterSpacing = 0.8.sp,
+                                maxLines = 1
                             )
                         }
                     }
@@ -1548,14 +1595,14 @@ fun ContextualOrbitalRouletteModal(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 GlassButton(
-                                    text = if (currentWinner.isLiveChannel) "▶ Reproducir Canal" else "▶ Reproducir",
+                                    text = if (currentWinner.isLiveChannel) "Reproducir Canal" else "Reproducir",
                                     icon = Icons.Default.PlayArrow,
                                     accent = true,
                                     modifier = Modifier.focusRequester(playFocusRequester),
                                     onClick = { onPlayWinner(currentWinner) }
                                 )
                                 GlassButton(
-                                    text = "🪐 Girar otra vez",
+                                    text = "Girar otra vez",
                                     icon = Icons.Default.Refresh,
                                     onClick = { triggerSpin() }
                                 )

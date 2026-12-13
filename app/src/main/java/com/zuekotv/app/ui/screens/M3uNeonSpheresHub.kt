@@ -413,7 +413,7 @@ private fun FocusedSphereQuickDeck(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 GlassButton(
-                    text = "▶ Reproducir",
+                    text = "Reproducir",
                     icon = Icons.Default.PlayArrow,
                     accent = true,
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
@@ -429,7 +429,7 @@ private fun FocusedSphereQuickDeck(
                 }
 
                 GlassButton(
-                    text = if (channel.isFavorite) "★ Favorito" else "☆ Favorito",
+                    text = "Favorito",
                     icon = if (channel.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                     accent = channel.isFavorite,
                     contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),

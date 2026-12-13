@@ -660,7 +660,7 @@ fun HomeScreen(
                                 onClick = { onNavigate(AppDestination.CINE_PRO) }
                             )
                             GlassButton(
-                                text = "+ Añadir Lista M3U",
+                                text = "Añadir Lista M3U",
                                 icon = ZuekoIcons.Playlists,
                                 onClick = onOpenAddM3uDialog
                             )

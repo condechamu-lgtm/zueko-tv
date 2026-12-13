@@ -543,7 +543,7 @@ fun ZuekoAiCenterModal(
                                     }
                                 )
                                 GlassButton(
-                                    text = "↻ Leer last_crash.txt",
+                                    text = "Leer last_crash.txt",
                                     icon = Icons.Default.Refresh,
                                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
                                     onClick = onRefreshLastCrash

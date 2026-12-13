@@ -327,7 +327,7 @@ fun LiveTvScreen(
                 }
 
                 GlassButton(
-                    text = "+ Lista M3U",
+                    text = "Añadir Lista M3U",
                     icon = Icons.Default.Add,
                     accent = true,
                     contentPadding = tvBtnPad,
@@ -389,7 +389,7 @@ fun LiveTvScreen(
                 )
             }
         } else {
-            // Mobile Header: "+ Añadir Lista M3U" + Playlist Manager + Esferas 3 Filas + View Switcher + Internal M3U Search
+            // Mobile Header: "Añadir Lista M3U" + Playlist Manager + Esferas 3 Filas + View Switcher + Internal M3U Search
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -439,7 +439,7 @@ fun LiveTvScreen(
                     }
 
                     GlassButton(
-                        text = "+ Añadir Lista M3U",
+                        text = "Añadir Lista M3U",
                         icon = Icons.Default.Add,
                         accent = true,
                         contentPadding = btnPad,

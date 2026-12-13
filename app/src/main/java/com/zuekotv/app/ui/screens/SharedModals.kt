@@ -304,7 +304,7 @@ fun MediaDetailDialog(
                         )
                     }
                     GlassButton(
-                        text = if (item.isFavorite) "En Mi Lista" else "+ Mi Lista",
+                        text = "Favorito",
                         icon = if (item.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
                         onClick = onToggleFavorite
                     )

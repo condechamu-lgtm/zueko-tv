@@ -202,8 +202,8 @@ enum class GroqMoodChip(val label: String, val promptHint: String) {
 }
 
 enum class UserAgentPreset(val label: String, val agentString: String) {
-    DEFAULT("Por defecto (IPTVSmartersPro)", "IPTVSmartersPro"),
-    VLC("VLC Media Player", "VLC/3.0.20 LibVLC/3.0.20"),
+    DEFAULT("Por defecto (VLC/3.0.18)", "VLC/3.0.18 LibVLC/3.0.18"),
+    VLC("VLC Media Player", "VLC/3.0.18 LibVLC/3.0.18"),
     IPTV_SMARTERS("IPTV Smarters", "IPTVSmartersPlayer"),
     CUSTOM("Personalizado", "");
 

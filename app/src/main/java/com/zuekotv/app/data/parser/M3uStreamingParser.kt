@@ -14,7 +14,7 @@ data class M3uParseSummary(
 
 object M3uStreamingParser {
 
-    private val ATTR_REGEX = Regex("""([a-zA-Z0-9_-]+)\s*=\s*"([^"]*)"""")
+    private val ATTR_REGEX = Regex("""([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')""")
     private val SERIES_PATTERNS = listOf(
         Regex("""^(.*?)\s*[-–:|]?\s*[Ss](\d{1,2})\s*[.\-_ ]?[Ee](\d{1,3})\b(.*)$"""),
         Regex("""^(.*?)\s*[-–:|]?\s*[Tt](\d{1,2})\s*[.\-_ ]?(?:[Ee]|[Ee][Pp]|[Cc][Aa][Pp])\.?\s*(\d{1,3})\b(.*)$"""),
@@ -27,7 +27,7 @@ object M3uStreamingParser {
     )
     private val VOD_EXTENSIONS = listOf(".mp4", ".mkv", ".avi", ".mov", ".m4v", ".webm", ".flv")
     private val VOD_GROUP_HINTS = listOf(
-        "pelicula", "película", "movie", "vod", "cinema", "estrenos", "taquilla", "films", "4k cine"
+        "pelicula", "película", "pelis", "movie", "vod", "cinema", "estreno", "estrenos", "taquilla", "films", "4k cine"
     )
     private val SERIES_GROUP_HINTS = listOf(
         "serie", "novela", "dorama", "anime", "temporada", "season", "tv shows"
@@ -76,9 +76,9 @@ object M3uStreamingParser {
                         val attrs = parseAttributes(rawLine)
                         pendingTvgId = attrs["tvg-id"].orEmpty().ifBlank { attrs["tvg-name"].orEmpty() }
                         pendingLogo = attrs["tvg-logo"].orEmpty()
-                        pendingGroup = attrs["group-title"].orEmpty()
+                        pendingGroup = attrs["group-title"].orEmpty().trim()
 
-                        val commaIdx = rawLine.lastIndexOf(',')
+                        val commaIdx = findTitleDelimiterCommaIndex(rawLine)
                         pendingTitle = if (commaIdx >= 0 && commaIdx + 1 < rawLine.length) {
                             rawLine.substring(commaIdx + 1).trim()
                         } else {
@@ -275,10 +275,28 @@ object M3uStreamingParser {
             .trim()
     }
 
+    private fun findTitleDelimiterCommaIndex(line: String): Int {
+        var inDoubleQuote = false
+        var inSingleQuote = false
+        for (i in line.indices) {
+            val ch = line[i]
+            if (ch == '"' && !inSingleQuote) {
+                inDoubleQuote = !inDoubleQuote
+            } else if (ch == '\'' && !inDoubleQuote) {
+                inSingleQuote = !inSingleQuote
+            } else if (ch == ',' && !inDoubleQuote && !inSingleQuote) {
+                return i
+            }
+        }
+        return line.lastIndexOf(',')
+    }
+
     private fun parseAttributes(line: String): Map<String, String> {
         val map = HashMap<String, String>(6)
         ATTR_REGEX.findAll(line).forEach { m ->
-            map[m.groupValues[1].lowercase()] = m.groupValues[2]
+            val key = m.groupValues[1].lowercase()
+            val value = if (m.groups[2] != null) m.groupValues[2] else m.groupValues[3]
+            map[key] = value
         }
         return map
     }

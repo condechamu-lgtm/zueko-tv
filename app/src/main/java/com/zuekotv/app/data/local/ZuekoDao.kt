@@ -156,8 +156,8 @@ interface ZuekoDao {
             AND isDeadSignal = :showDeadOnly
             AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
             AND (:category = '' OR category = :category)
-        ORDER BY isFavorite DESC, cleanTitle ASC
-        LIMIT 3500
+        ORDER BY isFavorite DESC, rowid ASC
+        LIMIT 15000
         """
     )
     fun observeLiveChannels(category: String, showDeadOnly: Boolean = false): Flow<List<MediaItemEntity>>
@@ -183,8 +183,8 @@ interface ZuekoDao {
             AND isDeadSignal = 0
             AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
             AND (:category = '' OR category = :category OR genre LIKE '%' || :category || '%')
-        ORDER BY isFavorite DESC, cleanTitle ASC
-        LIMIT 2500
+        ORDER BY isFavorite DESC, rowid ASC
+        LIMIT 15000
         """
     )
     fun observeMovies(category: String): Flow<List<MediaItemEntity>>
@@ -208,8 +208,8 @@ interface ZuekoDao {
             AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
             AND (:category = '' OR category = :category OR genre LIKE '%' || :category || '%')
         GROUP BY CASE WHEN seriesName != '' THEN seriesName ELSE cleanTitle END
-        ORDER BY seriesName ASC
-        LIMIT 2500
+        ORDER BY MIN(rowid) ASC
+        LIMIT 15000
         """
     )
     fun observeSeriesGroups(category: String): Flow<List<SeriesGroupSummary>>

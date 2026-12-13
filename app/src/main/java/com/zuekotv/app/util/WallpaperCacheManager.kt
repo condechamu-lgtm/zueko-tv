@@ -41,17 +41,10 @@ object WallpaperCacheManager {
 
     const val SHARP_FILENAME = "custom_wallpaper.jpg"
     const val BLUR_FILENAME = "custom_wallpaper_blur.jpg"
+    const val WALLPAPERS_DIR = "wallpapers"
     const val CUSTOM_BACKGROUNDS_DIR = "custom_backgrounds"
     const val MAX_4K_DIMENSION_PX = 3840
     const val PRO_ENCODE_QUALITY = 95
-
-    @Suppress("DEPRECATION")
-    private fun webpFormat(): Bitmap.CompressFormat =
-        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
-            Bitmap.CompressFormat.WEBP_LOSSY
-        } else {
-            Bitmap.CompressFormat.WEBP
-        }
 
     fun computeExifTransform(exifOrientation: Int): ExifOrientationTransform {
         return when (exifOrientation) {
@@ -118,13 +111,48 @@ object WallpaperCacheManager {
         ) {
             return "webp"
         }
+        if (bytes.size >= 6 &&
+            bytes[0] == 'G'.code.toByte() &&
+            bytes[1] == 'I'.code.toByte() &&
+            bytes[2] == 'F'.code.toByte()
+        ) {
+            return "gif"
+        }
         return null
+    }
+
+    fun getWallpapersDir(context: Context): File {
+        val dir = File(context.filesDir, WALLPAPERS_DIR)
+        if (!dir.exists()) dir.mkdirs()
+        return dir
     }
 
     fun getCustomBackgroundsDir(context: Context): File {
         val dir = File(context.filesDir, CUSTOM_BACKGROUNDS_DIR)
         if (!dir.exists()) dir.mkdirs()
         return dir
+    }
+
+    /**
+     * Writes the exact original image bytes verbatim into `filesDir/wallpapers/` without
+     * recompressing, rescaling, or cropping. Coil decodes at `Size.ORIGINAL` with native EXIF handling.
+     */
+    fun saveOriginalWallpaperBytesToDir(
+        wallpapersDir: File,
+        bytes: ByteArray,
+        timestampMs: Long,
+        extensionHint: String? = null
+    ): File {
+        if (!wallpapersDir.exists()) wallpapersDir.mkdirs()
+        val ext = detectOriginalImageExtension(bytes)
+            ?: extensionHint?.trim()?.trimStart('.')?.lowercase()?.takeIf { it.isNotBlank() }
+            ?: "jpg"
+        val outFile = File(wallpapersDir, "wallpaper_${timestampMs}.$ext")
+        FileOutputStream(outFile).use { out ->
+            out.write(bytes)
+            out.flush()
+        }
+        return outFile
     }
 
     suspend fun importToCustomBackgroundsGallery(context: Context, uri: Uri): CachedWallpaperPaths? =
@@ -135,38 +163,23 @@ object WallpaperCacheManager {
         }
 
     suspend fun importToCustomBackgroundsGallery(context: Context, bytes: ByteArray): CachedWallpaperPaths? =
-        withContext(Dispatchers.Default) {
+        withContext(Dispatchers.IO) {
             if (bytes.isEmpty()) return@withContext null
             val boundsOpts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, boundsOpts)
             if (boundsOpts.outWidth <= 0 || boundsOpts.outHeight <= 0) return@withContext null
 
-            val exifOrientation = runCatching {
-                ByteArrayInputStream(bytes).use { stream ->
-                    ExifInterface(stream).getAttributeInt(
-                        ExifInterface.TAG_ORIENTATION,
-                        ExifInterface.ORIENTATION_NORMAL
-                    )
-                }
-            }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
-            val exifTransform = computeExifTransform(exifOrientation)
-
             val ts = System.currentTimeMillis()
-            val galleryDir = getCustomBackgroundsDir(context)
-            val blurGalleryFile = File(context.filesDir, "custom_bg_${ts}_blur.jpg")
+            val wallpapersDir = getWallpapersDir(context)
+            val sharpWallpaperFile = saveOriginalWallpaperBytesToDir(
+                wallpapersDir = wallpapersDir,
+                bytes = bytes,
+                timestampMs = ts
+            )
+            val blurGalleryFile = File(context.filesDir, "wallpaper_${ts}_blur.jpg")
 
-            val origExt = detectOriginalImageExtension(bytes)
-            val canDirectCopy = exifTransform.isIdentity &&
-                max(boundsOpts.outWidth, boundsOpts.outHeight) <= MAX_4K_DIMENSION_PX &&
-                origExt != null
-
-            if (canDirectCopy && origExt != null) {
-                val sharpGalleryFile = File(galleryDir, "custom_bg_${ts}.$origExt")
-                FileOutputStream(sharpGalleryFile).use { out ->
-                    out.write(bytes)
-                }
-
-                // Decode lightweight downsampled bitmap strictly for blur & legacy fallback
+            // Lightweight optional blur fallback only (original sharp file is NEVER recompressed or cropped)
+            runCatching {
                 var thumbSample = 1
                 while (max(boundsOpts.outWidth, boundsOpts.outHeight) / thumbSample > 640) {
                     thumbSample *= 2
@@ -184,142 +197,49 @@ object WallpaperCacheManager {
                     FileOutputStream(blurGalleryFile).use { out ->
                         blurredBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
                     }
-                    runCatching {
-                        if (origExt == "jpg") {
-                            FileOutputStream(File(context.filesDir, SHARP_FILENAME)).use { out ->
-                                out.write(bytes)
-                            }
-                        } else {
-                            FileOutputStream(File(context.filesDir, SHARP_FILENAME)).use { out ->
-                                thumbBitmap.compress(Bitmap.CompressFormat.JPEG, PRO_ENCODE_QUALITY, out)
-                            }
-                        }
-                        FileOutputStream(File(context.filesDir, BLUR_FILENAME)).use { out ->
-                            blurredBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                        }
+                    FileOutputStream(File(context.filesDir, BLUR_FILENAME)).use { out ->
+                        blurredBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
                     }
                     if (small !== thumbBitmap) thumbBitmap.recycle()
                     if (small !== blurredBitmap) small.recycle()
                     blurredBitmap.recycle()
                 }
-
-                return@withContext CachedWallpaperPaths(
-                    sharpPath = sharpGalleryFile.absolutePath,
-                    blurredPath = blurGalleryFile.absolutePath,
-                    timestamp = ts
-                )
             }
-
-            // Full 4K (3840px) + EXIF orientation correction pipeline at 95% quality
-            var sampleSize = 1
-            while (max(boundsOpts.outWidth, boundsOpts.outHeight) / (sampleSize * 2) >= MAX_4K_DIMENSION_PX) {
-                sampleSize *= 2
-            }
-            val decodeOpts = BitmapFactory.Options().apply {
-                inSampleSize = sampleSize
-                inPreferredConfig = Bitmap.Config.ARGB_8888
-            }
-            val rawBitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts)
-                ?: return@withContext null
-
-            val orientedW = if (exifTransform.swapsDimensions) rawBitmap.height else rawBitmap.width
-            val orientedH = if (exifTransform.swapsDimensions) rawBitmap.width else rawBitmap.height
-            val (targetW, targetH) = compute4kTargetDimensions(orientedW, orientedH, MAX_4K_DIMENSION_PX)
-
-            val sharpBitmap = if (!exifTransform.isIdentity || targetW != orientedW || targetH != orientedH) {
-                val matrix = Matrix()
-                if (exifTransform.flipHorizontal || exifTransform.flipVertical) {
-                    matrix.postScale(
-                        if (exifTransform.flipHorizontal) -1f else 1f,
-                        if (exifTransform.flipVertical) -1f else 1f,
-                        rawBitmap.width / 2f,
-                        rawBitmap.height / 2f
-                    )
-                }
-                if (exifTransform.rotationDegrees != 0f) {
-                    matrix.postRotate(
-                        exifTransform.rotationDegrees,
-                        rawBitmap.width / 2f,
-                        rawBitmap.height / 2f
-                    )
-                }
-                val orientedBitmap = if (!exifTransform.isIdentity) {
-                    Bitmap.createBitmap(rawBitmap, 0, 0, rawBitmap.width, rawBitmap.height, matrix, true).also {
-                        if (it !== rawBitmap) rawBitmap.recycle()
-                    }
-                } else {
-                    rawBitmap
-                }
-                if (targetW != orientedBitmap.width || targetH != orientedBitmap.height) {
-                    Bitmap.createScaledBitmap(orientedBitmap, targetW, targetH, true).also {
-                        if (it !== orientedBitmap) orientedBitmap.recycle()
-                    }
-                } else {
-                    orientedBitmap
-                }
-            } else {
-                rawBitmap
-            }
-
-            val encodeAsWebp = origExt == "png" || origExt == "webp"
-            val sharpGalleryFile = File(
-                galleryDir,
-                if (encodeAsWebp) "custom_bg_${ts}.webp" else "custom_bg_${ts}.jpg"
-            )
-
-            val scaledW = max(120, sharpBitmap.width / 6)
-            val scaledH = max(68, sharpBitmap.height / 6)
-            val small = Bitmap.createScaledBitmap(sharpBitmap, scaledW, scaledH, true)
-            val blurredBitmap = fastStackBlur(small, radius = 14)
-
-            FileOutputStream(sharpGalleryFile).use { out ->
-                val fmt = if (encodeAsWebp) webpFormat() else Bitmap.CompressFormat.JPEG
-                sharpBitmap.compress(fmt, PRO_ENCODE_QUALITY, out)
-            }
-            FileOutputStream(blurGalleryFile).use { out ->
-                blurredBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
-            }
-
-            // Also keep primary custom_wallpaper.jpg synced for backward compatibility at 95% quality
-            runCatching {
-                FileOutputStream(File(context.filesDir, SHARP_FILENAME)).use { out ->
-                    sharpBitmap.compress(Bitmap.CompressFormat.JPEG, PRO_ENCODE_QUALITY, out)
-                }
-                FileOutputStream(File(context.filesDir, BLUR_FILENAME)).use { out ->
-                    blurredBitmap.compress(Bitmap.CompressFormat.JPEG, 85, out)
-                }
-            }
-
-            if (small !== blurredBitmap && small !== sharpBitmap) small.recycle()
-            sharpBitmap.recycle()
-            blurredBitmap.recycle()
 
             CachedWallpaperPaths(
-                sharpPath = sharpGalleryFile.absolutePath,
-                blurredPath = blurGalleryFile.absolutePath,
+                sharpPath = sharpWallpaperFile.absolutePath,
+                blurredPath = if (blurGalleryFile.exists()) blurGalleryFile.absolutePath else sharpWallpaperFile.absolutePath,
                 timestamp = ts
             )
         }
 
     suspend fun listCustomBackgroundsGallery(context: Context): List<File> =
         withContext(Dispatchers.IO) {
-            val galleryDir = getCustomBackgroundsDir(context)
-            val files = galleryDir.listFiles { file ->
+            val isImageFile: (File) -> Boolean = { file ->
                 file.isFile && file.length() > 0L && (
                     file.name.endsWith(".webp", ignoreCase = true) ||
                         file.name.endsWith(".jpg", ignoreCase = true) ||
                         file.name.endsWith(".jpeg", ignoreCase = true) ||
-                        file.name.endsWith(".png", ignoreCase = true)
+                        file.name.endsWith(".png", ignoreCase = true) ||
+                        file.name.endsWith(".gif", ignoreCase = true)
                     )
-            }?.sortedByDescending { it.lastModified() }.orEmpty().toMutableList()
+            }
+            val combined = ArrayList<File>()
+            combined.addAll(getWallpapersDir(context).listFiles(isImageFile).orEmpty())
+            combined.addAll(getCustomBackgroundsDir(context).listFiles(isImageFile).orEmpty())
 
-            if (files.isEmpty()) {
+            val sorted = combined
+                .distinctBy { it.absolutePath }
+                .sortedByDescending { it.lastModified() }
+                .toMutableList()
+
+            if (sorted.isEmpty()) {
                 val legacy = File(context.filesDir, SHARP_FILENAME)
                 if (legacy.exists() && legacy.length() > 0L) {
-                    files.add(legacy)
+                    sorted.add(legacy)
                 }
             }
-            files
+            sorted
         }
 
     suspend fun deleteFromCustomBackgroundsGallery(context: Context, filePath: String): Boolean =
@@ -373,6 +293,9 @@ object WallpaperCacheManager {
     suspend fun removeCustomWallpaperFiles(context: Context) = withContext(Dispatchers.IO) {
         runCatching { File(context.filesDir, SHARP_FILENAME).delete() }
         runCatching { File(context.filesDir, BLUR_FILENAME).delete() }
+        runCatching {
+            getWallpapersDir(context).listFiles()?.forEach { it.delete() }
+        }
         runCatching {
             getCustomBackgroundsDir(context).listFiles()?.forEach { it.delete() }
         }

@@ -1409,20 +1409,8 @@ private fun LiveTvDestinationPane(viewModel: MainViewModel) {
     val filteredLatamBlock = remember(multiBlockSnapshot.latamChannels, kidsProfile) {
         KidsModeFilter.filterMultiBlock(multiBlockSnapshot.latamChannels, kidsProfile)
     }
-    val filteredPremBlock = remember(
-        multiBlockSnapshot.premiumChannels,
-        multiBlockSnapshot.deadUrlTimestamps,
-        multiBlockSnapshot.favoriteKeys,
-        liveChannels,
-        kidsProfile
-    ) {
-        val merged = com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine.mergeUserLiveItemsIntoPremium(
-            premiumChannels = multiBlockSnapshot.premiumChannels,
-            userM3uLiveItems = liveChannels,
-            activeDeadUrls = multiBlockSnapshot.deadUrlTimestamps.keys,
-            favoriteKeys = multiBlockSnapshot.favoriteKeys
-        )
-        KidsModeFilter.filterMultiBlock(merged, kidsProfile)
+    val filteredPremBlock = remember(multiBlockSnapshot.premiumChannels, kidsProfile) {
+        KidsModeFilter.filterMultiBlock(multiBlockSnapshot.premiumChannels, kidsProfile)
     }
 
     LiveTvScreen(
@@ -1470,7 +1458,7 @@ private fun LiveTvDestinationPane(viewModel: MainViewModel) {
         isCheckingDeadChannels = isCheckingDeadChannels,
         deadCheckProgressText = deadCheckProgressText,
         onCheckAndHideDeadChannels = { viewModel.verifyAndHideDeadChannels() },
-        colombiaChannelCount = colombiaChannels.size,
+        colombiaChannelCount = if (filteredCoBlock.isNotEmpty()) filteredCoBlock.size else colombiaChannels.size,
         colombiaContent = { query ->
             ColombiaLivePane(
                 channels = colombiaChannels,

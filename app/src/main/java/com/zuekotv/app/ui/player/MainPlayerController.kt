@@ -306,11 +306,12 @@ class MainPlayerController(context: Context) {
         internal fun buildExtractorsFactory(): DefaultExtractorsFactory {
             return DefaultExtractorsFactory()
                 .setConstantBitrateSeekingEnabled(true)
+                .setTsExtractorMode(TsExtractor.MODE_MULTI_PMT)
                 .setTsExtractorFlags(
                     DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
                         DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
                 )
-                .setTsExtractorTimestampSearchBytes(1500 * TsExtractor.TS_PACKET_SIZE)
+                .setTsExtractorTimestampSearchBytes(3600 * TsExtractor.TS_PACKET_SIZE)
         }
 
         private fun guessSubtitleMimeType(url: String): String {
@@ -344,9 +345,12 @@ class MainPlayerController(context: Context) {
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build()
 
-            val safeDefaultUa = StreamPlayerHttp.sanitizeUserAgent(StreamPlayerHttp.DEFAULT_IPTV_USER_AGENT)
-            val dataSourceFactory = OkHttpDataSource.Factory(StreamPlayerHttp.streamingOkHttpClient)
-                .setUserAgent(safeDefaultUa)
+            val defaultHttpFactory = DefaultHttpDataSource.Factory()
+                .setUserAgent(StreamPlayerHttp.DEFAULT_IPTV_USER_AGENT)
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(StreamPlayerHttp.DEFAULT_HTTP_TIMEOUT_MS)
+                .setReadTimeoutMs(StreamPlayerHttp.DEFAULT_HTTP_TIMEOUT_MS)
+            val dataSourceFactory = DefaultDataSource.Factory(appCtx, defaultHttpFactory)
 
             return ExoPlayer.Builder(appCtx, renderersFactory)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory, buildExtractorsFactory()))
@@ -385,8 +389,9 @@ class MainPlayerController(context: Context) {
         }
 
         /**
-         * Builds a hardened [MediaSource] for HLS / TS / MP4 / MKV + external subtitles.
-         * Never throws on null/empty/malformed headers or broken external subtitle URLs.
+         * Builds a hardened [MediaSource] via [DefaultMediaSourceFactory] + [DefaultHttpDataSource.Factory]
+         * (`allowCrossProtocolRedirects = true`, `15_000 ms` timeouts, `"VLC/3.0.18 LibVLC/3.0.18"` default UA)
+         * supporting HLS (`.m3u8`), MPEG-TS (`.ts` with or without extension), MP4, and MKV + external subtitles.
          */
         internal fun buildSafeIptvMediaSource(
             context: Context,
@@ -395,6 +400,7 @@ class MainPlayerController(context: Context) {
             useVlcFallbackUa: Boolean = false,
             subtitleNegativeClipUs: Long = 0L
         ): MediaSource {
+            val appCtx = context.applicationContext
             val spec = StreamPlayerHttp.parseStreamSpec(
                 rawUrl = request.streamUrl,
                 configuredUserAgent = request.userAgent,
@@ -413,7 +419,7 @@ class MainPlayerController(context: Context) {
                 rawCleanUrl
             }
 
-            val safeUa = StreamPlayerHttp.sanitizeUserAgent(spec.userAgent)
+            val safeUa = StreamPlayerHttp.sanitizeUserAgent(spec.userAgent, StreamPlayerHttp.DEFAULT_IPTV_USER_AGENT)
             val safeHeaders = LinkedHashMap<String, String>(spec.headers.size)
             spec.headers.forEach { (k, v) ->
                 val ck = StreamPlayerHttp.sanitizeHeaderName(k)
@@ -426,47 +432,55 @@ class MainPlayerController(context: Context) {
                 }
             }
 
+            // Primary: DefaultHttpDataSource.Factory(allowCrossProtocolRedirects=true, 15_000ms, VLC/3.0.18)
+            // Fallback stage FORCE_DEFAULT_HTTP_CROSS_PROTOCOL tries OkHttpDataSource permissive-SSL if self-signed HTTPS failed
             val dataSourceFactory: androidx.media3.datasource.DataSource.Factory =
                 if (stage == SourceFallbackStage.FORCE_DEFAULT_HTTP_CROSS_PROTOCOL) {
-                    StreamPlayerHttp.buildNullSafeHttpDataSourceFactory(spec)
-                } else {
-                    OkHttpDataSource.Factory(StreamPlayerHttp.streamingOkHttpClient)
+                    val okHttp = OkHttpDataSource.Factory(StreamPlayerHttp.streamingOkHttpClient)
                         .setUserAgent(safeUa)
                         .apply {
                             if (safeHeaders.isNotEmpty()) {
                                 setDefaultRequestProperties(safeHeaders)
                             }
                         }
+                    DefaultDataSource.Factory(appCtx, okHttp)
+                } else {
+                    val defaultHttp = StreamPlayerHttp.buildNullSafeHttpDataSourceFactory(
+                        spec = spec,
+                        connectTimeoutMs = StreamPlayerHttp.DEFAULT_HTTP_TIMEOUT_MS,
+                        readTimeoutMs = StreamPlayerHttp.DEFAULT_HTTP_TIMEOUT_MS
+                    )
+                    DefaultDataSource.Factory(appCtx, defaultHttp)
                 }
 
             val extractorsFactory = buildExtractorsFactory()
             val safeUri = runCatching { Uri.parse(targetUrl) }.getOrElse { Uri.parse("http://127.0.0.1:0/invalid-uri") }
-            val mediaItem = MediaItem.fromUri(safeUri)
             val lowerPath = targetUrl.lowercase().substringBefore('?')
+            val mediaSourceFactory = DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
 
             val baseSource: MediaSource = when (stage) {
                 SourceFallbackStage.FORCE_HLS -> {
-                    HlsMediaSource.Factory(dataSourceFactory)
-                        .setAllowChunklessPreparation(true)
-                        .createMediaSource(mediaItem)
+                    val hlsItem = MediaItem.Builder()
+                        .setUri(safeUri)
+                        .setMimeType(MimeTypes.APPLICATION_M3U8)
+                        .build()
+                    mediaSourceFactory.createMediaSource(hlsItem)
                 }
                 SourceFallbackStage.FORCE_PROGRESSIVE_TS -> {
                     ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
-                        .createMediaSource(mediaItem)
+                        .createMediaSource(MediaItem.fromUri(safeUri))
                 }
                 SourceFallbackStage.AUTO,
                 SourceFallbackStage.FORCE_DEFAULT_HTTP_CROSS_PROTOCOL -> {
-                    if (lowerPath.endsWith(".m3u8") || lowerPath.contains(".m3u8/")) {
-                        HlsMediaSource.Factory(dataSourceFactory)
-                            .setAllowChunklessPreparation(true)
-                            .createMediaSource(mediaItem)
-                    } else if (lowerPath.endsWith(".ts") && !lowerPath.startsWith("rtsp://")) {
-                        ProgressiveMediaSource.Factory(dataSourceFactory, extractorsFactory)
-                            .createMediaSource(mediaItem)
-                    } else {
-                        DefaultMediaSourceFactory(dataSourceFactory, extractorsFactory)
-                            .createMediaSource(mediaItem)
+                    val itemBuilder = MediaItem.Builder().setUri(safeUri)
+                    when {
+                        lowerPath.endsWith(".m3u8") || lowerPath.contains(".m3u8/") ->
+                            itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                        lowerPath.endsWith(".mpd") ->
+                            itemBuilder.setMimeType(MimeTypes.APPLICATION_MPD)
                     }
+                    // DefaultMediaSourceFactory natively handles HLS (.m3u8), MPEG-TS (.ts with or without extension), MP4, and MKV
+                    mediaSourceFactory.createMediaSource(itemBuilder.build())
                 }
             }
 

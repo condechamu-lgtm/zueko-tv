@@ -527,6 +527,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun selectM3uExclusiveSubFilter(filter: M3uExclusiveSubFilter) {
         if (filter == M3uExclusiveSubFilter.TV_COLOMBIA) ensureColombiaLoaded()
+        _selectedLiveCategory.value = ""
+        _selectedMovieCategory.value = ""
+        _selectedSeriesCategory.value = ""
         _m3uExclusiveSubFilter.value = filter
         if (filter != M3uExclusiveSubFilter.SERIES_M3U) {
             _activeSeriesGroup.value = null
@@ -6138,7 +6141,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     rawPath = cached.sharpPath,
                     blurredPath = cached.blurredPath,
                     timestamp = cached.timestamp,
-                    keepRandomMode = false
+                    keepRandomMode = false,
+                    setGlobalPriority = false
                 )
                 repo.settingsRepo.saveStyleWallpaperBinding(
                     style = targetStyle,

@@ -30,8 +30,9 @@ data class CleanStreamSpec(
  */
 object StreamPlayerHttp {
 
-    const val DEFAULT_IPTV_USER_AGENT = "IPTVSmartersPro"
-    const val FALLBACK_VLC_USER_AGENT = "VLC/3.0.20 LibVLC/3.0.20"
+    const val DEFAULT_IPTV_USER_AGENT = "VLC/3.0.18 LibVLC/3.0.18"
+    const val FALLBACK_VLC_USER_AGENT = "VLC/3.0.18 LibVLC/3.0.18"
+    const val DEFAULT_HTTP_TIMEOUT_MS = 15_000
 
     val streamingOkHttpClient: OkHttpClient by lazy {
         val permissiveTrustManager = object : X509TrustManager {
@@ -45,8 +46,8 @@ object StreamPlayerHttp {
         }
 
         OkHttpClient.Builder()
-            .connectTimeout(20, TimeUnit.SECONDS)
-            .readTimeout(30, TimeUnit.SECONDS)
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
             .retryOnConnectionFailure(true)
@@ -110,7 +111,8 @@ object StreamPlayerHttp {
 
     /**
      * Extracts embedded Kodi/VLC style headers (`url|User-Agent=...&Referer=...&Origin=...`),
-     * returns a clean playable URL, and guarantees a non-blank RFC-valid User-Agent and header map.
+     * returns a clean playable URL, and defaults User-Agent to `"VLC/3.0.18 LibVLC/3.0.18"`
+     * whenever `#EXTVLCOPT` or inline headers did not define a custom User-Agent.
      */
     fun parseStreamSpec(
         rawUrl: String?,
@@ -145,7 +147,6 @@ object StreamPlayerHttp {
         var inlineUserAgent = ""
         if (pipeIndex >= 0 && pipeIndex + 1 < trimmed.length) {
             val rawHeaderPart = trimmed.substring(pipeIndex + 1).trim()
-            // Support `&` separated pairs (Kodi standard: url|User-Agent=X&Referer=Y)
             val pairs = rawHeaderPart.split("&")
             for (pair in pairs) {
                 val eq = pair.indexOf('=')
@@ -169,9 +170,12 @@ object StreamPlayerHttp {
             }
         }
 
-        // Upgrade legacy ZuekoTV/1.0 or blank User-Agent to IPTVSmartersPro / VLC
+        // Upgrade legacy ZuekoTV/1.0, blank, or previous IPTVSmartersPro default to VLC/3.0.18 LibVLC/3.0.18
         val cleanConfiguredUa = sanitizeHeaderValue(configuredUserAgent, isUrlLike = false).takeUnless {
-            it.isEmpty() || it.startsWith("ZuekoTV/", ignoreCase = true)
+            it.isEmpty() ||
+                it.startsWith("ZuekoTV/", ignoreCase = true) ||
+                it.equals("IPTVSmartersPro", ignoreCase = true) ||
+                it.equals("DefaultUA", ignoreCase = true)
         }
 
         val resolvedUa = when {
@@ -222,16 +226,17 @@ object StreamPlayerHttp {
     }
 
     /**
-     * v1.4.0 PRO — Null-safe [androidx.media3.datasource.DefaultHttpDataSource.Factory] configured with
-     * `setAllowCrossProtocolRedirects(true)` (HTTP <-> HTTPS IPTV redirects) and sanitized `#EXTVLCOPT` headers.
+     * v1.4.2 PRO — Null-safe [androidx.media3.datasource.DefaultHttpDataSource.Factory] configured with
+     * `setAllowCrossProtocolRedirects(true)`, `15_000 ms` connect & read timeouts, and `"VLC/3.0.18 LibVLC/3.0.18"`
+     * default User-Agent when `#EXTVLCOPT` does not specify another.
      */
     @OptIn(UnstableApi::class)
     fun buildNullSafeHttpDataSourceFactory(
         spec: CleanStreamSpec,
-        connectTimeoutMs: Int = 15_000,
-        readTimeoutMs: Int = 25_000
+        connectTimeoutMs: Int = DEFAULT_HTTP_TIMEOUT_MS,
+        readTimeoutMs: Int = DEFAULT_HTTP_TIMEOUT_MS
     ): androidx.media3.datasource.DefaultHttpDataSource.Factory {
-        val safeUa = sanitizeUserAgent(spec.userAgent)
+        val safeUa = sanitizeUserAgent(spec.userAgent, DEFAULT_IPTV_USER_AGENT)
         val safeProps = LinkedHashMap<String, String>(spec.headers.size)
         spec.headers.forEach { (k, v) ->
             val ck = sanitizeHeaderName(k)
@@ -266,24 +271,39 @@ object StreamPlayerHttp {
         }
     }
 
+    fun formatExactErrorCodeTag(
+        errorCodeName: String,
+        errorCode: Int,
+        httpStatusCode: Int? = null
+    ): String {
+        val safeName = errorCodeName.ifBlank { "ERROR_UNKNOWN" }
+        return if (httpStatusCode != null && httpStatusCode > 0) {
+            "HTTP $httpStatusCode [$safeName #$errorCode]"
+        } else {
+            "[$safeName #$errorCode]"
+        }
+    }
+
     @OptIn(UnstableApi::class)
     fun describePlaybackError(error: PlaybackException): String {
+        val exactTag = formatExactErrorCodeTag(error.errorCodeName, error.errorCode)
         var cause: Throwable? = error
         while (cause != null) {
             when (cause) {
                 is HttpDataSource.InvalidResponseCodeException -> {
+                    val httpTag = formatExactErrorCodeTag(error.errorCodeName, error.errorCode, cause.responseCode)
                     return when (cause.responseCode) {
-                        401 -> "HTTP 401 (No autorizado)"
-                        403 -> "HTTP 403 (Bloqueado / Token vencido)"
-                        404 -> "HTTP 404 (Canal no encontrado)"
-                        458, 459 -> "HTTP ${cause.responseCode} (Límite de conexiones)"
-                        in 500..599 -> "HTTP ${cause.responseCode} (Error del servidor IPTV)"
-                        else -> "HTTP ${cause.responseCode}"
+                        401 -> "$httpTag — No autorizado"
+                        403 -> "$httpTag — Bloqueado o token vencido"
+                        404 -> "$httpTag — Stream no encontrado"
+                        458, 459 -> "$httpTag — Límite de conexiones"
+                        in 500..599 -> "$httpTag — Error del servidor IPTV"
+                        else -> httpTag
                     }
                 }
-                is SocketTimeoutException -> return "Timeout (Servidor lento o sin respuesta)"
-                is UnknownHostException -> return "DNS / Servidor no disponible"
-                is SSLException -> return "Error SSL / Certificado"
+                is SocketTimeoutException -> return "Timeout 15s (Servidor sin respuesta) $exactTag"
+                is UnknownHostException -> return "DNS / Servidor no disponible $exactTag"
+                is SSLException -> return "Error SSL / Certificado $exactTag"
             }
             cause = cause.cause
         }
@@ -291,18 +311,18 @@ object StreamPlayerHttp {
         return when (error.errorCode) {
             PlaybackException.ERROR_CODE_DECODING_FAILED,
             PlaybackException.ERROR_CODE_DECODER_INIT_FAILED,
-            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "Error de códec (prueba botón Externo)"
+            PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED -> "Error de códec $exactTag"
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
             PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED,
             PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED,
-            PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> "Formato de stream inválido o caído"
-            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "Sin conexión con el servidor"
-            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Timeout de red"
-            PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> "Sincronizando ventana en vivo..."
+            PlaybackException.ERROR_CODE_PARSING_MANIFEST_UNSUPPORTED -> "Formato de stream inválido o caído $exactTag"
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED -> "Sin conexión con el servidor $exactTag"
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> "Timeout de red $exactTag"
+            PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW -> "Sincronizando ventana en vivo $exactTag"
             else -> {
                 val rootCause = error.cause
-                if (rootCause is IOException) "Error de red (${rootCause.javaClass.simpleName})"
-                else "Código ${error.errorCodeName}"
+                if (rootCause is IOException) "Error de red (${rootCause.javaClass.simpleName}) $exactTag"
+                else "Error de reproducción $exactTag"
             }
         }
     }

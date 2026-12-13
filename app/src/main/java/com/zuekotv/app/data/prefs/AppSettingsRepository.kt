@@ -226,14 +226,25 @@ class AppSettingsRepository(private val context: Context) {
         val subBg = runCatching { SubtitleBgOption.valueOf(subBgName) }
             .getOrDefault(SubtitleBgOption.DARK)
 
+        val rawCustomWallpaperPath = prefs[Keys.CUSTOM_WALLPAPER]?.trim().orEmpty()
         val defaultPreset = defaultWallpaperPresetForDevice(isTvEffective)
         val presetName = if (isTvEffective) {
-            prefs[Keys.PRESET_WALLPAPER_TV] ?: defaultPreset.name
+            prefs[Keys.PRESET_WALLPAPER_TV] ?: prefs[Keys.PRESET_WALLPAPER] ?: defaultPreset.name
         } else {
-            prefs[Keys.PRESET_WALLPAPER] ?: defaultPreset.name
+            prefs[Keys.PRESET_WALLPAPER] ?: prefs[Keys.PRESET_WALLPAPER_TV] ?: defaultPreset.name
         }
-        val preset = runCatching { PresetWallpaper.valueOf(presetName) }
+        val parsedPreset = runCatching { PresetWallpaper.valueOf(presetName) }
             .getOrDefault(defaultPreset)
+        val preset = if (
+            rawCustomWallpaperPath.isNotBlank() &&
+            (parsedPreset == PresetWallpaper.CUSTOM_IMAGE ||
+                prefs[Keys.PRESET_WALLPAPER] == PresetWallpaper.CUSTOM_IMAGE.name ||
+                prefs[Keys.PRESET_WALLPAPER_TV] == PresetWallpaper.CUSTOM_IMAGE.name)
+        ) {
+            PresetWallpaper.CUSTOM_IMAGE
+        } else {
+            parsedPreset
+        }
 
         val randomEnabled = if (isTvEffective) {
             prefs[Keys.RANDOM_WALLPAPER_ENABLED_TV] ?: defaultRandomRotationForDevice(true)
@@ -573,13 +584,17 @@ class AppSettingsRepository(private val context: Context) {
         rawPath: String,
         blurredPath: String,
         timestamp: Long = System.currentTimeMillis(),
-        keepRandomMode: Boolean = false
+        keepRandomMode: Boolean = false,
+        setGlobalPriority: Boolean = true
     ) {
         context.dataStore.edit {
             it[Keys.CUSTOM_WALLPAPER] = rawPath
             it[Keys.CUSTOM_BLURRED] = blurredPath
             it[Keys.PRESET_WALLPAPER] = PresetWallpaper.CUSTOM_IMAGE.name
             it[Keys.PRESET_WALLPAPER_TV] = PresetWallpaper.CUSTOM_IMAGE.name
+            if (setGlobalPriority) {
+                it[Keys.USE_GLOBAL_FIXED_WALLPAPER] = true
+            }
             if (!keepRandomMode) {
                 it[Keys.RANDOM_WALLPAPER_ENABLED] = false
                 it[Keys.RANDOM_WALLPAPER_ENABLED_TV] = false
@@ -592,6 +607,8 @@ class AppSettingsRepository(private val context: Context) {
         context.dataStore.edit {
             it[Keys.CUSTOM_WALLPAPER] = ""
             it[Keys.CUSTOM_BLURRED] = ""
+            it[Keys.USE_GLOBAL_FIXED_WALLPAPER] = false
+            it[Keys.PER_STYLE_WALLPAPER_BINDINGS] = ""
             it[Keys.PRESET_WALLPAPER] = PresetWallpaper.COSMIC_NEBULA.name
             it[Keys.PRESET_WALLPAPER_TV] = PresetWallpaper.COSMIC_NEBULA.name
             it[Keys.WALLPAPER_TIMESTAMP] = System.currentTimeMillis()

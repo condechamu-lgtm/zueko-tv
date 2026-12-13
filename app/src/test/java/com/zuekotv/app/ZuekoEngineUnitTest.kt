@@ -140,7 +140,7 @@ class ZuekoEngineUnitTest {
             rawUrl = "http://iptv.example.com/movie/1001.mp4",
             configuredUserAgent = "ZuekoTV/1.0 (Linux; Android; ExoPlayer)"
         )
-        assertEquals("IPTVSmartersPro", fallbackSpec.userAgent)
+        assertEquals("VLC/3.0.18 LibVLC/3.0.18", fallbackSpec.userAgent)
     }
 
     @Test
@@ -1347,8 +1347,8 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(20, BuildConfig.VERSION_CODE)
-        assertEquals("1.4.1", BuildConfig.VERSION_NAME)
+        assertEquals(21, BuildConfig.VERSION_CODE)
+        assertEquals("1.4.2", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
             ?: java.io.File("app/signing/zueko-fixed.jks")
@@ -2803,6 +2803,213 @@ class ZuekoEngineUnitTest {
         val rot270 = wm.computeExifTransform(android.media.ExifInterface.ORIENTATION_ROTATE_270)
         assertEquals(270f, rot270.rotationDegrees, 0.001f)
         assertTrue(rot270.swapsDimensions)
+    }
+
+    // --- v1.4.2 PRO: Real `group-title` M3U Folders + Neon Spheres Tab Separation, VLC/3.0.18 15s HTTP & TV Root Wallpaper Priority ---
+
+    @Test
+    fun v142_m3uRealGroupTitleFolders_neonSpheresGrouping_andStrictUserListTabSeparation() = runBlocking {
+        val sampleUserM3u = """
+            #EXTM3U
+            #EXTINF:-1 tvg-logo="http://img/wsp.png" group-title="Deportes Premium 2026",Win Sports + FHD
+            http://panel.privado.tv:8080/live/juan/clave123/4401.ts
+            #EXTINF:-1 group-title='Noticias, Internacional',CNN en Español, Señal Principal
+            http://panel.privado.tv:8080/juan/clave123/4402
+            #EXTINF:-1 group-title="Estrenos",Gladiador II (2025)
+            http://panel.privado.tv:8080/movie/juan/clave123/8801.mkv
+            #EXTINF:-1 group-title="Películas 2026",Avatar: Fuego y Ceniza (2026)
+            http://panel.privado.tv:8080/movie/juan/clave123/8802.mp4
+            #EXTINF:-1 group-title="Películas 2025",Misión: Imposible, Sentencia Final (2025)
+            http://panel.privado.tv:8080/movie/juan/clave123/8803.mp4
+            #EXTINF:-1 group-title="Series 2026",The Last of Us S02 E01
+            http://panel.privado.tv:8080/series/juan/clave123/9901.mkv
+        """.trimIndent()
+
+        val parsed = ArrayList<MediaItemEntity>()
+        M3uStreamingParser.parseStreamInBatches(
+            inputStream = ByteArrayInputStream(sampleUserM3u.toByteArray(Charsets.UTF_8)),
+            sourceId = 42L,
+            defaultUserAgent = com.zuekotv.app.data.model.UserAgentPreset.DEFAULT.agentString,
+            existingFavorites = emptySet(),
+            existingDeadKeys = emptySet(),
+            batchSize = 50
+        ) { batch ->
+            parsed.addAll(batch)
+        }
+
+        assertEquals(6, parsed.size)
+        // Exact group-title strings preserved intact without overwriting with fixed genres
+        assertEquals("Deportes Premium 2026", parsed[0].category)
+        assertEquals("Noticias, Internacional", parsed[1].category)
+        assertEquals("CNN en Español, Señal Principal", parsed[1].title)
+        assertEquals("Estrenos", parsed[2].category)
+        assertEquals("Películas 2026", parsed[3].category)
+        assertEquals("Películas 2025", parsed[4].category)
+        assertTrue(parsed[4].title.contains("Misión: Imposible, Sentencia Final"))
+        assertEquals("Series 2026", parsed[5].category)
+
+        // Dynamic folder chips ("Todas" + exact group-title folders in playlist order)
+        val engine = com.zuekotv.app.ui.screens.M3uFolderGroupingEngine
+        val movieEntries = engine.fromMediaItems(parsed.filter { it.mediaType == MediaType.MOVIE })
+        val chips = engine.buildDynamicFolderChips(movieEntries)
+        assertEquals(
+            listOf(
+                "Todas" to 3,
+                "Estrenos" to 1,
+                "Películas 2026" to 1,
+                "Películas 2025" to 1
+            ),
+            chips
+        )
+
+        val allMovieRows = engine.buildFolderRows(movieEntries, selectedFolder = "Todas", searchQuery = "")
+        assertEquals(listOf("Estrenos", "Películas 2026", "Películas 2025"), allMovieRows.map { it.folderName })
+
+        val filtered2026 = engine.buildFolderRows(movieEntries, selectedFolder = "Películas 2026", searchQuery = "")
+        assertEquals(1, filtered2026.size)
+        assertEquals("Películas 2026", filtered2026.first().folderName)
+        assertTrue(filtered2026.first().items.first().title.contains("Avatar"))
+
+        // Strict tab separation: user-added LIVE_TV (e.g. 2162 channels), MOVIES_M3U, and SERIES_M3U hide default public rows
+        assertTrue(
+            engine.shouldHideDefaultPublicIptvRows(
+                subFilter = com.zuekotv.app.data.model.M3uExclusiveSubFilter.LIVE_TV,
+                userM3uSourceCount = 1,
+                userLiveChannelCount = 2162
+            )
+        )
+        assertTrue(
+            engine.shouldHideDefaultPublicIptvRows(
+                subFilter = com.zuekotv.app.data.model.M3uExclusiveSubFilter.MOVIES_M3U,
+                userM3uSourceCount = 1,
+                userLiveChannelCount = 0
+            )
+        )
+        assertTrue(
+            engine.shouldHideDefaultPublicIptvRows(
+                subFilter = com.zuekotv.app.data.model.M3uExclusiveSubFilter.SERIES_M3U,
+                userM3uSourceCount = 1,
+                userLiveChannelCount = 0
+            )
+        )
+        assertFalse(
+            engine.shouldHideDefaultPublicIptvRows(
+                subFilter = com.zuekotv.app.data.model.M3uExclusiveSubFilter.TV_COLOMBIA,
+                userM3uSourceCount = 1,
+                userLiveChannelCount = 2162
+            )
+        )
+    }
+
+    @Test
+    fun v142_privateM3uPlayback_vlc3018DefaultUserAgent_15sTimeouts_andExactErrorCodes() {
+        val http = com.zuekotv.app.util.StreamPlayerHttp
+        assertEquals("VLC/3.0.18 LibVLC/3.0.18", http.DEFAULT_IPTV_USER_AGENT)
+        assertEquals("VLC/3.0.18 LibVLC/3.0.18", com.zuekotv.app.data.model.UserAgentPreset.DEFAULT.agentString)
+        assertEquals(15_000, http.DEFAULT_HTTP_TIMEOUT_MS)
+
+        // When #EXTVLCOPT does not define a UA (or legacy IPTVSmartersPro was stored in Room), default to VLC/3.0.18 LibVLC/3.0.18
+        val defaultSpec = http.parseStreamSpec(
+            rawUrl = "http://iptv.private.net:8080/live/user/pass/2162.ts",
+            configuredUserAgent = "IPTVSmartersPro"
+        )
+        assertEquals("http://iptv.private.net:8080/live/user/pass/2162.ts", defaultSpec.cleanUrl)
+        assertEquals("VLC/3.0.18 LibVLC/3.0.18", defaultSpec.userAgent)
+        assertEquals("VLC/3.0.18 LibVLC/3.0.18", defaultSpec.headers["User-Agent"])
+
+        // When #EXTVLCOPT or inline pipe defines a custom UA & Referer, preserve it intact
+        val customVlcOptHeaders = http.parseExtVlcOptHeaders(
+            listOf(
+                "#EXTVLCOPT:http-user-agent=CustomPanelPlayer/4.2",
+                "#EXTVLCOPT:http-referrer=http://portal.private.net/"
+            )
+        )
+        val customSpec = http.parseStreamSpec(
+            rawUrl = "http://iptv.private.net:8080/user/pass/9910",
+            configuredUserAgent = null,
+            extraHeaders = customVlcOptHeaders
+        )
+        assertEquals("CustomPanelPlayer/4.2", customSpec.userAgent)
+        assertEquals("http://portal.private.net/", customSpec.headers["Referer"])
+
+        // Exact error code tags for on-screen display
+        assertEquals(
+            "HTTP 403 [ERROR_CODE_IO_BAD_HTTP_STATUS #2004]",
+            http.formatExactErrorCodeTag("ERROR_CODE_IO_BAD_HTTP_STATUS", 2004, 403)
+        )
+        assertEquals(
+            "[ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED #3003]",
+            http.formatExactErrorCodeTag("ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED", 3003, null)
+        )
+    }
+
+    @Test
+    fun v142_androidTvRootWallpaperPriority_originalBytesInWallpapersDir_andFitMode() {
+        val wm = com.zuekotv.app.util.WallpaperCacheManager
+        assertEquals("wallpapers", wm.WALLPAPERS_DIR)
+
+        // 1. Original bytes saved verbatim in wallpapers/ without recompressing or cropping
+        val tempRoot = kotlin.io.path.createTempDirectory("zueko_v142_wallpapers_test").toFile()
+        try {
+            val wallpapersDir = java.io.File(tempRoot, wm.WALLPAPERS_DIR)
+            // Construct synthetic PNG header + high-entropy payload bytes
+            val originalBytes = byteArrayOf(
+                0x89.toByte(), 'P'.code.toByte(), 'N'.code.toByte(), 'G'.code.toByte(),
+                0x0D, 0x0A, 0x1A, 0x0A, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x7F
+            )
+            val savedFile = wm.saveOriginalWallpaperBytesToDir(
+                wallpapersDir = wallpapersDir,
+                bytes = originalBytes,
+                timestampMs = 1797200000123L
+            )
+            assertTrue(savedFile.exists())
+            assertEquals("wallpapers", savedFile.parentFile?.name)
+            assertEquals("wallpaper_1797200000123.png", savedFile.name)
+            org.junit.Assert.assertArrayEquals(originalBytes, savedFile.readBytes())
+
+            // 2. Android TV root wallpaper gives custom photo absolute priority even when useGlobalFixedWallpaper == false
+            val tvSettings = com.zuekotv.app.data.prefs.AppSettingsState(
+                deviceUiMode = com.zuekotv.app.data.model.DeviceUiMode.TV,
+                presetWallpaper = com.zuekotv.app.data.model.PresetWallpaper.CUSTOM_IMAGE,
+                customWallpaperPath = savedFile.absolutePath,
+                wallpaperTimestamp = 1797200000123L,
+                useGlobalFixedWallpaper = false,
+                perStyleWallpaperBindingsJson = ""
+            )
+
+            for (style in com.zuekotv.app.data.model.WallpaperVisualStyle.entries) {
+                val spec = com.zuekotv.app.ui.components.resolveEffectiveBackgroundVisualSpec(tvSettings, style)
+                assertFalse("Custom wallpaper must override default cosmic canvas on TV for $style", spec.useStyleDefaultCanvas)
+                assertEquals(com.zuekotv.app.data.model.PresetWallpaper.CUSTOM_IMAGE, spec.preset)
+                assertEquals(savedFile.absolutePath, spec.customPath)
+                assertEquals(1797200000123L, spec.customTimestamp)
+                assertEquals(
+                    "GLOBAL_CUSTOM_IMAGE",
+                    com.zuekotv.app.ui.components.resolveTransformScopeKey(tvSettings, style)
+                )
+            }
+
+            // 3. Modo: Ajustar (WallpaperFitMode.FIT) persists cleanly under GLOBAL_CUSTOM_IMAGE scope
+            val fitTransform = com.zuekotv.app.data.model.WallpaperTransformConfig(
+                fitMode = com.zuekotv.app.data.model.WallpaperFitMode.FIT,
+                zoom = 1.0f,
+                veilDarkness = 0.35f
+            )
+            val withFit = tvSettings.copy(
+                wallpaperTransformsJson = com.zuekotv.app.data.model.WallpaperTransformConfig.encodeMap(
+                    mapOf("GLOBAL_CUSTOM_IMAGE" to fitTransform)
+                )
+            )
+            val resolvedCfg = withFit.resolveTransformForKey(
+                com.zuekotv.app.ui.components.resolveTransformScopeKey(
+                    withFit,
+                    com.zuekotv.app.data.model.WallpaperVisualStyle.ORBIT_INFINITE
+                )
+            )
+            assertEquals(com.zuekotv.app.data.model.WallpaperFitMode.FIT, resolvedCfg.fitMode)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 }
 

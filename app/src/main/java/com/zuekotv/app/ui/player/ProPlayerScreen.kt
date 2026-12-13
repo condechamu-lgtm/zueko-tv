@@ -831,7 +831,7 @@ fun ProPlayerScreen(
                 runCatching {
                     val reason = StreamPlayerHttp.describePlaybackError(error)
                     lastTechnicalReason = reason
-                    if (reconnectAttempt < 5) {
+                    if (reconnectAttempt < 3) {
                         reconnectAttempt += 1
                     } else {
                         fatalStreamError = reason
@@ -905,19 +905,17 @@ fun ProPlayerScreen(
         }
     }
 
-    // Smart Multi-Stage Auto-Reconnect (alternating HlsMediaSource <-> ProgressiveMediaSource + VLC UA)
+    // Fast 3-Stage Smart Auto-Recovery (1: FORCE_HLS -> 2: FORCE_PROGRESSIVE_TS -> 3: Permissive SSL Fallback)
     LaunchedEffect(reconnectAttempt, request.streamKey, request.activeStreamIndex) {
-        if (reconnectAttempt in 1..5) {
-            delay(reconnectAttempt * 1_400L)
+        if (reconnectAttempt in 1..3) {
+            delay(reconnectAttempt * 450L)
             runCatching {
                 if (!effectiveController.isCurrentActivePlayer(primaryPlayer)) return@runCatching
                 val resumePos = primaryPlayer.currentPosition
                 val stage = when (reconnectAttempt) {
                     1 -> SourceFallbackStage.FORCE_HLS
                     2 -> SourceFallbackStage.FORCE_PROGRESSIVE_TS
-                    3 -> SourceFallbackStage.FORCE_DEFAULT_HTTP_CROSS_PROTOCOL
-                    4 -> SourceFallbackStage.FORCE_HLS
-                    else -> SourceFallbackStage.FORCE_PROGRESSIVE_TS
+                    else -> SourceFallbackStage.FORCE_DEFAULT_HTTP_CROSS_PROTOCOL
                 }
                 val tryVlcUa = reconnectAttempt >= 2
                 val negClipUs = SubtitleSyncHelper.computeNegativeClipUs(subtitleSyncOffsetMs)
@@ -1634,7 +1632,7 @@ fun ProPlayerScreen(
                         Column {
                             Text(
                                 text = if (reconnectAttempt > 0) {
-                                    "Reconectando señal ($reconnectAttempt/5)..."
+                                    "Reconectando señal ($reconnectAttempt/3)..."
                                 } else {
                                     "Cargando stream..."
                                 },
@@ -1644,7 +1642,7 @@ fun ProPlayerScreen(
                             )
                             if (reconnectAttempt > 0 && lastTechnicalReason.isNotBlank()) {
                                 Text(
-                                    text = "Motivo: $lastTechnicalReason",
+                                    text = "Código: $lastTechnicalReason",
                                     color = ZuekoAmber,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.Medium
@@ -1683,22 +1681,22 @@ fun ProPlayerScreen(
                 modifier = Modifier
                     .align(Alignment.Center)
                     .padding(24.dp)
-                    .width(460.dp),
+                    .width(480.dp),
                 extraOpacityBoost = 0.50f
             ) {
                 Column(modifier = Modifier.padding(22.dp)) {
                     Text(
-                        text = "Señal interrumpida",
+                        text = "No se pudo reproducir el stream",
                         color = ZuekoRose,
                         fontWeight = FontWeight.Bold,
                         fontSize = 18.sp
                     )
                     Spacer(Modifier.height(6.dp))
                     Text(
-                        text = "Diagnóstico: ${fatalStreamError.orEmpty()}",
+                        text = "Código de error: ${fatalStreamError.orEmpty()}",
                         color = ZuekoAmber,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 13.sp
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 13.5.sp
                     )
                     Spacer(Modifier.height(16.dp))
                     FlowRow(

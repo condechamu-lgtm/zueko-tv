@@ -96,7 +96,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.io.File
 
-private data class BackgroundVisualSpec(
+internal data class BackgroundVisualSpec(
     val useStyleDefaultCanvas: Boolean,
     val activeStyle: com.zuekotv.app.data.model.WallpaperVisualStyle,
     val preset: PresetWallpaper,
@@ -106,8 +106,101 @@ private data class BackgroundVisualSpec(
 )
 
 /**
- * v1.4.0 PRO — Renders per-style default cosmic/Saturn/starfield GPU backgrounds OR custom/bundled images
- * transformed purely on GPU via `Modifier.applyGpuWallpaperTransform` (zero heavy blur on Android TV, 60 FPS).
+ * Resolves the effective root wallpaper for both Android TV and Mobile:
+ * Any active custom wallpaper (`customWallpaperPath` + `PresetWallpaper.CUSTOM_IMAGE`) takes absolute
+ * priority over the default cosmic/Saturn canvas unless the user explicitly bound `activeVisualStyle`
+ * to another source in Studio.
+ */
+internal fun resolveEffectiveBackgroundVisualSpec(
+    settings: AppSettingsState,
+    activeVisualStyle: com.zuekotv.app.data.model.WallpaperVisualStyle
+): BackgroundVisualSpec {
+    val hasActiveCustomPhoto = settings.customWallpaperPath.isNotBlank() &&
+        settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE
+
+    if (settings.useGlobalFixedWallpaper) {
+        return if (hasActiveCustomPhoto) {
+            BackgroundVisualSpec(
+                useStyleDefaultCanvas = false,
+                activeStyle = activeVisualStyle,
+                preset = PresetWallpaper.CUSTOM_IMAGE,
+                bundled = settings.bundledWallpaper,
+                customPath = settings.customWallpaperPath,
+                customTimestamp = settings.wallpaperTimestamp
+            )
+        } else {
+            BackgroundVisualSpec(
+                useStyleDefaultCanvas = settings.presetWallpaper != PresetWallpaper.BUNDLED_IMAGE &&
+                    settings.presetWallpaper != PresetWallpaper.PURE_OLED,
+                activeStyle = activeVisualStyle,
+                preset = settings.presetWallpaper,
+                bundled = settings.bundledWallpaper,
+                customPath = "",
+                customTimestamp = 0L
+            )
+        }
+    }
+
+    val explicitMap = com.zuekotv.app.data.model.StyleWallpaperBinding.decodeMap(settings.perStyleWallpaperBindingsJson)
+    val hasExplicitBindingForStyle = explicitMap.containsKey(activeVisualStyle)
+    val styleBinding = explicitMap[activeVisualStyle]
+        ?: com.zuekotv.app.data.model.StyleWallpaperBinding()
+
+    return when (styleBinding.sourceKind) {
+        com.zuekotv.app.data.model.StyleWallpaperSourceKind.CUSTOM_IMAGE -> {
+            val resolvedPath = styleBinding.customImagePath.ifBlank { settings.customWallpaperPath }
+            BackgroundVisualSpec(
+                useStyleDefaultCanvas = resolvedPath.isBlank(),
+                activeStyle = activeVisualStyle,
+                preset = if (resolvedPath.isNotBlank()) PresetWallpaper.CUSTOM_IMAGE else PresetWallpaper.COSMIC_NEBULA,
+                bundled = settings.bundledWallpaper,
+                customPath = resolvedPath,
+                customTimestamp = settings.wallpaperTimestamp
+            )
+        }
+
+        com.zuekotv.app.data.model.StyleWallpaperSourceKind.BUNDLED_WEBP -> {
+            val chosen = runCatching {
+                BundledWallpaper.valueOf(styleBinding.bundledWallpaperName)
+            }.getOrDefault(settings.bundledWallpaper)
+            BackgroundVisualSpec(
+                useStyleDefaultCanvas = false,
+                activeStyle = activeVisualStyle,
+                preset = PresetWallpaper.BUNDLED_IMAGE,
+                bundled = chosen,
+                customPath = "",
+                customTimestamp = 0L
+            )
+        }
+
+        com.zuekotv.app.data.model.StyleWallpaperSourceKind.STYLE_DEFAULT -> {
+            if (hasActiveCustomPhoto && !hasExplicitBindingForStyle) {
+                BackgroundVisualSpec(
+                    useStyleDefaultCanvas = false,
+                    activeStyle = activeVisualStyle,
+                    preset = PresetWallpaper.CUSTOM_IMAGE,
+                    bundled = settings.bundledWallpaper,
+                    customPath = settings.customWallpaperPath,
+                    customTimestamp = settings.wallpaperTimestamp
+                )
+            } else {
+                BackgroundVisualSpec(
+                    useStyleDefaultCanvas = true,
+                    activeStyle = activeVisualStyle,
+                    preset = PresetWallpaper.COSMIC_NEBULA,
+                    bundled = settings.bundledWallpaper,
+                    customPath = "",
+                    customTimestamp = 0L
+                )
+            }
+        }
+    }
+}
+
+/**
+ * v1.4.2 PRO — Unified Root Background for Android TV (`isTv`) & Mobile:
+ * - Custom wallpaper has absolute priority over the default cosmic canvas whenever active.
+ * - Loaded via Coil at `Size.ORIGINAL` with `timestamp` cache-busting and zero cropping when `Modo: Ajustar` (`ContentScale.Fit`) is active.
  */
 @Composable
 fun CosmicBackgroundLayer(
@@ -120,12 +213,10 @@ fun CosmicBackgroundLayer(
     val blurFraction = settings.backgroundBlur.coerceIn(0f, 1f)
     val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
 
-    val styleBinding = remember(activeVisualStyle, settings.perStyleWallpaperBindingsJson) {
-        settings.resolveBindingForStyle(activeVisualStyle)
-    }
     val scopeKey = remember(
         settings.useGlobalFixedWallpaper,
         settings.presetWallpaper,
+        settings.customWallpaperPath,
         activeVisualStyle,
         settings.perStyleWallpaperBindingsJson
     ) {
@@ -144,59 +235,13 @@ fun CosmicBackgroundLayer(
     val targetSpec = remember(
         settings.useGlobalFixedWallpaper,
         activeVisualStyle,
-        styleBinding,
+        settings.perStyleWallpaperBindingsJson,
         settings.presetWallpaper,
         settings.bundledWallpaper,
         settings.customWallpaperPath,
         settings.wallpaperTimestamp
     ) {
-        if (!settings.useGlobalFixedWallpaper) {
-            when (styleBinding.sourceKind) {
-                com.zuekotv.app.data.model.StyleWallpaperSourceKind.STYLE_DEFAULT -> {
-                    BackgroundVisualSpec(
-                        useStyleDefaultCanvas = true,
-                        activeStyle = activeVisualStyle,
-                        preset = PresetWallpaper.COSMIC_NEBULA,
-                        bundled = settings.bundledWallpaper,
-                        customPath = "",
-                        customTimestamp = 0L
-                    )
-                }
-                com.zuekotv.app.data.model.StyleWallpaperSourceKind.BUNDLED_WEBP -> {
-                    val chosen = runCatching {
-                        BundledWallpaper.valueOf(styleBinding.bundledWallpaperName)
-                    }.getOrDefault(settings.bundledWallpaper)
-                    BackgroundVisualSpec(
-                        useStyleDefaultCanvas = false,
-                        activeStyle = activeVisualStyle,
-                        preset = PresetWallpaper.BUNDLED_IMAGE,
-                        bundled = chosen,
-                        customPath = "",
-                        customTimestamp = 0L
-                    )
-                }
-                com.zuekotv.app.data.model.StyleWallpaperSourceKind.CUSTOM_IMAGE -> {
-                    val resolvedPath = styleBinding.customImagePath.ifBlank { settings.customWallpaperPath }
-                    BackgroundVisualSpec(
-                        useStyleDefaultCanvas = resolvedPath.isBlank(),
-                        activeStyle = activeVisualStyle,
-                        preset = if (resolvedPath.isNotBlank()) PresetWallpaper.CUSTOM_IMAGE else PresetWallpaper.COSMIC_NEBULA,
-                        bundled = settings.bundledWallpaper,
-                        customPath = resolvedPath,
-                        customTimestamp = settings.wallpaperTimestamp
-                    )
-                }
-            }
-        } else {
-            BackgroundVisualSpec(
-                useStyleDefaultCanvas = false,
-                activeStyle = activeVisualStyle,
-                preset = settings.presetWallpaper,
-                bundled = settings.bundledWallpaper,
-                customPath = settings.customWallpaperPath,
-                customTimestamp = if (settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE) settings.wallpaperTimestamp else 0L
-            )
-        }
+        resolveEffectiveBackgroundVisualSpec(settings, activeVisualStyle)
     }
 
     val contentScale = if (transformConfig.fitMode == com.zuekotv.app.data.model.WallpaperFitMode.FIT) {
@@ -208,7 +253,7 @@ fun CosmicBackgroundLayer(
     Box(modifier = modifier.fillMaxSize().background(ZuekoSpaceDark)) {
         val renderBackgroundSpec: @Composable (BackgroundVisualSpec) -> Unit = { spec ->
             val sharpFile = remember(spec.customPath, spec.customTimestamp) {
-                spec.customPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+                spec.customPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
             }
 
             Box(
@@ -217,6 +262,32 @@ fun CosmicBackgroundLayer(
                     .applyGpuWallpaperTransform(transformConfig)
             ) {
                 when {
+                    spec.preset == PresetWallpaper.CUSTOM_IMAGE && sharpFile != null -> {
+                        val cacheStamp = remember(sharpFile.absolutePath, spec.customTimestamp) {
+                            "${spec.customTimestamp}_${sharpFile.lastModified()}_${sharpFile.length()}"
+                        }
+                        val sharpReq = remember(sharpFile.absolutePath, cacheStamp) {
+                            ImageRequest.Builder(context)
+                                .data(sharpFile)
+                                .size(coil.size.Size.ORIGINAL)
+                                .precision(coil.size.Precision.EXACT)
+                                .bitmapConfig(Bitmap.Config.ARGB_8888)
+                                .allowRgb565(false)
+                                .allowHardware(true)
+                                .setParameter("wallpaper_ts", cacheStamp)
+                                .memoryCacheKey("wp_orig_${sharpFile.absolutePath}_$cacheStamp")
+                                .diskCacheKey("wp_orig_${sharpFile.absolutePath}_$cacheStamp")
+                                .crossfade(false)
+                                .build()
+                        }
+                        AsyncImage(
+                            model = sharpReq,
+                            contentDescription = null,
+                            contentScale = contentScale,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
                     spec.useStyleDefaultCanvas -> {
                         StyleDefaultCosmicCanvas(
                             style = spec.activeStyle,
@@ -240,31 +311,6 @@ fun CosmicBackgroundLayer(
                         }
                         AsyncImage(
                             model = bundledReq,
-                            contentDescription = null,
-                            contentScale = contentScale,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-
-                    spec.preset == PresetWallpaper.CUSTOM_IMAGE && sharpFile != null -> {
-                        val cacheStamp = remember(sharpFile.absolutePath, spec.customTimestamp) {
-                            sharpFile.lastModified().takeIf { it > 0L } ?: spec.customTimestamp
-                        }
-                        val sharpReq = remember(sharpFile.absolutePath, cacheStamp) {
-                            ImageRequest.Builder(context)
-                                .data(sharpFile)
-                                .size(coil.size.Size.ORIGINAL)
-                                .precision(coil.size.Precision.EXACT)
-                                .bitmapConfig(Bitmap.Config.ARGB_8888)
-                                .allowRgb565(false)
-                                .allowHardware(true)
-                                .memoryCacheKey("wp_sharp_orig_${sharpFile.name}_$cacheStamp")
-                                .diskCacheKey("wp_sharp_orig_${sharpFile.name}_$cacheStamp")
-                                .crossfade(false)
-                                .build()
-                        }
-                        AsyncImage(
-                            model = sharpReq,
                             contentDescription = null,
                             contentScale = contentScale,
                             modifier = Modifier.fillMaxSize()

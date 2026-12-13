@@ -1,8 +1,10 @@
 package com.zuekotv.app.ui.screens
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,19 +28,27 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
+import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -60,11 +70,18 @@ import com.zuekotv.app.data.live.IptvCountryFilter
 import com.zuekotv.app.data.live.IptvGenreFilter
 import com.zuekotv.app.data.live.MultiBlockChannel
 import com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine
+import com.zuekotv.app.data.local.MediaItemEntity
+import com.zuekotv.app.data.local.SeriesGroupSummary
+import com.zuekotv.app.data.local.WatchProgressEntity
+import com.zuekotv.app.data.model.M3uExclusiveSubFilter
+import com.zuekotv.app.data.model.MediaType
+import com.zuekotv.app.ui.viewmodel.ChannelEpgNowNext
 import com.zuekotv.app.ui.components.GlassButton
 import com.zuekotv.app.ui.components.GlassFilterChip
 import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.MediaArtwork
 import com.zuekotv.app.ui.components.SaturnOrbitLoader
+import com.zuekotv.app.ui.components.ZuekoIcons
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoAmber
 import com.zuekotv.app.ui.theme.ZuekoCyan
@@ -73,6 +90,7 @@ import com.zuekotv.app.ui.theme.ZuekoRose
 import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoViolet
+import kotlinx.coroutines.launch
 
 /**
  * v1.4.0 PRO — Image 5 EXCLUSIVE 3-Row Neon Spheres Interface for "Listas M3U (TV en Vivo)".
@@ -519,12 +537,12 @@ private fun NeonSphereChannelRow(
                                 scaleY = scale
                             }
                             .onFocusChanged { st ->
-                                isFocused = st.isFocused
-                                if (st.isFocused) {
+                                val f = st.isFocused || st.hasFocus
+                                isFocused = f
+                                if (f) {
                                     onChannelFocused(ch)
                                 }
                             }
-                            .focusable()
                             .clickable {
                                 onChannelFocused(ch)
                                 onChannelClicked(ch)
@@ -643,3 +661,878 @@ private fun NeonSphereChannelRow(
         }
     }
 }
+
+// ============================================================================================
+// v1.4.2 PRO — UNIFIED NEON SPHERES & REAL `group-title` FOLDERS FOR ALL USER-ADDED M3U TABS
+// (TV en Vivo, Películas M3U, Series M3U & Favoritos M3U — ZERO rectangular grids in M3U)
+// ============================================================================================
+
+data class M3uNeonSphereEntry(
+    val key: String,
+    val title: String,
+    val folderName: String,
+    val artworkUrl: String,
+    val badgeText: String,
+    val subtitleText: String,
+    val isFavorite: Boolean = false,
+    val mediaItem: MediaItemEntity? = null,
+    val seriesGroup: SeriesGroupSummary? = null
+)
+
+data class M3uNeonFolderRow(
+    val folderName: String,
+    val items: List<M3uNeonSphereEntry>,
+    val paletteIndex: Int
+)
+
+object M3uFolderGroupingEngine {
+    const val ALL_FOLDERS_CHIP = "Todas"
+
+    fun preserveFolderName(rawGroupTitle: String): String {
+        val trimmed = rawGroupTitle.trim()
+        return if (trimmed.isNotEmpty()) trimmed else "General"
+    }
+
+    fun shouldHideDefaultPublicIptvRows(
+        subFilter: M3uExclusiveSubFilter,
+        userM3uSourceCount: Int,
+        userLiveChannelCount: Int,
+        viewingDeadFolder: Boolean = false
+    ): Boolean {
+        if (viewingDeadFolder) return true
+        return when (subFilter) {
+            M3uExclusiveSubFilter.MOVIES_M3U,
+            M3uExclusiveSubFilter.SERIES_M3U,
+            M3uExclusiveSubFilter.FAVORITES_M3U -> true
+            M3uExclusiveSubFilter.LIVE_TV -> userM3uSourceCount > 0 || userLiveChannelCount > 0
+            M3uExclusiveSubFilter.TV_COLOMBIA -> false
+        }
+    }
+
+    fun fromMediaItems(
+        items: List<MediaItemEntity>,
+        epgMap: Map<String, ChannelEpgNowNext> = emptyMap()
+    ): List<M3uNeonSphereEntry> {
+        val out = ArrayList<M3uNeonSphereEntry>(items.size)
+        for (item in items) {
+            val clean = item.cleanTitle.ifBlank { item.title }
+            val folder = preserveFolderName(item.category)
+            val badge = when (item.mediaType) {
+                MediaType.LIVE -> "EN VIVO"
+                MediaType.MOVIE -> item.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
+                    ?: item.year.takeIf { it.isNotBlank() }
+                    ?: "VOD"
+                MediaType.SERIES -> "T${item.seasonNumber.coerceAtLeast(1)}E${item.episodeNumber.coerceAtLeast(1)}"
+            }
+            val sub = when (item.mediaType) {
+                MediaType.LIVE -> {
+                    val epgKey = item.epgChannelId.ifBlank { clean }.lowercase()
+                    val epgProg = (epgMap[epgKey] ?: epgMap[item.title.lowercase()])?.current?.title
+                    epgProg?.takeIf { it.isNotBlank() } ?: folder
+                }
+                else -> listOfNotNull(
+                    folder,
+                    item.year.takeIf { it.isNotBlank() },
+                    item.genre.takeIf { it.isNotBlank() && !it.equals(folder, ignoreCase = true) }
+                ).joinToString(" • ")
+            }
+            out.add(
+                M3uNeonSphereEntry(
+                    key = item.streamKey,
+                    title = clean,
+                    folderName = folder,
+                    artworkUrl = item.logoUrl,
+                    badgeText = badge,
+                    subtitleText = sub,
+                    isFavorite = item.isFavorite,
+                    mediaItem = item,
+                    seriesGroup = null
+                )
+            )
+        }
+        return out
+    }
+
+    fun fromSeriesGroups(groups: List<SeriesGroupSummary>): List<M3uNeonSphereEntry> {
+        val out = ArrayList<M3uNeonSphereEntry>(groups.size)
+        for (grp in groups) {
+            val folder = preserveFolderName(grp.category)
+            val badge = when {
+                grp.rating.isNotBlank() -> "★ ${grp.rating}"
+                grp.episodeCount > 1 -> "${grp.episodeCount} eps"
+                else -> "SERIE"
+            }
+            val sub = listOfNotNull(
+                folder,
+                "${grp.episodeCount} episodios",
+                grp.genre.takeIf { it.isNotBlank() && !it.equals(folder, ignoreCase = true) }
+            ).joinToString(" • ")
+            out.add(
+                M3uNeonSphereEntry(
+                    key = "series_${grp.representativeKey}_${grp.seriesName}",
+                    title = grp.seriesName,
+                    folderName = folder,
+                    artworkUrl = grp.posterUrl,
+                    badgeText = badge,
+                    subtitleText = sub,
+                    isFavorite = false,
+                    mediaItem = null,
+                    seriesGroup = grp
+                )
+            )
+        }
+        return out
+    }
+
+    /**
+     * Generates dynamic horizontal Folder Chips starting with `"Todas"` followed by each exact
+     * `group-title` in natural playlist order with its item count.
+     */
+    fun buildDynamicFolderChips(entries: List<M3uNeonSphereEntry>): List<Pair<String, Int>> {
+        if (entries.isEmpty()) return listOf(ALL_FOLDERS_CHIP to 0)
+        val counts = LinkedHashMap<String, Int>()
+        for (entry in entries) {
+            val folder = preserveFolderName(entry.folderName)
+            counts[folder] = (counts[folder] ?: 0) + 1
+        }
+        val chips = ArrayList<Pair<String, Int>>(counts.size + 1)
+        chips.add(ALL_FOLDERS_CHIP to entries.size)
+        for ((folder, count) in counts) {
+            chips.add(folder to count)
+        }
+        return chips
+    }
+
+    /**
+     * Filters by search query and active `group-title` chip, returning horizontal Neon Sphere rows
+     * grouped by exact `group-title` folder.
+     */
+    fun buildFolderRows(
+        entries: List<M3uNeonSphereEntry>,
+        selectedFolder: String,
+        searchQuery: String
+    ): List<M3uNeonFolderRow> {
+        val q = searchQuery.trim()
+        val searched = if (q.length < 2) {
+            entries
+        } else {
+            entries.filter {
+                it.title.contains(q, ignoreCase = true) ||
+                    it.folderName.contains(q, ignoreCase = true) ||
+                    it.subtitleText.contains(q, ignoreCase = true)
+            }
+        }
+        val filtered = if (selectedFolder.isBlank() || selectedFolder == ALL_FOLDERS_CHIP) {
+            searched
+        } else {
+            searched.filter { it.folderName == selectedFolder }
+        }
+        if (filtered.isEmpty()) return emptyList()
+
+        val grouped = LinkedHashMap<String, ArrayList<M3uNeonSphereEntry>>()
+        for (entry in filtered) {
+            grouped.getOrPut(entry.folderName) { ArrayList() }.add(entry)
+        }
+        val rows = ArrayList<M3uNeonFolderRow>(grouped.size)
+        var idx = 0
+        for ((folder, list) in grouped) {
+            rows.add(
+                M3uNeonFolderRow(
+                    folderName = folder,
+                    items = list,
+                    paletteIndex = idx++
+                )
+            )
+        }
+        return rows
+    }
+}
+
+private val FOLDER_NEON_PALETTES: List<Pair<Color, Color>> = listOf(
+    ZuekoCyan to ZuekoSky,
+    ZuekoViolet to ZuekoCyan,
+    ZuekoAmber to ZuekoViolet,
+    ZuekoEmerald to ZuekoCyan,
+    ZuekoSky to ZuekoAmber,
+    ZuekoRose to ZuekoViolet
+)
+
+@OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
+@Composable
+fun M3uAddedListNeonSpheresView(
+    entries: List<M3uNeonSphereEntry>,
+    searchQuery: String,
+    emptyMessage: String,
+    inDeadFolder: Boolean = false,
+    onAddM3uList: (() -> Unit)? = null,
+    onPrimaryAction: (M3uNeonSphereEntry) -> Unit,
+    onViewDetails: ((MediaItemEntity) -> Unit)? = null,
+    onToggleFavorite: ((MediaItemEntity) -> Unit)? = null,
+    onToggleDeadSignal: ((MediaItemEntity) -> Unit)? = null,
+    modifier: Modifier = Modifier
+) {
+    val isTv = LocalIsTvDevice.current
+
+    val folderChips = remember(entries) {
+        M3uFolderGroupingEngine.buildDynamicFolderChips(entries)
+    }
+
+    var selectedFolder by remember(entries.size, folderChips.size) {
+        mutableStateOf(M3uFolderGroupingEngine.ALL_FOLDERS_CHIP)
+    }
+
+    val safeSelectedFolder = remember(selectedFolder, folderChips) {
+        if (folderChips.any { it.first == selectedFolder }) selectedFolder
+        else M3uFolderGroupingEngine.ALL_FOLDERS_CHIP
+    }
+
+    val folderRows = remember(entries, safeSelectedFolder, searchQuery) {
+        M3uFolderGroupingEngine.buildFolderRows(
+            entries = entries,
+            selectedFolder = safeSelectedFolder,
+            searchQuery = searchQuery
+        )
+    }
+
+    val firstEntry = remember(folderRows) {
+        folderRows.firstOrNull()?.items?.firstOrNull()
+    }
+    var focusedEntry by remember(firstEntry?.key) {
+        mutableStateOf(firstEntry)
+    }
+    val activeFocused = focusedEntry ?: firstEntry
+
+    if (entries.isEmpty()) {
+        GlassPanel(
+            shape = RoundedCornerShape(22.dp),
+            modifier = modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(18.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = emptyMessage,
+                    color = ZuekoTextSecondary,
+                    fontSize = 13.5.sp,
+                    modifier = Modifier.weight(1f)
+                )
+                if (onAddM3uList != null && !inDeadFolder) {
+                    Spacer(Modifier.width(12.dp))
+                    GlassButton(
+                        text = "Añadir Lista M3U",
+                        icon = Icons.Default.Add,
+                        accent = true,
+                        onClick = onAddM3uList
+                    )
+                }
+            }
+        }
+        return
+    }
+
+    Column(
+        modifier = modifier.fillMaxSize(),
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 6.dp else 9.dp)
+    ) {
+        // 1. Dynamic Real `group-title` Folder Chips Bar ("Todas" + exact playlist group-title folders)
+        LazyRow(
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            contentPadding = PaddingValues(horizontal = 2.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .focusGroup()
+        ) {
+            items(
+                items = folderChips,
+                key = { (folder, _) -> "m3u_grp_chip_$folder" }
+            ) { (folder, count) ->
+                val chipBringIntoView = remember { BringIntoViewRequester() }
+                val scope = rememberCoroutineScope()
+                val label = if (folder == M3uFolderGroupingEngine.ALL_FOLDERS_CHIP) {
+                    "📁 Todas ($count)"
+                } else {
+                    "📁 $folder ($count)"
+                }
+                GlassFilterChip(
+                    label = label,
+                    selected = safeSelectedFolder == folder,
+                    modifier = Modifier
+                        .bringIntoViewRequester(chipBringIntoView)
+                        .onFocusChanged { st ->
+                            if (st.isFocused || st.hasFocus) {
+                                scope.launch { runCatching { chipBringIntoView.bringIntoView() } }
+                            }
+                        },
+                    onClick = { selectedFolder = folder }
+                )
+            }
+        }
+
+        // 2. Focused Neon Sphere Quick Action Deck
+        if (activeFocused != null) {
+            val item = activeFocused.mediaItem
+            val grp = activeFocused.seriesGroup
+            GlassPanel(
+                shape = RoundedCornerShape(22.dp),
+                extraOpacityBoost = 0.24f,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = if (isTv) 7.dp else 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(if (isTv) 48.dp else 54.dp)
+                            .clip(CircleShape)
+                            .background(Color(0xFF0A1026))
+                            .border(
+                                width = 2.dp,
+                                brush = Brush.sweepGradient(listOf(ZuekoCyan, ZuekoViolet, ZuekoAmber, ZuekoCyan)),
+                                shape = CircleShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        MediaArtwork(
+                            imageUrl = activeFocused.artworkUrl,
+                            title = activeFocused.title,
+                            contentScale = ContentScale.Crop,
+                            maxWidthPx = 180,
+                            maxHeightPx = 180,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .clip(CircleShape)
+                        )
+                    }
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = activeFocused.title,
+                                color = Color.White,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = if (isTv) 15.5.sp else 17.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(ZuekoCyan.copy(alpha = 0.16f))
+                                    .border(1.dp, ZuekoCyan.copy(alpha = 0.55f), RoundedCornerShape(50))
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "📁 ${activeFocused.folderName}",
+                                    color = ZuekoCyan,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                        Text(
+                            text = activeFocused.subtitleText,
+                            color = ZuekoTextSecondary,
+                            fontSize = 11.5.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        GlassButton(
+                            text = if (grp != null) "Ver episodios (${grp.episodeCount})" else "Reproducir",
+                            icon = Icons.Default.PlayArrow,
+                            accent = true,
+                            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                            onClick = { onPrimaryAction(activeFocused) }
+                        )
+                        if (item != null && item.mediaType == MediaType.MOVIE && onViewDetails != null) {
+                            GlassButton(
+                                text = "Ver ficha",
+                                icon = Icons.Default.Info,
+                                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                                onClick = { onViewDetails(item) }
+                            )
+                        }
+                        if (item != null && onToggleFavorite != null) {
+                            GlassButton(
+                                text = if (item.isFavorite) "Favorito ✓" else "Favorito",
+                                icon = if (item.isFavorite) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                accent = item.isFavorite,
+                                contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                                onClick = { onToggleFavorite(item) }
+                            )
+                        }
+                        if (item != null && item.mediaType == MediaType.LIVE && onToggleDeadSignal != null) {
+                            GlassButton(
+                                text = if (inDeadFolder) "Restaurar" else "Caído",
+                                icon = if (inDeadFolder) Icons.Default.Refresh else ZuekoIcons.SignalOff,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                onClick = { onToggleDeadSignal(item) }
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Folder-Grouped Horizontal Rows of Neon Spheres
+        if (folderRows.isEmpty()) {
+            GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "Sin resultados en \"$safeSelectedFolder\" para \"$searchQuery\".",
+                    color = ZuekoTextSecondary,
+                    modifier = Modifier.padding(18.dp)
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 14.dp),
+                contentPadding = PaddingValues(bottom = if (isTv) 28.dp else 88.dp)
+            ) {
+                items(
+                    items = folderRows,
+                    key = { row -> "m3u_sphere_folder_${row.folderName}" }
+                ) { row ->
+                    val (primaryNeon, secondaryNeon) = FOLDER_NEON_PALETTES[row.paletteIndex % FOLDER_NEON_PALETTES.size]
+                    M3uUserFolderNeonSpheresRow(
+                        folderName = row.folderName,
+                        items = row.items,
+                        primaryNeon = primaryNeon,
+                        secondaryNeon = secondaryNeon,
+                        activeFocusedKey = activeFocused?.key.orEmpty(),
+                        onSelectFolderOnly = {
+                            selectedFolder = if (safeSelectedFolder == row.folderName) {
+                                M3uFolderGroupingEngine.ALL_FOLDERS_CHIP
+                            } else {
+                                row.folderName
+                            }
+                        },
+                        onEntryFocused = { focusedEntry = it },
+                        onEntryClicked = { entry ->
+                            focusedEntry = entry
+                            onPrimaryAction(entry)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun M3uUserFolderNeonSpheresRow(
+    folderName: String,
+    items: List<M3uNeonSphereEntry>,
+    primaryNeon: Color,
+    secondaryNeon: Color,
+    activeFocusedKey: String,
+    onSelectFolderOnly: () -> Unit,
+    onEntryFocused: (M3uNeonSphereEntry) -> Unit,
+    onEntryClicked: (M3uNeonSphereEntry) -> Unit
+) {
+    val isTv = LocalIsTvDevice.current
+    val baseSize = if (isTv) 86.dp else 94.dp
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(5.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(8.dp)
+                    .clip(CircleShape)
+                    .background(primaryNeon)
+            )
+            Text(
+                text = folderName,
+                color = Color.White,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = if (isTv) 14.5.sp else 15.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "(${items.size})",
+                color = primaryNeon,
+                fontWeight = FontWeight.Bold,
+                fontSize = 11.5.sp,
+                modifier = Modifier.clickable { onSelectFolderOnly() }
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(if (isTv) 130.dp else 142.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val y = size.height * 0.44f
+                drawLine(
+                    brush = Brush.horizontalGradient(
+                        colors = listOf(
+                            Color.Transparent,
+                            primaryNeon.copy(alpha = 0.34f),
+                            secondaryNeon.copy(alpha = 0.34f),
+                            Color.Transparent
+                        )
+                    ),
+                    start = Offset(0f, y),
+                    end = Offset(size.width, y),
+                    strokeWidth = 2f
+                )
+            }
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 18.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.focusGroup()
+            ) {
+                itemsIndexed(
+                    items = items,
+                    key = { idx, entry -> "${entry.key}_$idx" }
+                ) { idx, entry ->
+                    var isFocused by remember { mutableStateOf(false) }
+                    val isExpanded = isFocused || entry.key == activeFocusedKey
+                    val scale by animateFloatAsState(
+                        targetValue = if (isFocused) 1.18f else if (entry.key == activeFocusedKey) 1.07f else 1.0f,
+                        animationSpec = tween(durationMillis = 150),
+                        label = "m3u_user_sphere_scale"
+                    )
+                    val rimA = if (idx % 2 == 0) primaryNeon else secondaryNeon
+                    val rimB = if (idx % 2 == 0) secondaryNeon else ZuekoViolet
+                    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+                    val scope = rememberCoroutineScope()
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .width(baseSize + 22.dp)
+                            .bringIntoViewRequester(bringIntoViewRequester)
+                            .zIndex(if (isFocused) 20f else 1f)
+                            .graphicsLayer {
+                                scaleX = scale
+                                scaleY = scale
+                            }
+                            .onFocusChanged { st ->
+                                val f = st.isFocused || st.hasFocus
+                                isFocused = f
+                                if (f) {
+                                    onEntryFocused(entry)
+                                    scope.launch { runCatching { bringIntoViewRequester.bringIntoView() } }
+                                }
+                            }
+                            .clickable {
+                                onEntryFocused(entry)
+                                onEntryClicked(entry)
+                            }
+                    ) {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier.size(baseSize + 14.dp)
+                        ) {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                val r = size.minDimension * 0.48f
+                                drawCircle(
+                                    brush = Brush.sweepGradient(
+                                        listOf(rimA, rimB, Color.White.copy(alpha = if (isExpanded) 0.92f else 0.3f), rimA)
+                                    ),
+                                    radius = r,
+                                    style = Stroke(width = if (isFocused) 3.4f else 1.5f)
+                                )
+                                if (isFocused) {
+                                    drawCircle(
+                                        brush = Brush.radialGradient(
+                                            colors = listOf(rimA.copy(alpha = 0.30f), Color.Transparent)
+                                        ),
+                                        radius = r * 1.12f
+                                    )
+                                }
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .size(baseSize - 4.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        Brush.radialGradient(
+                                            colors = listOf(Color(0xFF151E3D), Color(0xFF070B1A))
+                                        )
+                                    )
+                                    .border(
+                                        width = if (isFocused) 2.2.dp else 1.2.dp,
+                                        brush = Brush.linearGradient(listOf(rimA, rimB)),
+                                        shape = CircleShape
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                MediaArtwork(
+                                    imageUrl = entry.artworkUrl,
+                                    title = entry.title,
+                                    contentScale = ContentScale.Crop,
+                                    maxWidthPx = 220,
+                                    maxHeightPx = 220,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(
+                                            Brush.radialGradient(
+                                                colors = listOf(
+                                                    Color.Transparent,
+                                                    Color.Transparent,
+                                                    rimA.copy(alpha = 0.24f)
+                                                )
+                                            )
+                                        )
+                                )
+                            }
+
+                            if (entry.badgeText.isNotBlank()) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopEnd)
+                                        .clip(RoundedCornerShape(50))
+                                        .background(Color(0xE6080E22))
+                                        .border(1.dp, rimA, RoundedCornerShape(50))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp)
+                                ) {
+                                    Text(
+                                        text = entry.badgeText,
+                                        color = Color.White,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 8.sp,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            if (entry.isFavorite) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.TopStart)
+                                        .clip(CircleShape)
+                                        .background(Color(0xE6080E22))
+                                        .padding(3.dp)
+                                ) {
+                                    Text("★", color = ZuekoAmber, fontSize = 9.sp, fontWeight = FontWeight.ExtraBold)
+                                }
+                            }
+                        }
+
+                        Text(
+                            text = entry.title,
+                            color = if (isFocused) Color.White else Color.White.copy(alpha = 0.88f),
+                            fontWeight = if (isFocused) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Neon Spheres Series Episodes Browser inside `Series M3U` (seasons + circular episode spheres).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun M3uSeriesEpisodesNeonSpheresView(
+    group: SeriesGroupSummary,
+    localEpisodes: List<MediaItemEntity>,
+    watchProgressMap: Map<String, WatchProgressEntity>,
+    onBack: () -> Unit,
+    onPlayEpisode: (MediaItemEntity) -> Unit,
+    onToggleWatched: (MediaItemEntity, Boolean) -> Unit
+) {
+    BackHandler(onBack = onBack)
+    val isTv = LocalIsTvDevice.current
+
+    val playableEpisodes = remember(localEpisodes) {
+        localEpisodes.filter { it.streamUrl.isNotBlank() }
+    }
+    val seasons = remember(playableEpisodes) {
+        playableEpisodes.map { it.seasonNumber.coerceAtLeast(1) }.distinct().sorted()
+    }
+    var selectedSeason by remember(seasons) {
+        mutableIntStateOf(seasons.firstOrNull() ?: 1)
+    }
+
+    val seasonRows = remember(playableEpisodes, selectedSeason, seasons, watchProgressMap) {
+        val targetSeasons = if (seasons.size <= 3) seasons else listOf(selectedSeason)
+        targetSeasons.mapIndexed { idx, sNum ->
+            val eps = playableEpisodes.filter { it.seasonNumber.coerceAtLeast(1) == sNum }
+            val entries = eps.map { ep ->
+                val isWatched = watchProgressMap[ep.streamKey]?.isCompleted == true
+                val epLabel = "T${ep.seasonNumber.coerceAtLeast(1)}E${ep.episodeNumber.coerceAtLeast(1)}"
+                M3uNeonSphereEntry(
+                    key = ep.streamKey,
+                    title = "$epLabel • ${ep.title}",
+                    folderName = "Temporada $sNum",
+                    artworkUrl = ep.logoUrl.ifBlank { group.posterUrl },
+                    badgeText = if (isWatched) "✓ VISTO" else epLabel,
+                    subtitleText = "${group.seriesName} • Temporada $sNum Episodio ${ep.episodeNumber.coerceAtLeast(1)}",
+                    isFavorite = ep.isFavorite,
+                    mediaItem = ep
+                )
+            }
+            M3uNeonFolderRow(
+                folderName = "Temporada $sNum",
+                items = entries,
+                paletteIndex = idx
+            )
+        }.filter { it.items.isNotEmpty() }
+    }
+
+    val firstEpEntry = remember(seasonRows) { seasonRows.firstOrNull()?.items?.firstOrNull() }
+    var focusedEpEntry by remember(firstEpEntry?.key) { mutableStateOf(firstEpEntry) }
+    val activeEp = focusedEpEntry ?: firstEpEntry
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            GlassButton(
+                text = "Series M3U",
+                icon = Icons.AutoMirrored.Filled.ArrowBack,
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                onClick = onBack
+            )
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = group.seriesName,
+                    fontSize = 18.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = "📁 ${M3uFolderGroupingEngine.preserveFolderName(group.category)} • ${playableEpisodes.size} episodios",
+                    color = ZuekoCyan,
+                    fontSize = 11.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            if (activeEp?.mediaItem != null) {
+                val epItem = activeEp.mediaItem
+                val watched = watchProgressMap[epItem.streamKey]?.isCompleted == true
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    GlassButton(
+                        text = "Reproducir",
+                        icon = Icons.Default.PlayArrow,
+                        accent = true,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                        onClick = { onPlayEpisode(epItem) }
+                    )
+                    GlassButton(
+                        text = if (watched) "Visto ✓" else "Marcar visto",
+                        icon = Icons.Default.Check,
+                        accent = watched,
+                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 6.dp),
+                        onClick = { onToggleWatched(epItem, !watched) }
+                    )
+                }
+            }
+        }
+
+        if (seasons.size > 1) {
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.focusGroup()
+            ) {
+                items(seasons, key = { "m3u_ep_season_$it" }) { sNum ->
+                    GlassFilterChip(
+                        label = "Temporada $sNum",
+                        selected = selectedSeason == sNum,
+                        onClick = { selectedSeason = sNum }
+                    )
+                }
+            }
+        }
+
+        if (seasonRows.isEmpty()) {
+            GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = "No se encontraron episodios reproducibles para esta serie.",
+                    color = ZuekoTextSecondary,
+                    modifier = Modifier.padding(18.dp)
+                )
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 14.dp),
+                contentPadding = PaddingValues(bottom = 28.dp)
+            ) {
+                items(seasonRows, key = { "m3u_ep_row_${it.folderName}" }) { row ->
+                    val (primaryNeon, secondaryNeon) = FOLDER_NEON_PALETTES[row.paletteIndex % FOLDER_NEON_PALETTES.size]
+                    M3uUserFolderNeonSpheresRow(
+                        folderName = row.folderName,
+                        items = row.items,
+                        primaryNeon = primaryNeon,
+                        secondaryNeon = secondaryNeon,
+                        activeFocusedKey = activeEp?.key.orEmpty(),
+                        onSelectFolderOnly = {},
+                        onEntryFocused = { focusedEpEntry = it },
+                        onEntryClicked = { entry ->
+                            focusedEpEntry = entry
+                            entry.mediaItem?.let(onPlayEpisode)
+                        }
+                    )
+                }
+            }
+        }
+    }
+}
+

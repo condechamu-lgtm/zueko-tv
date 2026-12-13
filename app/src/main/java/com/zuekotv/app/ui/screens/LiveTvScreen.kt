@@ -161,7 +161,7 @@ fun LiveTvScreen(
     neonSpheresHubContent: (@Composable (searchQuery: String) -> Unit)? = null
 ) {
     if (m3uSubFilter == M3uExclusiveSubFilter.SERIES_M3U && activeM3uSeriesGroup != null) {
-        SeriesDetailView(
+        M3uSeriesEpisodesNeonSpheresView(
             group = activeM3uSeriesGroup,
             localEpisodes = activeM3uSeriesEpisodes,
             watchProgressMap = watchProgressMap,
@@ -172,74 +172,38 @@ fun LiveTvScreen(
         return
     }
 
+    LaunchedEffect(selectedCategory) {
+        if (selectedCategory.isNotEmpty()) {
+            onSelectCategory("")
+        }
+    }
+
     val isTv = LocalIsTvDevice.current
-    val config = LocalConfiguration.current
-    val canSplitScreen = isTv || config.screenWidthDp >= 640
-    val nowMs = remember(epgMap) { System.currentTimeMillis() }
-    val timeFmt = remember { SimpleDateFormat("HH:mm", Locale.getDefault()) }
 
     var showPlaylistManager by remember { mutableStateOf(false) }
     var showM3uSearch by remember { mutableStateOf(false) }
     var m3uSearchQuery by remember { mutableStateOf("") }
-    var useNeonSpheresHub by rememberSaveable { mutableStateOf(true) }
 
-    val categoryFolders = remember {
-        listOf(
-            null to "Todas",
-            SmartFolderKind.SPORTS to "Deportes",
-            SmartFolderKind.MOVIES_SERIES to "Cine",
-            SmartFolderKind.NEWS to "Noticias",
-            SmartFolderKind.KIDS to "Infantil",
-            SmartFolderKind.MUSIC to "Música"
+    val hideDefaultPublicIptvRows = remember(m3uSubFilter, m3uSources.size, channels.size, viewingDeadFolder) {
+        M3uFolderGroupingEngine.shouldHideDefaultPublicIptvRows(
+            subFilter = m3uSubFilter,
+            userM3uSourceCount = m3uSources.size,
+            userLiveChannelCount = channels.size,
+            viewingDeadFolder = viewingDeadFolder
         )
     }
 
-    val visibleChannels = remember(channels, selectedSmartFolder, recentStreamKeys, viewingDeadFolder, m3uSearchQuery) {
-        val byFolder = if (viewingDeadFolder || selectedSmartFolder == null || selectedSmartFolder == SmartFolderKind.ALL_LISTS) {
-            channels
-        } else {
-            channels.filter { SmartFolderClassifier.matchesSmartFolder(it, selectedSmartFolder, recentStreamKeys) }
-        }
-        val q = m3uSearchQuery.trim()
-        if (q.length < 2) byFolder
-        else byFolder.filter {
-            it.cleanTitle.contains(q, ignoreCase = true) ||
-                it.title.contains(q, ignoreCase = true) ||
-                it.category.contains(q, ignoreCase = true)
-        }
+    val liveSphereEntries = remember(channels, epgMap) {
+        M3uFolderGroupingEngine.fromMediaItems(channels, epgMap)
     }
-
-    val filteredM3uMovies = remember(m3uMovies, m3uSearchQuery) {
-        val q = m3uSearchQuery.trim()
-        if (q.length < 2) m3uMovies
-        else m3uMovies.filter {
-            it.cleanTitle.contains(q, ignoreCase = true) ||
-                it.title.contains(q, ignoreCase = true) ||
-                it.category.contains(q, ignoreCase = true)
-        }
+    val movieSphereEntries = remember(m3uMovies) {
+        M3uFolderGroupingEngine.fromMediaItems(m3uMovies)
     }
-
-    val filteredM3uSeries = remember(m3uSeriesGroups, m3uSearchQuery) {
-        val q = m3uSearchQuery.trim()
-        if (q.length < 2) m3uSeriesGroups
-        else m3uSeriesGroups.filter {
-            it.seriesName.contains(q, ignoreCase = true) ||
-                it.category.contains(q, ignoreCase = true)
-        }
+    val seriesSphereEntries = remember(m3uSeriesGroups) {
+        M3uFolderGroupingEngine.fromSeriesGroups(m3uSeriesGroups)
     }
-
-    val filteredM3uFavorites = remember(m3uFavorites, m3uSearchQuery) {
-        val q = m3uSearchQuery.trim()
-        if (q.length < 2) m3uFavorites
-        else m3uFavorites.filter {
-            it.cleanTitle.contains(q, ignoreCase = true) ||
-                it.title.contains(q, ignoreCase = true) ||
-                it.category.contains(q, ignoreCase = true)
-        }
-    }
-
-    var previewedZappingChannel by remember(visibleChannels) {
-        mutableStateOf(visibleChannels.firstOrNull())
+    val favoriteSphereEntries = remember(m3uFavorites, epgMap) {
+        M3uFolderGroupingEngine.fromMediaItems(m3uFavorites, epgMap)
     }
 
     Column(
@@ -252,7 +216,7 @@ fun LiveTvScreen(
         verticalArrangement = Arrangement.spacedBy(if (isTv) 5.dp else 9.dp)
     ) {
         if (isTv) {
-            // 1. Unified Single-Line 34.dp Filter & Quick-Actions Bar on Android TV (maximizes viewport for 3+ full rows)
+            // 1. Unified Single-Line 34.dp Filter & Quick-Actions Bar on Android TV (Esferas Neón Exclusivas)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -286,45 +250,9 @@ fun LiveTvScreen(
                             }
                         )
                     }
-
-                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !viewingDeadFolder && (!useNeonSpheresHub || neonSpheresHubContent == null)) {
-                        items(categoryFolders, key = { "tv_m3u_cat_fld_${it.first?.name ?: "ALL"}" }) { (kind, label) ->
-                            val isSel = (kind == null && (selectedSmartFolder == null || selectedSmartFolder == SmartFolderKind.ALL_LISTS) && selectedCategory.isEmpty()) ||
-                                (kind != null && selectedSmartFolder == kind)
-                            GlassFilterChip(
-                                label = "📁 $label",
-                                selected = isSel,
-                                onClick = {
-                                    onSelectCategory("")
-                                    onSelectSmartFolder(kind)
-                                }
-                            )
-                        }
-
-                        items(categories, key = { "tv_m3u_raw_cat_$it" }) { cat ->
-                            val locked = isCategoryLocked(cat)
-                            GlassFilterChip(
-                                label = cat,
-                                leadingTextBadge = if (locked) "🔒" else null,
-                                selected = selectedCategory == cat,
-                                onClick = {
-                                    onSelectSmartFolder(null)
-                                    onSelectCategory(if (selectedCategory == cat) "" else cat)
-                                }
-                            )
-                        }
-                    }
                 }
 
                 val tvBtnPad = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
-
-                if (neonSpheresHubContent != null && m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !viewingDeadFolder) {
-                    GlassFilterChip(
-                        label = if (useNeonSpheresHub) "🌐 Esferas 3 Filas" else "📋 Lista Clásica",
-                        selected = useNeonSpheresHub,
-                        onClick = { useNeonSpheresHub = !useNeonSpheresHub }
-                    )
-                }
 
                 GlassButton(
                     text = "Añadir Lista M3U",
@@ -340,7 +268,7 @@ fun LiveTvScreen(
                     onClick = { showPlaylistManager = !showPlaylistManager }
                 )
 
-                if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !useNeonSpheresHub && channels.isNotEmpty() && !viewingDeadFolder) {
+                if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && hideDefaultPublicIptvRows && channels.isNotEmpty() && !viewingDeadFolder) {
                     GlassFilterChip(
                         label = if (isCheckingDeadChannels) {
                             deadCheckProgressText.ifBlank { "🧹 Verificando..." }
@@ -360,19 +288,11 @@ fun LiveTvScreen(
                     )
                 }
 
-                if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !useNeonSpheresHub && visibleChannels.isNotEmpty()) {
+                if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && hideDefaultPublicIptvRows && channels.isNotEmpty()) {
                     GlassFilterChip(
                         label = "⚡ IA",
                         selected = false,
-                        onClick = { onSelectBestLiveUrlForTv(previewedZappingChannel ?: visibleChannels.firstOrNull()) }
-                    )
-                }
-
-                if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !useNeonSpheresHub) {
-                    InstantChannelViewSwitcher(
-                        currentMode = viewMode,
-                        allowSplit = canSplitScreen,
-                        onSelectMode = onSelectViewMode
+                        onClick = { onSelectBestLiveUrlForTv(channels.firstOrNull()) }
                     )
                 }
 
@@ -389,7 +309,7 @@ fun LiveTvScreen(
                 )
             }
         } else {
-            // Mobile Header: "Añadir Lista M3U" + Playlist Manager + Esferas 3 Filas + View Switcher + Internal M3U Search
+            // Mobile Header: "Añadir Lista M3U" + Playlist Manager + Internal M3U Search (Esferas Neón Exclusivas)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -412,10 +332,10 @@ fun LiveTvScreen(
                     Text(
                         text = when {
                             isCheckingDeadChannels || deadCheckProgressText.isNotBlank() -> deadCheckProgressText
-                            viewingDeadFolder -> "Canales ocultos sin respuesta — toca ↻ para restaurar"
-                            useNeonSpheresHub && neonSpheresHubContent != null && m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV ->
+                            viewingDeadFolder -> "Canales ocultos sin respuesta — toca Restaurar para reactivar"
+                            !hideDefaultPublicIptvRows && neonSpheresHubContent != null ->
                                 "🇨🇴 TV Colombia + 🌎 TV Latina + ⭐ TV Premium (Auto-actualizable 12h)"
-                            else -> "${m3uSources.size} listas • ${visibleChannels.size} TV • ${m3uMovies.size} Películas • ${m3uSeriesGroups.size} Series"
+                            else -> "${m3uSources.size} listas • ${channels.size} TV • ${m3uMovies.size} Películas • ${m3uSeriesGroups.size} Series"
                         },
                         fontSize = 11.5.sp,
                         color = if (isCheckingDeadChannels) ZuekoEmerald else ZuekoTextSecondary,
@@ -430,14 +350,6 @@ fun LiveTvScreen(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    if (neonSpheresHubContent != null && m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !viewingDeadFolder) {
-                        GlassFilterChip(
-                            label = if (useNeonSpheresHub) "🌐 Esferas 3 Filas" else "📋 Lista Clásica",
-                            selected = useNeonSpheresHub,
-                            onClick = { useNeonSpheresHub = !useNeonSpheresHub }
-                        )
-                    }
-
                     GlassButton(
                         text = "Añadir Lista M3U",
                         icon = Icons.Default.Add,
@@ -454,30 +366,13 @@ fun LiveTvScreen(
                         onClick = { showPlaylistManager = !showPlaylistManager }
                     )
 
-                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !useNeonSpheresHub && channels.isNotEmpty() && !viewingDeadFolder) {
+                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && hideDefaultPublicIptvRows && channels.isNotEmpty() && !viewingDeadFolder) {
                         GlassButton(
                             text = if (isCheckingDeadChannels) "Verificando..." else "🧹 Caídos",
                             icon = ZuekoIcons.SignalOff,
                             enabled = !isCheckingDeadChannels,
                             contentPadding = btnPad,
                             onClick = onCheckAndHideDeadChannels
-                        )
-                    }
-
-                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !useNeonSpheresHub && visibleChannels.isNotEmpty()) {
-                        GlassButton(
-                            text = "⚡ Mejor URL (IA)",
-                            icon = ZuekoIcons.SaturnOrb,
-                            contentPadding = btnPad,
-                            onClick = { onSelectBestLiveUrlForTv(previewedZappingChannel ?: visibleChannels.firstOrNull()) }
-                        )
-                    }
-
-                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !useNeonSpheresHub) {
-                        InstantChannelViewSwitcher(
-                            currentMode = viewMode,
-                            allowSplit = canSplitScreen,
-                            onSelectMode = onSelectViewMode
                         )
                     }
 
@@ -493,9 +388,9 @@ fun LiveTvScreen(
                         }
                     )
 
-                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV) {
+                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && (deadChannelCount > 0 || viewingDeadFolder)) {
                         GlassButton(
-                            text = if (viewingDeadFolder) "Activos" else if (deadChannelCount > 0) "Caídos ($deadChannelCount)" else "Caídos",
+                            text = if (viewingDeadFolder) "Activos" else "Caídos ($deadChannelCount)",
                             icon = if (viewingDeadFolder) Icons.Default.Refresh else ZuekoIcons.SignalOff,
                             accent = viewingDeadFolder,
                             contentPadding = btnPad,
@@ -540,7 +435,7 @@ fun LiveTvScreen(
 
                     if (m3uSources.isEmpty()) {
                         Text(
-                            text = "No tienes listas M3U guardadas. Pulsa '+ Añadir Lista M3U' arriba para cargar URL o archivo .m3u/.m3u8 con EPG opcional.",
+                            text = "No tienes listas M3U guardadas. Pulsa 'Añadir Lista M3U' arriba para cargar URL o archivo .m3u/.m3u8 con EPG opcional.",
                             color = ZuekoTextSecondary,
                             fontSize = 11.5.sp
                         )
@@ -654,7 +549,7 @@ fun LiveTvScreen(
             }
         }
 
-        // 2. Single-Line Exclusive M3U Sub-Filters + Category Folders on Mobile (on TV already merged into Row 1)
+        // 2. Single-Line Exclusive M3U Sub-Filters on Mobile (on TV already merged into Row 1)
         if (!isTv) {
             Row(
                 modifier = Modifier
@@ -687,348 +582,87 @@ fun LiveTvScreen(
                             }
                         )
                     }
-
-                    if (m3uSubFilter == M3uExclusiveSubFilter.LIVE_TV && !viewingDeadFolder && (!useNeonSpheresHub || neonSpheresHubContent == null)) {
-                        items(categoryFolders, key = { "m3u_cat_fld_${it.first?.name ?: "ALL"}" }) { (kind, label) ->
-                            val isSel = (kind == null && (selectedSmartFolder == null || selectedSmartFolder == SmartFolderKind.ALL_LISTS) && selectedCategory.isEmpty()) ||
-                                (kind != null && selectedSmartFolder == kind)
-                            GlassFilterChip(
-                                label = "📁 $label",
-                                selected = isSel,
-                                onClick = {
-                                    onSelectCategory("")
-                                    onSelectSmartFolder(kind)
-                                }
-                            )
-                        }
-
-                        items(categories, key = { "m3u_raw_cat_$it" }) { cat ->
-                            val locked = isCategoryLocked(cat)
-                            GlassFilterChip(
-                                label = cat,
-                                leadingTextBadge = if (locked) "🔒" else null,
-                                selected = selectedCategory == cat,
-                                onClick = {
-                                    onSelectSmartFolder(null)
-                                    onSelectCategory(if (selectedCategory == cat) "" else cat)
-                                }
-                            )
-                        }
-                    }
                 }
             }
         }
 
-        // 3. Exclusive M3U Content Body
+        // 3. Exclusive M3U Content Body — 100% Esferas Neón (ZERO rectangular grids, strict separation of user lists vs default rows)
         when (m3uSubFilter) {
             M3uExclusiveSubFilter.TV_COLOMBIA -> {
-                colombiaContent(m3uSearchQuery)
+                if (neonSpheresHubContent != null) {
+                    neonSpheresHubContent(m3uSearchQuery)
+                } else {
+                    colombiaContent(m3uSearchQuery)
+                }
             }
 
             M3uExclusiveSubFilter.MOVIES_M3U -> {
-                if (filteredM3uMovies.isEmpty()) {
-                    GlassPanel(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                        Text(
-                            text = if (m3uSearchQuery.isNotBlank()) {
-                                "Sin películas M3U que coincidan con \"$m3uSearchQuery\"."
-                            } else {
-                                "No hay películas VOD en tus listas M3U activas. Añade una lista M3U con contenido VOD arriba."
-                            },
-                            color = ZuekoTextSecondary,
-                            modifier = Modifier.padding(18.dp)
-                        )
-                    }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(
-                            if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 88.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(filteredM3uMovies, key = { "m3u_mov_${it.streamKey}" }) { movie ->
-                            PosterGridCard(
-                                title = movie.cleanTitle.ifBlank { movie.title },
-                                posterUrl = movie.logoUrl,
-                                badge = movie.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
-                                    ?: movie.year.takeIf { it.isNotBlank() } ?: "M3U",
-                                subtitle = movie.genre.ifBlank { movie.category },
-                                onClick = { onOpenM3uMovieDetail(movie) }
-                            )
+                M3uAddedListNeonSpheresView(
+                    entries = movieSphereEntries,
+                    searchQuery = m3uSearchQuery,
+                    emptyMessage = "No hay películas VOD en tus listas M3U agregadas. Pulsa 'Añadir Lista M3U' para cargar tu lista.",
+                    onAddM3uList = onOpenAddM3uDialog,
+                    onPrimaryAction = { entry ->
+                        val movie = entry.mediaItem ?: return@M3uAddedListNeonSpheresView
+                        if (movie.streamUrl.isNotBlank()) {
+                            onPlayChannel(movie)
+                        } else {
+                            onOpenM3uMovieDetail(movie)
                         }
-                    }
-                }
+                    },
+                    onViewDetails = { movie -> onOpenM3uMovieDetail(movie) },
+                    onToggleFavorite = { movie -> onToggleFavorite(movie) }
+                )
             }
 
             M3uExclusiveSubFilter.SERIES_M3U -> {
-                if (filteredM3uSeries.isEmpty()) {
-                    GlassPanel(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                        Text(
-                            text = if (m3uSearchQuery.isNotBlank()) {
-                                "Sin series M3U que coincidan con \"$m3uSearchQuery\"."
-                            } else {
-                                "No hay series en tus listas M3U activas. Añade una lista M3U con episodios de series arriba."
-                            },
-                            color = ZuekoTextSecondary,
-                            modifier = Modifier.padding(18.dp)
-                        )
+                M3uAddedListNeonSpheresView(
+                    entries = seriesSphereEntries,
+                    searchQuery = m3uSearchQuery,
+                    emptyMessage = "No hay series en tus listas M3U agregadas. Pulsa 'Añadir Lista M3U' para cargar tu lista.",
+                    onAddM3uList = onOpenAddM3uDialog,
+                    onPrimaryAction = { entry ->
+                        entry.seriesGroup?.let { grp -> onOpenM3uSeriesGroup(grp) }
                     }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(
-                            if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 88.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(filteredM3uSeries, key = { "m3u_ser_${it.representativeKey}" }) { grp ->
-                            val badge = when {
-                                grp.rating.isNotBlank() -> "★ ${grp.rating}"
-                                grp.episodeCount > 1 -> "${grp.episodeCount} eps"
-                                else -> "M3U"
-                            }
-                            PosterGridCard(
-                                title = grp.seriesName,
-                                posterUrl = grp.posterUrl,
-                                badge = badge,
-                                subtitle = grp.genre.ifBlank { grp.category },
-                                onClick = { onOpenM3uSeriesGroup(grp) }
-                            )
-                        }
-                    }
-                }
+                )
             }
 
             M3uExclusiveSubFilter.FAVORITES_M3U -> {
-                if (filteredM3uFavorites.isEmpty()) {
-                    GlassPanel(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                        Text(
-                            text = "Aún no tienes canales ni títulos M3U marcados como favoritos.",
-                            color = ZuekoTextSecondary,
-                            modifier = Modifier.padding(18.dp)
-                        )
-                    }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(
-                            if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
-                        ),
-                        horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 88.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        itemsIndexed(filteredM3uFavorites, key = { _, fav -> "m3u_fav_${fav.streamKey}" }) { index, item ->
-                            if (item.mediaType == MediaType.LIVE) {
-                                val epgKey = item.epgChannelId.ifBlank { item.cleanTitle }.lowercase()
-                                val epgInfo = epgMap[epgKey] ?: epgMap[item.title.lowercase()]
-                                LiveChannelGridCapsuleCard(
-                                    channelNumber = index + 1,
-                                    channel = item,
-                                    epg = epgInfo,
-                                    isTv = isTv,
-                                    onPlay = { onPlayChannel(item) },
-                                    onToggleFavorite = { onToggleFavorite(item) }
-                                )
-                            } else {
-                                PosterGridCard(
-                                    title = item.cleanTitle.ifBlank { item.title },
-                                    posterUrl = item.logoUrl,
-                                    badge = "★ FAV M3U",
-                                    subtitle = item.category,
-                                    onClick = {
-                                        if (item.streamUrl.isBlank()) onOpenM3uMovieDetail(item) else onPlayChannel(item)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
+                M3uAddedListNeonSpheresView(
+                    entries = favoriteSphereEntries,
+                    searchQuery = m3uSearchQuery,
+                    emptyMessage = "Aún no tienes canales ni películas M3U marcados como favoritos.",
+                    onPrimaryAction = { entry ->
+                        val item = entry.mediaItem ?: return@M3uAddedListNeonSpheresView
+                        if (item.streamUrl.isNotBlank()) onPlayChannel(item) else onOpenM3uMovieDetail(item)
+                    },
+                    onViewDetails = { item ->
+                        if (item.mediaType == MediaType.MOVIE) onOpenM3uMovieDetail(item)
+                    },
+                    onToggleFavorite = { item -> onToggleFavorite(item) }
+                )
             }
 
             M3uExclusiveSubFilter.LIVE_TV -> {
-                if (neonSpheresHubContent != null && useNeonSpheresHub && !viewingDeadFolder) {
+                if (!hideDefaultPublicIptvRows && neonSpheresHubContent != null) {
                     neonSpheresHubContent(m3uSearchQuery)
-                } else if (visibleChannels.isEmpty()) {
-                    GlassPanel(modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
-                        Text(
-                            text = when {
-                                viewingDeadFolder -> "No tienes canales marcados como caídos."
-                                m3uSearchQuery.isNotBlank() -> "Sin canales M3U que coincidan con \"$m3uSearchQuery\"."
-                                selectedSmartFolder != null -> "No hay canales en la carpeta '${selectedSmartFolder.label}'. Elige '📁 Todas' o añade más listas M3U."
-                                else -> "No hay canales en vivo cargados aún. Pulsa '+ Añadir Lista M3U' arriba o usa 'QR Celular' para enviar tu lista al TV."
-                            },
-                            color = ZuekoTextSecondary,
-                            modifier = Modifier.padding(18.dp)
-                        )
-                    }
                 } else {
-                    val effectiveMode = if (viewMode == ChannelViewMode.ZAPPING_SPLIT && !canSplitScreen) {
-                        ChannelViewMode.COMPACT_PRO
-                    } else {
-                        viewMode
-                    }
-
-                    when (effectiveMode) {
-                        ChannelViewMode.GRID -> {
-                            LazyVerticalGrid(
-                                columns = GridCells.Fixed(
-                                    if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
-                                ),
-                                horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
-                                verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                                contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 90.dp),
-                                modifier = Modifier.fillMaxSize()
-                            ) {
-                                itemsIndexed(visibleChannels, key = { _, ch -> ch.streamKey }) { index, channel ->
-                                    val epgKey = channel.epgChannelId.ifBlank { channel.cleanTitle }.lowercase()
-                                    val epgInfo = epgMap[epgKey] ?: epgMap[channel.title.lowercase()]
-                                    LiveChannelGridCapsuleCard(
-                                        channelNumber = index + 1,
-                                        channel = channel,
-                                        epg = epgInfo,
-                                        isTv = isTv,
-                                        onPlay = { onPlayChannel(channel) },
-                                        onToggleFavorite = { onToggleFavorite(channel) }
-                                    )
-                                }
-                            }
-                        }
-
-                        ChannelViewMode.COMPACT_PRO -> {
-                            LazyColumn(
-                                modifier = Modifier.fillMaxSize(),
-                                verticalArrangement = Arrangement.spacedBy(8.dp),
-                                contentPadding = PaddingValues(bottom = 90.dp)
-                            ) {
-                                itemsIndexed(visibleChannels, key = { _, ch -> ch.streamKey }) { index, channel ->
-                                    val epgKey = channel.epgChannelId.ifBlank { channel.cleanTitle }.lowercase()
-                                    val epgInfo = epgMap[epgKey] ?: epgMap[channel.title.lowercase()]
-
-                                    LiveChannelCompactProRow(
-                                        channelNumber = index + 1,
-                                        channel = channel,
-                                        epg = epgInfo,
-                                        nowMs = nowMs,
-                                        timeFmt = timeFmt,
-                                        inDeadFolder = viewingDeadFolder,
-                                        onPlay = { onPlayChannel(channel) },
-                                        onMultiview = { onPlayMultiview(channel) },
-                                        onToggleFavorite = { onToggleFavorite(channel) },
-                                        onToggleDead = { onSetDeadSignal(channel.streamKey, !viewingDeadFolder) }
-                                    )
-                                }
-                            }
-                        }
-
-                        ChannelViewMode.ZAPPING_SPLIT -> {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(bottom = 12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(14.dp)
-                            ) {
-                                // Left Column: Fast Zapping Channel List
-                                LazyColumn(
-                                    modifier = Modifier
-                                        .weight(0.46f)
-                                        .fillMaxHeight(),
-                                    verticalArrangement = Arrangement.spacedBy(7.dp),
-                                    contentPadding = PaddingValues(bottom = 80.dp)
-                                ) {
-                                    itemsIndexed(visibleChannels, key = { _, ch -> "zap_${ch.streamKey}" }) { index, channel ->
-                                        val isPreviewing = previewedZappingChannel?.streamKey == channel.streamKey
-                                        GlassFocusableCard(
-                                            selected = isPreviewing,
-                                            focusScale = 1.02f,
-                                            onClick = {
-                                                if (isPreviewing) {
-                                                    onPlayChannel(channel)
-                                                } else {
-                                                    previewedZappingChannel = channel
-                                                }
-                                            },
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Row(
-                                                modifier = Modifier
-                                                    .fillMaxWidth()
-                                                    .padding(horizontal = 10.dp, vertical = 9.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                            ) {
-                                                Text(
-                                                    text = "#${"%03d".format(index + 1)}",
-                                                    color = if (isPreviewing) ZuekoSky else ZuekoTextMuted,
-                                                    fontWeight = FontWeight.ExtraBold,
-                                                    fontSize = 11.sp
-                                                )
-                                                MediaArtwork(
-                                                    imageUrl = channel.logoUrl,
-                                                    title = channel.cleanTitle.ifBlank { channel.title },
-                                                    contentScale = ContentScale.Fit,
-                                                    maxWidthPx = 100,
-                                                    maxHeightPx = 100,
-                                                    modifier = Modifier
-                                                        .size(36.dp)
-                                                        .clip(RoundedCornerShape(9.dp))
-                                                )
-                                                Column(modifier = Modifier.weight(1f)) {
-                                                    Text(
-                                                        text = channel.cleanTitle.ifBlank { channel.title },
-                                                        color = Color.White,
-                                                        fontWeight = FontWeight.Bold,
-                                                        fontSize = 13.sp,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                    Text(
-                                                        text = channel.category,
-                                                        color = ZuekoSky,
-                                                        fontSize = 10.sp,
-                                                        maxLines = 1,
-                                                        overflow = TextOverflow.Ellipsis
-                                                    )
-                                                }
-                                                if (isPreviewing) {
-                                                    CyberNeonBadge(text = "EN PANTALLA", color = ZuekoEmerald)
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // Right Pane: Live Mini-Preview & Instant Zapping Control Deck
-                                val activePreview = previewedZappingChannel ?: visibleChannels.first()
-                                val epgKey = activePreview.epgChannelId.ifBlank { activePreview.cleanTitle }.lowercase()
-                                val epgInfo = epgMap[epgKey] ?: epgMap[activePreview.title.lowercase()]
-
-                                SplitZappingLivePreviewDeck(
-                                    channel = activePreview,
-                                    epg = epgInfo,
-                                    onOpenFullscreen = { onPlayChannel(activePreview) },
-                                    onPrevChannel = {
-                                        val curIdx = visibleChannels.indexOfFirst { it.streamKey == activePreview.streamKey }
-                                        val prevIdx = if (curIdx <= 0) visibleChannels.lastIndex else curIdx - 1
-                                        previewedZappingChannel = visibleChannels[prevIdx]
-                                    },
-                                    onNextChannel = {
-                                        val curIdx = visibleChannels.indexOfFirst { it.streamKey == activePreview.streamKey }
-                                        val nextIdx = (curIdx + 1) % visibleChannels.size
-                                        previewedZappingChannel = visibleChannels[nextIdx]
-                                    },
-                                    onToggleFavorite = { onToggleFavorite(activePreview) },
-                                    modifier = Modifier
-                                        .weight(0.54f)
-                                        .fillMaxHeight()
-                                )
-                            }
-                        }
-                    }
+                    M3uAddedListNeonSpheresView(
+                        entries = liveSphereEntries,
+                        searchQuery = m3uSearchQuery,
+                        emptyMessage = if (viewingDeadFolder) {
+                            "No tienes canales marcados como caídos."
+                        } else {
+                            "Tu lista M3U activa no contiene canales de TV en Vivo (revisa Películas M3U o Series M3U, o añade otra lista M3U)."
+                        },
+                        inDeadFolder = viewingDeadFolder,
+                        onAddM3uList = onOpenAddM3uDialog,
+                        onPrimaryAction = { entry ->
+                            entry.mediaItem?.let { ch -> onPlayChannel(ch) }
+                        },
+                        onToggleFavorite = { ch -> onToggleFavorite(ch) },
+                        onToggleDeadSignal = { ch -> onSetDeadSignal(ch.streamKey, !viewingDeadFolder) }
+                    )
                 }
             }
         }

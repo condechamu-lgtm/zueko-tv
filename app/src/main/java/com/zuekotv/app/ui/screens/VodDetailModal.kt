@@ -204,12 +204,16 @@ fun VodDetailScreenModal(
         }
     }
 
-    LaunchedEffect(meta?.imdbId, isLoadingMeta, playableStreams.isNotEmpty()) {
-        if (!isLoadingMeta && meta != null && isTv) {
-            delay(75L)
+    var initialPlayFocusedForItem by remember(meta?.title) { mutableStateOf(false) }
+    LaunchedEffect(meta != null, playableStreams.isNotEmpty()) {
+        if (meta != null && isTv) {
+            delay(40L)
             if (playableStreams.isNotEmpty()) {
-                runCatching { primaryPlayFocusRequester.requestFocus() }
-            } else {
+                if (!initialPlayFocusedForItem) {
+                    initialPlayFocusedForItem = true
+                    runCatching { primaryPlayFocusRequester.requestFocus() }
+                }
+            } else if (!initialPlayFocusedForItem) {
                 runCatching { backButtonFocusRequester.requestFocus() }
             }
         }
@@ -535,7 +539,7 @@ fun VodDetailScreenModal(
                                 ) {
                                     com.zuekotv.app.ui.components.SaturnOrbitLoader(size = 24.dp)
                                     Text(
-                                        text = "Consultando flujos HTTP Directos, Debrid y Torrents en paralelo (timeout 4s)...",
+                                        text = "Consultando flujos HTTP Directos, Debrid y Torrents en paralelo (timeout 4.5s)...",
                                         color = Color.White,
                                         fontSize = 13.sp
                                     )

@@ -1066,7 +1066,6 @@ fun TvSlimInlineHeaderPill(
                 shape = shape
             )
             .onFocusChanged { isFocused = it.isFocused }
-            .focusable()
             .clickable(onClick = onClick)
             .padding(horizontal = 8.dp)
     ) {

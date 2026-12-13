@@ -130,6 +130,7 @@ fun HomeScreen(
     onOpenSmartFolder: (SmartFolderKind) -> Unit,
     catalogAddons: List<VodAddonEntity>,
     homeAddonRows: List<VodCatalogRow>,
+    extraOrbitCatalogRows: List<VodCatalogRow> = emptyList(),
     onOpenAddonHub: (VodAddonEntity) -> Unit,
     homeCatalogSlots: List<com.zuekotv.app.data.model.HomeCatalogSlot> = emptyList(),
     homeCatalogRowStates: Map<String, com.zuekotv.app.data.model.HomeCatalogRowState> = emptyMap(),
@@ -180,19 +181,42 @@ fun HomeScreen(
     val pureAiSearch = remember(aiSemanticResults) {
         com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(aiSemanticResults)
     }
-    val orbitalPlanetCandidates = remember(pureHeroItems, pureForYouTodayItems, homeAddonRows) {
-        val merged = buildList {
-            pureHeroItems.mapNotNull { it.vodCard }.forEach { add(it) }
-            addAll(pureForYouTodayItems)
-            homeAddonRows.forEach { addAll(it.items.take(8)) }
-        }.distinctBy { it.effectiveId }
-        com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioCards(merged).take(14)
-    }
-    var focusedStremioCard by remember(orbitalPlanetCandidates.firstOrNull()?.effectiveId) {
-        mutableStateOf(orbitalPlanetCandidates.firstOrNull())
-    }
     val showOrbitSection = visualStyleMode != com.zuekotv.app.data.model.HomeVisualStyleMode.WAVES_ONLY
     val showWaveRows = visualStyleMode != com.zuekotv.app.data.model.HomeVisualStyleMode.ORBIT_ONLY
+
+    // Pre-warm initial Stremio addon catalog slots so the orbit immediately spans custom addon titles too
+    LaunchedEffect(showOrbitSection, homeCatalogSlots.size) {
+        if (showOrbitSection && homeCatalogSlots.isNotEmpty()) {
+            homeCatalogSlots.take(3).forEach { slot ->
+                onRequestHomeCatalogRow(slot.key)
+            }
+        }
+    }
+
+    // v1.4.3 True Infinite Orbit: feed the ENTIRE loaded Stremio catalog (50–250+ titles, ZERO .take caps!)
+    val orbitalPlanetCandidates = remember(
+        pureHeroItems,
+        pureForYouTodayItems,
+        homeAddonRows,
+        homeCatalogRowStates,
+        extraOrbitCatalogRows
+    ) {
+        com.zuekotv.app.ui.components.OrbitalCarouselMath.buildFullCatalogOrbitPool(
+            pureHeroItems.mapNotNull { it.vodCard },
+            pureForYouTodayItems,
+            homeAddonRows.flatMap { it.items },
+            homeCatalogRowStates.values.flatMap { it.items },
+            extraOrbitCatalogRows.flatMap { it.items }
+        )
+    }
+    var focusedStremioCard by remember {
+        mutableStateOf<VodCatalogCardItem?>(orbitalPlanetCandidates.firstOrNull())
+    }
+    LaunchedEffect(orbitalPlanetCandidates.firstOrNull()?.effectiveId) {
+        if (focusedStremioCard == null && orbitalPlanetCandidates.isNotEmpty()) {
+            focusedStremioCard = orbitalPlanetCandidates.first()
+        }
+    }
     val totalMyListCount = vodWatchlist.size
     val initialHomeFocus = remember { FocusRequester() }
     var globalSearchTab by remember {
@@ -228,6 +252,7 @@ fun HomeScreen(
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
+            .background(Color.Transparent)
             .focusGroup(),
         contentPadding = PaddingValues(
             start = if (isTv) 18.dp else 14.dp,
@@ -378,10 +403,10 @@ fun HomeScreen(
             }
         }
 
-        // 2A. Dynamic Stremio Hero Banner (Updates live on D-Pad focus with ▶ Reproducir, ⚡ Mejor URL IA, + Mi Lista)
-        if (focusedStremioCard != null && searchQuery.trim().length < 2) {
+        // 2A. Dynamic Stremio Hero Banner (Fixed 140.dp TV height, updates live on D-Pad focus without layout shift)
+        if (searchQuery.trim().length < 2 && (focusedStremioCard != null || orbitalPlanetCandidates.isNotEmpty())) {
             item(key = "home_dynamic_stremio_hero", contentType = "dynamic_hero") {
-                val activeCard = focusedStremioCard
+                val activeCard = focusedStremioCard ?: orbitalPlanetCandidates.firstOrNull()
                 val inMyList = remember(activeCard?.effectiveId, vodWatchlist) {
                     val k = activeCard?.imdbId?.ifBlank { activeCard.effectiveId }.orEmpty()
                     k.isNotBlank() && vodWatchlist.any { it.imdbId == k }
@@ -396,18 +421,22 @@ fun HomeScreen(
             }
         }
 
-        // 2B. Image 1 — Infinite 3D Orbital Planet Carousel (active in 🪐 Modo Híbrido and 🌌 Solo Órbita Infinita)
+        // 2B. Image 1 — Infinite 3D Orbital Planet Carousel (fixed height, rotates over all 50-250+ catalog items)
         if (showOrbitSection && orbitalPlanetCandidates.isNotEmpty() && searchQuery.trim().length < 2) {
             item(key = "home_infinite_orbital_planets", contentType = "orbital_carousel") {
+                val fixedOrbitHeight = if (visualStyleMode == com.zuekotv.app.data.model.HomeVisualStyleMode.ORBIT_ONLY) {
+                    276.dp
+                } else {
+                    218.dp
+                }
                 com.zuekotv.app.ui.components.InfiniteOrbitalPlanetCarousel(
                     items = orbitalPlanetCandidates,
                     onFocusedItemChanged = { focusedStremioCard = it },
                     onOpenItem = { onOpenVodCatalogItem(it) },
-                    carouselHeight = if (visualStyleMode == com.zuekotv.app.data.model.HomeVisualStyleMode.ORBIT_ONLY) {
-                        276.dp
-                    } else {
-                        218.dp
-                    }
+                    carouselHeight = fixedOrbitHeight,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(fixedOrbitHeight)
                 )
             }
         }
@@ -682,10 +711,13 @@ fun HomeScreen(
             }
         }
 
-        // 5. "Continuar viendo" (17.dp header + 103.dp artwork + 18.dp 1-line 11.sp title = 121.dp <= 138.dp on TV)
+        // 5. "Continuar viendo" (Fixed 144.dp row height on TV for zero scroll jitter)
         if (continueWatching.isNotEmpty()) {
             item(key = "home_continue_section", contentType = "continue_row") {
                 Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (isTv) Modifier.height(144.dp) else Modifier),
                     verticalArrangement = Arrangement.spacedBy(
                         if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
                     )
@@ -730,11 +762,14 @@ fun HomeScreen(
             }
         }
 
-        // 5-TODAY. Sección Dedicada "✨ ¿Qué ver hoy? (IA)" (Compact 140.dp total row on TV so 3+ complete rows fit on Inicio!)
-        if (searchQuery.trim().length < 2) {
+        // 5-TODAY. Sección Dedicada "✨ ¿Qué ver hoy? (IA)" (Pinned 144.dp total height on TV across loading & populated states)
+        if (searchQuery.trim().length < 2 && (pureTodayPicks.isNotEmpty() || isLoadingTodayForYou)) {
             item(key = "home_what_to_watch_today_section", contentType = "today_ai_section") {
                 if (isTv) {
                     Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(144.dp),
                         verticalArrangement = Arrangement.spacedBy(TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp)
                     ) {
                         Row(
@@ -779,7 +814,10 @@ fun HomeScreen(
                             LazyRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
-                                modifier = Modifier.focusGroup()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(123.dp)
+                                    .focusGroup()
                             ) {
                                 items(
                                     items = pureTodayPicks,
@@ -796,6 +834,20 @@ fun HomeScreen(
                                         onClick = { onOpenTodayForYouPick(pick) }
                                     )
                                 }
+                            }
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(123.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(
+                                    text = "Analizando catálogo Stremio para hoy...",
+                                    color = ZuekoTextSecondary,
+                                    fontSize = 11.5.sp,
+                                    modifier = Modifier.padding(horizontal = 8.dp)
+                                )
                             }
                         }
                     }
@@ -973,10 +1025,13 @@ fun HomeScreen(
             }
         }
 
-        // 5A. "Mi Plan de la Semana" (17.dp header + 103.dp posters on TV)
+        // 5A. "Mi Plan de la Semana" (Fixed 144.dp TV row height)
         if (weeklyPlanItems.isNotEmpty() && searchQuery.trim().length < 2) {
-            item(key = "home_weekly_plan_section") {
+            item(key = "home_weekly_plan_section", contentType = "weekly_plan_row") {
                 Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (isTv) Modifier.height(144.dp) else Modifier),
                     verticalArrangement = Arrangement.spacedBy(
                         if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
                     )
@@ -1026,9 +1081,10 @@ fun HomeScreen(
                     }
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp),
+                        modifier = Modifier.focusGroup()
                     ) {
-                        items(weeklyPlanItems, key = { "wplan_${it.itemKey}" }) { plan ->
+                        items(weeklyPlanItems, key = { "wplan_${it.itemKey}" }, contentType = { "weekly_plan_card" }) { plan ->
                             val tierLabel = when (plan.priorityTier) {
                                 "WATCH_TODAY", "TODAY" -> "VER HOY"
                                 "THIS_WEEK" -> "SEMANA"
@@ -1072,9 +1128,9 @@ fun HomeScreen(
             }
         }
 
-        // 5B. Smart Personalized Row "Para ti hoy" (100% Pure Stremio Fluid Wave Row)
+        // 5B. Smart Personalized Row "Para ti hoy" (100% Pure Stremio Fluid Wave Row, fixed height)
         if (showWaveRows && pureForYouTodayItems.isNotEmpty() && searchQuery.trim().length < 2) {
-            item(key = "home_for_you_today_section") {
+            item(key = "home_for_you_today_section", contentType = "fluid_wave_row") {
                 com.zuekotv.app.ui.components.FluidWaveCatalogRow(
                     title = "Para ti hoy",
                     badge = "ADN IA",
@@ -1087,10 +1143,13 @@ fun HomeScreen(
             }
         }
 
-        // 7. "Mi Lista" (100% Pure Stremio Watchlist)
+        // 7. "Mi Lista" (100% Pure Stremio Watchlist, fixed 144.dp TV row height)
         if (showWaveRows && totalMyListCount > 0) {
-            item(key = "home_mylist_section") {
+            item(key = "home_mylist_section", contentType = "watchlist_row") {
                 Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (isTv) Modifier.height(144.dp) else Modifier),
                     verticalArrangement = Arrangement.spacedBy(
                         if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
                     )
@@ -1117,9 +1176,10 @@ fun HomeScreen(
                     }
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp),
+                        modifier = Modifier.focusGroup()
                     ) {
-                        items(vodWatchlist, key = { "wl_${it.imdbId}" }) { wl ->
+                        items(vodWatchlist, key = { "wl_${it.imdbId}" }, contentType = { "watchlist_card" }) { wl ->
                             VodWatchlistHomeCard(
                                 item = wl,
                                 isTv = isTv,
@@ -1148,7 +1208,7 @@ fun HomeScreen(
             }
         }
 
-        // 8. v1.4.0: ALL catalogs of ALL active add-ons (one row per manifest catalog, NO cap), lazily fetched per viewport in Fluid Wave style.
+        // 8. v1.4.3: ALL catalogs of ALL active add-ons (pinned height + GPU graphicsLayer scaling = zero row jitter on D-Pad Down)
         if (showWaveRows && homeCatalogSlots.isNotEmpty()) {
             items(
                 items = homeCatalogSlots,
@@ -1164,7 +1224,13 @@ fun HomeScreen(
                 }
                 val rowItems = rowState?.items.orEmpty()
                 val showEmptyNotice = rowItems.isEmpty() && rowState?.failed == true && !rowState.isLoading
+                val fixedCatalogRowHeight = if (isTv) 144.dp else 166.dp
+                val fixedCatalogBodyHeight = if (isTv) 122.dp else 138.dp
+
                 Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(fixedCatalogRowHeight),
                     verticalArrangement = Arrangement.spacedBy(
                         if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
                     )
@@ -1172,10 +1238,7 @@ fun HomeScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .then(
-                                if (isTv) Modifier.height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp)
-                                else Modifier.padding(vertical = 1.dp)
-                            ),
+                            .height(if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp else 22.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -1224,14 +1287,21 @@ fun HomeScreen(
                     }
 
                     if (showEmptyNotice) {
-                        Text(
-                            text = "Este catálogo no devolvió títulos por ahora. Usa \"Ver todo\" para explorarlo.",
-                            color = ZuekoTextMuted,
-                            fontSize = if (isTv) 11.sp else 12.sp,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(fixedCatalogBodyHeight),
+                            contentAlignment = Alignment.CenterStart
+                        ) {
+                            Text(
+                                text = "Este catálogo no devolvió títulos por ahora. Usa \"Ver todo\" para explorarlo.",
+                                color = ZuekoTextMuted,
+                                fontSize = if (isTv) 11.sp else 12.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.padding(horizontal = 8.dp)
+                            )
+                        }
                     } else {
                         // Index-based keys + a SINGLE card call site: the focused placeholder is reused in place by the
                         // real card when the page arrives, so D-Pad focus never gets lost while a row is loading.
@@ -1239,7 +1309,12 @@ fun HomeScreen(
                         val rowPaletteSeed = remember(slot.key) { kotlin.math.abs(slot.key.hashCode()) % 4 }
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
-                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 2.dp else 4.dp)
+                            contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 2.dp else 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(fixedCatalogBodyHeight)
+                                .focusGroup()
                         ) {
                             items(
                                 count = displayCount,
@@ -1267,10 +1342,13 @@ fun HomeScreen(
             }
         }
 
-        // 9. "Mis Complementos" Dedicated Hub Tiles Row
+        // 9. "Mis Complementos" Dedicated Hub Tiles Row (Fixed 70.dp TV height)
         if (catalogAddons.isNotEmpty()) {
-            item(key = "home_addons_hub_section") {
+            item(key = "home_addons_hub_section", contentType = "addons_hub_row") {
                 Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .then(if (isTv) Modifier.height(70.dp) else Modifier),
                     verticalArrangement = Arrangement.spacedBy(
                         if (isTv) TvVisualDensitySpec.TV_CATEGORY_HEADER_GAP_DP.dp else 8.dp
                     )
@@ -1302,9 +1380,10 @@ fun HomeScreen(
                     }
                     LazyRow(
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 2.dp),
+                        modifier = Modifier.focusGroup()
                     ) {
-                        items(catalogAddons, key = { "hub_tile_${it.id}" }) { addon ->
+                        items(catalogAddons, key = { "hub_tile_${it.id}" }, contentType = { "addon_hub_tile" }) { addon ->
                             AddonQuickHubTile(
                                 addon = addon,
                                 onClick = { onOpenAddonHub(addon) }

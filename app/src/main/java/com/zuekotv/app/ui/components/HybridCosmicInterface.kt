@@ -17,6 +17,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -130,12 +131,33 @@ data class OrbitalPlanetDepthSpec(
 object OrbitalCarouselMath {
 
     /**
-     * Infinite modular index wrap for positive and negative orbital rotation steps.
+     * Infinite modular index wrap for positive and negative orbital rotation steps:
+     * `(centerIndex + delta).mod(totalSize)`.
      */
-    fun wrapIndex(step: Int, count: Int): Int {
-        if (count <= 0) return 0
-        val mod = step % count
-        return if (mod < 0) mod + count else mod
+    fun advanceOrbitIndex(centerIndex: Int, delta: Int, totalSize: Int): Int {
+        if (totalSize <= 0) return 0
+        return (centerIndex + delta).mod(totalSize)
+    }
+
+    fun wrapIndex(step: Int, count: Int): Int =
+        advanceOrbitIndex(centerIndex = step, delta = 0, totalSize = count)
+
+    /**
+     * Merges all loaded Stremio catalog lists into a single deduplicated orbit pool (50–250+ items)
+     * with ZERO `.take(...)` truncation while preserving strict Stremio vs. M3U separation.
+     */
+    fun buildFullCatalogOrbitPool(vararg catalogLists: List<VodCatalogCardItem>): List<VodCatalogCardItem> {
+        val merged = ArrayList<VodCatalogCardItem>()
+        val seenIds = HashSet<String>()
+        for (list in catalogLists) {
+            for (card in list) {
+                val id = card.effectiveId
+                if (id.isNotBlank() && card.title.isNotBlank() && seenIds.add(id)) {
+                    merged.add(card)
+                }
+            }
+        }
+        return StremioM3uSeparationGuard.enforcePureStremioCards(merged)
     }
 
     /**
@@ -167,7 +189,7 @@ object OrbitalCarouselMath {
 }
 
 // ==============================================================================================
-// 2. IMAGE 1 — INFINITE 3D ORBITAL PLANET CAROUSEL (60 FPS GPU Canvas + graphicsLayer)
+// 2. IMAGE 1 — INFINITE 3D ORBITAL PLANET CAROUSEL (60 FPS GPU Canvas + graphicsLayer, Full Catalog)
 // ==============================================================================================
 
 @Composable
@@ -178,21 +200,25 @@ fun InfiniteOrbitalPlanetCarousel(
     modifier: Modifier = Modifier,
     carouselHeight: Dp = 236.dp
 ) {
+    val isTv = LocalIsTvDevice.current
     val pureItems = remember(items) {
-        StremioM3uSeparationGuard.enforcePureStremioCards(items)
+        OrbitalCarouselMath.buildFullCatalogOrbitPool(items)
     }
-    if (pureItems.isEmpty()) return
+    if (pureItems.isEmpty()) {
+        Box(modifier = modifier.fillMaxWidth().height(carouselHeight))
+        return
+    }
 
     var rawStep by remember { mutableIntStateOf(0) }
     var orbitFocused by remember { mutableStateOf(false) }
 
     val animatedStep by animateFloatAsState(
         targetValue = rawStep.toFloat(),
-        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        animationSpec = tween(durationMillis = 280, easing = FastOutSlowInEasing),
         label = "infinite_orbital_step"
     )
 
-    val frontIndex = OrbitalCarouselMath.wrapIndex(rawStep, pureItems.size)
+    val frontIndex = OrbitalCarouselMath.advanceOrbitIndex(rawStep, 0, pureItems.size)
     val frontCard = pureItems[frontIndex]
 
     LaunchedEffect(frontCard.effectiveId) {
@@ -201,7 +227,6 @@ fun InfiniteOrbitalPlanetCarousel(
 
     val visibleCount = minOf(pureItems.size, 7).coerceAtLeast(1)
     val halfSpan = visibleCount / 2
-    val density = LocalDensity.current
 
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
@@ -210,7 +235,7 @@ fun InfiniteOrbitalPlanetCarousel(
             .fillMaxWidth()
             .height(carouselHeight)
             .onFocusChanged { st ->
-                orbitFocused = st.isFocused || st.hasFocus
+                orbitFocused = st.isFocused
                 if (orbitFocused) onFocusedItemChanged(frontCard)
             }
             .onPreviewKeyEvent { ev ->
@@ -306,13 +331,13 @@ fun InfiniteOrbitalPlanetCarousel(
             )
         }
 
-        // 2. Orbiting Planet Spheres along the 3D GPU Ellipse
+        // 2. Orbiting Planet Spheres along the 3D GPU Ellipse (sliding window over entire 50-200+ item catalog)
         val basePlanetSizeDp = 114.dp
         val fractionalDelta = animatedStep - rawStep.toFloat()
 
         for (slot in -halfSpan..halfSpan) {
             if (visibleCount == 1 && slot != 0) continue
-            val itemIdx = OrbitalCarouselMath.wrapIndex(rawStep + slot, pureItems.size)
+            val itemIdx = OrbitalCarouselMath.advanceOrbitIndex(rawStep, slot, pureItems.size)
             val card = pureItems[itemIdx]
             val effectiveOffset = slot.toFloat() - fractionalDelta
             val depth = OrbitalCarouselMath.computePlanetDepth(
@@ -321,7 +346,7 @@ fun InfiniteOrbitalPlanetCarousel(
             )
             val offsetXPx = (depth.normX * rx).roundToInt()
             val offsetYPx = (depth.normY * ry * 0.82f).roundToInt()
-            val accentRing = when ((itemIdx % 4 + 4) % 4) {
+            val accentRing = when (itemIdx.mod(4)) {
                 0 -> ZuekoCyan
                 1 -> ZuekoViolet
                 2 -> ZuekoAmber
@@ -338,13 +363,24 @@ fun InfiniteOrbitalPlanetCarousel(
                         scaleY = depth.scale
                         alpha = depth.alpha
                     }
-                    .clickable {
-                        if (slot == 0) {
-                            onOpenItem(card)
+                    .then(
+                        if (!isTv) {
+                            Modifier.pointerInput(slot, card.effectiveId) {
+                                detectTapGestures(
+                                    onTap = {
+                                        if (slot == 0) {
+                                            onOpenItem(card)
+                                        } else {
+                                            rawStep += slot
+                                        }
+                                    }
+                                )
+                            }
                         } else {
-                            rawStep += slot
+                            // Zero inner focus nodes on Android TV so D-Pad Up/Down never bounces or double-focuses
+                            Modifier
                         }
-                    }
+                    )
             ) {
                 Box(
                     contentAlignment = Alignment.Center,
@@ -455,9 +491,9 @@ fun InfiniteOrbitalPlanetCarousel(
             }
         }
 
-        // Subtle Left/Right Orbital Spin Hints
+        // Subtle Left/Right Orbital Spin Hints + Full Catalog Counter
         Text(
-            text = "◀ Órbita Infinita ▶",
+            text = "◀ Órbita Infinita (${frontIndex + 1}/${pureItems.size}) ▶",
             color = if (orbitFocused) ZuekoCyan else ZuekoTextSecondary.copy(alpha = 0.65f),
             fontSize = 10.sp,
             fontWeight = FontWeight.Bold,
@@ -518,11 +554,11 @@ fun FluidWaveCatalogCard(
 ) {
     var focused by remember { mutableStateOf(false) }
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.07f else 1.0f,
-        animationSpec = tween(durationMillis = 150),
+        targetValue = if (focused) 1.06f else 1.0f,
+        animationSpec = tween(durationMillis = 140),
         label = "wave_card_scale"
     )
-    val (neonA, neonB) = WAVE_NEON_PALETTES[(paletteIndex % WAVE_NEON_PALETTES.size + WAVE_NEON_PALETTES.size) % WAVE_NEON_PALETTES.size]
+    val (neonA, neonB) = WAVE_NEON_PALETTES[paletteIndex.mod(WAVE_NEON_PALETTES.size)]
     val cardW = if (isTv) 186.dp else 208.dp
     val cardH = if (isTv) 114.dp else 128.dp
 
@@ -530,6 +566,7 @@ fun FluidWaveCatalogCard(
         modifier = modifier
             .width(cardW)
             .height(cardH)
+            .zIndex(if (focused) 2f else 0f)
             .graphicsLayer {
                 scaleX = scale
                 scaleY = scale
@@ -551,7 +588,7 @@ fun FluidWaveCatalogCard(
                 ),
                 shape = FluidWaveCardShape
             )
-            .focusable()
+            // Single clickable focus target (no redundant .focusable() before .clickable, preventing TV row jitter)
             .clickable(onClick = onClick)
     ) {
         if (card.title.isNotBlank()) {
@@ -642,14 +679,21 @@ fun FluidWaveCatalogRow(
     onSeeAll: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val (accentA, accentB) = WAVE_NEON_PALETTES[(rowIndex % WAVE_NEON_PALETTES.size + WAVE_NEON_PALETTES.size) % WAVE_NEON_PALETTES.size]
+    val (accentA, accentB) = WAVE_NEON_PALETTES[rowIndex.mod(WAVE_NEON_PALETTES.size)]
+    val fixedRowHeight = if (isTv) 150.dp else 170.dp
+    val fixedHeaderHeight = if (isTv) 22.dp else 26.dp
+    val fixedTrackHeight = if (isTv) 122.dp else 138.dp
 
     Column(
-        modifier = modifier.fillMaxWidth(),
+        modifier = modifier
+            .fillMaxWidth()
+            .height(fixedRowHeight),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(fixedHeaderHeight),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
@@ -691,12 +735,14 @@ fun FluidWaveCatalogRow(
             }
         }
 
-        Box(modifier = Modifier.fillMaxWidth()) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(fixedTrackHeight)
+        ) {
             // Subtle flowing wave ribbon behind the cards
             Canvas(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(if (isTv) 118.dp else 132.dp)
+                modifier = Modifier.fillMaxSize()
             ) {
                 val path = Path().apply {
                     moveTo(0f, size.height * 0.58f)
@@ -718,11 +764,15 @@ fun FluidWaveCatalogRow(
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(if (isTv) 12.dp else 14.dp),
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
-                modifier = Modifier.focusGroup()
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusGroup()
             ) {
                 itemsIndexed(
                     items = items,
-                    key = { idx, c -> "${title}_${c.effectiveId}_$idx" }
+                    key = { idx, c -> "${title}_${c.effectiveId.ifBlank { "slot" }}_$idx" },
+                    contentType = { _, _ -> "fluid_wave_card" }
                 ) { idx, card ->
                     FluidWaveCatalogCard(
                         card = card,
@@ -765,7 +815,7 @@ fun VisualStyleModeSelectorStrip(
 }
 
 // ==============================================================================================
-// 4. DYNAMIC STREMIO HERO BANNER (Updates live on D-Pad focus with ▶ Reproducir, ⚡ Mejor URL IA, + Mi Lista)
+// 4. DYNAMIC STREMIO HERO BANNER (Fixed Height, Zero Vertical Layout Shift on D-Pad Focus)
 // ==============================================================================================
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -778,8 +828,21 @@ fun DynamicStremioHeroBanner(
     onToggleMyList: (VodCatalogCardItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val card = focusedCard ?: return
     val isTv = LocalIsTvDevice.current
+    val heroHeight = if (isTv) 140.dp else 178.dp
+    val card = focusedCard
+    if (card == null) {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .height(heroHeight)
+                .clip(RoundedCornerShape(22.dp))
+                .background(Color(0x99080C1C))
+                .border(1.dp, ZuekoCyan.copy(alpha = 0.28f), RoundedCornerShape(22.dp))
+        )
+        return
+    }
+
     val matchPct = remember(card.effectiveId) {
         92 + (abs(card.effectiveId.hashCode()) % 7)
     }
@@ -787,9 +850,9 @@ fun DynamicStremioHeroBanner(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(if (isTv) 138.dp else 178.dp)
+            .height(heroHeight)
             .clip(RoundedCornerShape(22.dp))
-            .background(Color(0xD9080C1C))
+            .background(Color(0xCC080C1C))
             .border(
                 width = 1.dp,
                 brush = Brush.horizontalGradient(
@@ -819,10 +882,10 @@ fun DynamicStremioHeroBanner(
                 .background(
                     Brush.horizontalGradient(
                         colors = listOf(
-                            Color(0xFA060916),
-                            Color(0xEB080D1F),
-                            Color(0x88080D1F),
-                            Color(0x33080D1F)
+                            Color(0xF5060916),
+                            Color(0xE0080D1F),
+                            Color(0x80080D1F),
+                            Color(0x28080D1F)
                         )
                     )
                 )
@@ -832,10 +895,10 @@ fun DynamicStremioHeroBanner(
             modifier = Modifier
                 .fillMaxHeight()
                 .fillMaxWidth(0.76f)
-                .padding(horizontal = 18.dp, vertical = if (isTv) 12.dp else 14.dp),
+                .padding(horizontal = 18.dp, vertical = if (isTv) 11.dp else 14.dp),
             verticalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -868,10 +931,10 @@ fun DynamicStremioHeroBanner(
                         )
                     }
                     if (card.year.isNotBlank()) {
-                        Text(text = card.year, color = ZuekoTextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
+                        Text(text = card.year, color = ZuekoTextSecondary, fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                     if (card.rating.isNotBlank()) {
-                        Text(text = "★ ${card.rating}", color = ZuekoAmber, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold)
+                        Text(text = "★ ${card.rating}", color = ZuekoAmber, fontSize = 11.sp, fontWeight = FontWeight.ExtraBold, maxLines = 1)
                     }
                 }
 
@@ -879,47 +942,74 @@ fun DynamicStremioHeroBanner(
                     text = card.title,
                     color = Color.White,
                     fontWeight = FontWeight.ExtraBold,
-                    fontSize = if (isTv) 20.sp else 22.sp,
+                    fontSize = if (isTv) 19.5.sp else 22.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                if (card.synopsis.isNotBlank() || card.genre.isNotBlank()) {
-                    Text(
-                        text = card.synopsis.ifBlank { card.genre },
-                        color = ZuekoTextSecondary,
-                        fontSize = 11.5.sp,
-                        maxLines = if (isTv) 1 else 2,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                // Always present so vertical layout never shifts when moving between titles with/without synopsis
+                Text(
+                    text = card.synopsis.ifBlank { card.genre }.ifBlank { "Catálogo Stremio • Apertura instantánea" },
+                    color = ZuekoTextSecondary,
+                    fontSize = 11.5.sp,
+                    maxLines = if (isTv) 1 else 2,
+                    overflow = TextOverflow.Ellipsis
+                )
             }
 
-            // Pill Buttons: ▶ Reproducir | ⚡ Mejor URL IA | + Mi Lista
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                GlassButton(
-                    text = "Reproducir",
-                    icon = Icons.Default.PlayArrow,
-                    accent = true,
-                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
-                    onClick = { onPlayNow(card) }
-                )
-                GlassButton(
-                    text = "⚡ Mejor URL IA",
-                    icon = ZuekoIcons.SaturnOrb,
-                    accent = true,
-                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
-                    onClick = { onPlayBestUrlAi(card) }
-                )
-                GlassButton(
-                    text = if (isInWatchlist) "✓ En Mi Lista" else "+ Mi Lista",
-                    accent = isInWatchlist,
-                    contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
-                    onClick = { onToggleMyList(card) }
-                )
+            // Pill Buttons: Reproducir | ⚡ Mejor URL IA | + Mi Lista (single fixed Row on TV, FlowRow on Mobile)
+            if (isTv) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    GlassButton(
+                        text = "Reproducir",
+                        icon = Icons.Default.PlayArrow,
+                        accent = true,
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                        onClick = { onPlayNow(card) }
+                    )
+                    GlassButton(
+                        text = "⚡ Mejor URL IA",
+                        icon = ZuekoIcons.SaturnOrb,
+                        accent = true,
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                        onClick = { onPlayBestUrlAi(card) }
+                    )
+                    GlassButton(
+                        text = if (isInWatchlist) "✓ En Mi Lista" else "+ Mi Lista",
+                        accent = isInWatchlist,
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                        onClick = { onToggleMyList(card) }
+                    )
+                }
+            } else {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    GlassButton(
+                        text = "Reproducir",
+                        icon = Icons.Default.PlayArrow,
+                        accent = true,
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                        onClick = { onPlayNow(card) }
+                    )
+                    GlassButton(
+                        text = "⚡ Mejor URL IA",
+                        icon = ZuekoIcons.SaturnOrb,
+                        accent = true,
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                        onClick = { onPlayBestUrlAi(card) }
+                    )
+                    GlassButton(
+                        text = if (isInWatchlist) "✓ En Mi Lista" else "+ Mi Lista",
+                        accent = isInWatchlist,
+                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 6.dp),
+                        onClick = { onToggleMyList(card) }
+                    )
+                }
             }
         }
     }

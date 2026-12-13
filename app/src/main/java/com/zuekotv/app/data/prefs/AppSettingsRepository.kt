@@ -48,7 +48,7 @@ data class AppSettingsState(
     val subtitleBg: SubtitleBgOption = SubtitleBgOption.DARK,
     val tmdbApiKey: String = "",
     val glassOpacity: Float = 0.22f,
-    val backgroundDim: Float = 0.56f,
+    val backgroundDim: Float = 0.24f,
     val backgroundBlur: Float = 0.0f,
     val presetWallpaper: PresetWallpaper = PresetWallpaper.BUNDLED_IMAGE,
     val bundledWallpaper: BundledWallpaper = BundledWallpaper.PACK_01,
@@ -310,7 +310,7 @@ class AppSettingsRepository(private val context: Context) {
             subtitleBg = subBg,
             tmdbApiKey = prefs[Keys.TMDB_API_KEY] ?: "",
             glassOpacity = (prefs[Keys.GLASS_OPACITY] ?: 0.22f).coerceIn(0.06f, 0.55f),
-            backgroundDim = (prefs[Keys.BACKGROUND_DIM] ?: 0.56f).coerceIn(0.05f, 0.94f),
+            backgroundDim = (prefs[Keys.BACKGROUND_DIM] ?: 0.24f).coerceIn(0.05f, 0.94f),
             backgroundBlur = (prefs[Keys.BACKGROUND_BLUR] ?: 0.0f).coerceIn(0.0f, 1.0f),
             presetWallpaper = preset,
             bundledWallpaper = bundled,
@@ -555,6 +555,7 @@ class AppSettingsRepository(private val context: Context) {
             it[Keys.PRESET_WALLPAPER] = preset.name
             it[Keys.PRESET_WALLPAPER_TV] = preset.name
             if (!keepRandomMode) {
+                it[Keys.USE_GLOBAL_FIXED_WALLPAPER] = (preset != PresetWallpaper.COSMIC_NEBULA)
                 it[Keys.RANDOM_WALLPAPER_ENABLED] = false
                 it[Keys.RANDOM_WALLPAPER_ENABLED_TV] = false
             }
@@ -573,6 +574,7 @@ class AppSettingsRepository(private val context: Context) {
             it[Keys.PRESET_WALLPAPER] = PresetWallpaper.BUNDLED_IMAGE.name
             it[Keys.PRESET_WALLPAPER_TV] = PresetWallpaper.BUNDLED_IMAGE.name
             if (!keepRandomMode) {
+                it[Keys.USE_GLOBAL_FIXED_WALLPAPER] = true
                 it[Keys.RANDOM_WALLPAPER_ENABLED] = false
                 it[Keys.RANDOM_WALLPAPER_ENABLED_TV] = false
             }

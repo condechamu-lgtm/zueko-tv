@@ -106,10 +106,30 @@ internal data class BackgroundVisualSpec(
 )
 
 /**
+ * Computes safe native screen pixel decode dimensions (`screenWidthPx x screenHeightPx`) for wallpapers
+ * so photos and bundled WebPs render crisp on 1080p/4K TVs without overflowing TV Box RAM or GL texture limits.
+ */
+internal fun computeWallpaperScreenDecodePx(
+    rawWidthPx: Int,
+    rawHeightPx: Int,
+    isTv: Boolean
+): Pair<Int, Int> {
+    return if (isTv) {
+        val w = maxOf(rawWidthPx, rawHeightPx).coerceIn(1280, 3840)
+        val h = minOf(rawWidthPx, rawHeightPx).coerceIn(720, 2160)
+        w to h
+    } else {
+        val w = rawWidthPx.coerceIn(720, 3840)
+        val h = rawHeightPx.coerceIn(720, 3840)
+        w to h
+    }
+}
+
+/**
  * Resolves the effective root wallpaper for both Android TV and Mobile:
- * Any active custom wallpaper (`customWallpaperPath` + `PresetWallpaper.CUSTOM_IMAGE`) takes absolute
- * priority over the default cosmic/Saturn canvas unless the user explicitly bound `activeVisualStyle`
- * to another source in Studio.
+ * - Custom photos (`PresetWallpaper.CUSTOM_IMAGE`), Bundled WebP Gallery items (`PresetWallpaper.BUNDLED_IMAGE`),
+ *   and `PURE_OLED` render directly unless `activeVisualStyle` has an explicit per-style binding overriding them.
+ * - `PresetWallpaper.COSMIC_NEBULA` (default TV preset) renders the 60 FPS per-style cosmic/Saturn canvas.
  */
 internal fun resolveEffectiveBackgroundVisualSpec(
     settings: AppSettingsState,
@@ -118,9 +138,9 @@ internal fun resolveEffectiveBackgroundVisualSpec(
     val hasActiveCustomPhoto = settings.customWallpaperPath.isNotBlank() &&
         settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE
 
-    if (settings.useGlobalFixedWallpaper) {
-        return if (hasActiveCustomPhoto) {
-            BackgroundVisualSpec(
+    fun buildFromGlobalPreset(): BackgroundVisualSpec {
+        return when {
+            hasActiveCustomPhoto -> BackgroundVisualSpec(
                 useStyleDefaultCanvas = false,
                 activeStyle = activeVisualStyle,
                 preset = PresetWallpaper.CUSTOM_IMAGE,
@@ -128,12 +148,26 @@ internal fun resolveEffectiveBackgroundVisualSpec(
                 customPath = settings.customWallpaperPath,
                 customTimestamp = settings.wallpaperTimestamp
             )
-        } else {
-            BackgroundVisualSpec(
-                useStyleDefaultCanvas = settings.presetWallpaper != PresetWallpaper.BUNDLED_IMAGE &&
-                    settings.presetWallpaper != PresetWallpaper.PURE_OLED,
+            settings.presetWallpaper == PresetWallpaper.BUNDLED_IMAGE -> BackgroundVisualSpec(
+                useStyleDefaultCanvas = false,
                 activeStyle = activeVisualStyle,
-                preset = settings.presetWallpaper,
+                preset = PresetWallpaper.BUNDLED_IMAGE,
+                bundled = settings.bundledWallpaper,
+                customPath = "",
+                customTimestamp = settings.wallpaperTimestamp
+            )
+            settings.presetWallpaper == PresetWallpaper.PURE_OLED -> BackgroundVisualSpec(
+                useStyleDefaultCanvas = false,
+                activeStyle = activeVisualStyle,
+                preset = PresetWallpaper.PURE_OLED,
+                bundled = settings.bundledWallpaper,
+                customPath = "",
+                customTimestamp = settings.wallpaperTimestamp
+            )
+            else -> BackgroundVisualSpec(
+                useStyleDefaultCanvas = true,
+                activeStyle = activeVisualStyle,
+                preset = PresetWallpaper.COSMIC_NEBULA,
                 bundled = settings.bundledWallpaper,
                 customPath = "",
                 customTimestamp = 0L
@@ -141,8 +175,16 @@ internal fun resolveEffectiveBackgroundVisualSpec(
         }
     }
 
+    if (settings.useGlobalFixedWallpaper) {
+        return buildFromGlobalPreset()
+    }
+
     val explicitMap = com.zuekotv.app.data.model.StyleWallpaperBinding.decodeMap(settings.perStyleWallpaperBindingsJson)
     val hasExplicitBindingForStyle = explicitMap.containsKey(activeVisualStyle)
+    if (!hasExplicitBindingForStyle) {
+        return buildFromGlobalPreset()
+    }
+
     val styleBinding = explicitMap[activeVisualStyle]
         ?: com.zuekotv.app.data.model.StyleWallpaperBinding()
 
@@ -169,38 +211,29 @@ internal fun resolveEffectiveBackgroundVisualSpec(
                 preset = PresetWallpaper.BUNDLED_IMAGE,
                 bundled = chosen,
                 customPath = "",
-                customTimestamp = 0L
+                customTimestamp = settings.wallpaperTimestamp
             )
         }
 
         com.zuekotv.app.data.model.StyleWallpaperSourceKind.STYLE_DEFAULT -> {
-            if (hasActiveCustomPhoto && !hasExplicitBindingForStyle) {
-                BackgroundVisualSpec(
-                    useStyleDefaultCanvas = false,
-                    activeStyle = activeVisualStyle,
-                    preset = PresetWallpaper.CUSTOM_IMAGE,
-                    bundled = settings.bundledWallpaper,
-                    customPath = settings.customWallpaperPath,
-                    customTimestamp = settings.wallpaperTimestamp
-                )
-            } else {
-                BackgroundVisualSpec(
-                    useStyleDefaultCanvas = true,
-                    activeStyle = activeVisualStyle,
-                    preset = PresetWallpaper.COSMIC_NEBULA,
-                    bundled = settings.bundledWallpaper,
-                    customPath = "",
-                    customTimestamp = 0L
-                )
-            }
+            BackgroundVisualSpec(
+                useStyleDefaultCanvas = true,
+                activeStyle = activeVisualStyle,
+                preset = PresetWallpaper.COSMIC_NEBULA,
+                bundled = settings.bundledWallpaper,
+                customPath = "",
+                customTimestamp = 0L
+            )
         }
     }
 }
 
 /**
- * v1.4.2 PRO — Unified Root Background for Android TV (`isTv`) & Mobile:
- * - Custom wallpaper has absolute priority over the default cosmic canvas whenever active.
- * - Loaded via Coil at `Size.ORIGINAL` with `timestamp` cache-busting and zero cropping when `Modo: Ajustar` (`ContentScale.Fit`) is active.
+ * v1.4.3 PRO — Unified Root Background for Android TV (`isTv`) & Mobile:
+ * - Placed at base layer (`zIndex(0f)`) so transparent UI containers never occlude it.
+ * - Decoded via Coil to exact TV screen resolution (`screenWidthPx x screenHeightPx`) with `Precision.INEXACT`
+ *   and `timestamp` cache-busting (sharp full-screen quality without saturating TV Box RAM / GL texture limits).
+ * - Applies `ContentScale.Fit` in `Modo: Ajustar` and `ContentScale.Crop` in `Modo: Cubrir`.
  */
 @Composable
 fun CosmicBackgroundLayer(
@@ -213,9 +246,15 @@ fun CosmicBackgroundLayer(
     val blurFraction = settings.backgroundBlur.coerceIn(0f, 1f)
     val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
 
+    val (decodeWidthPx, decodeHeightPx) = remember(context, isTv) {
+        val dm = context.resources.displayMetrics
+        computeWallpaperScreenDecodePx(dm.widthPixels, dm.heightPixels, isTv)
+    }
+
     val scopeKey = remember(
         settings.useGlobalFixedWallpaper,
         settings.presetWallpaper,
+        settings.bundledWallpaper,
         settings.customWallpaperPath,
         activeVisualStyle,
         settings.perStyleWallpaperBindingsJson
@@ -259,24 +298,25 @@ fun CosmicBackgroundLayer(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .zIndex(0f)
                     .applyGpuWallpaperTransform(transformConfig)
             ) {
                 when {
                     spec.preset == PresetWallpaper.CUSTOM_IMAGE && sharpFile != null -> {
-                        val cacheStamp = remember(sharpFile.absolutePath, spec.customTimestamp) {
-                            "${spec.customTimestamp}_${sharpFile.lastModified()}_${sharpFile.length()}"
+                        val cacheStamp = remember(sharpFile.absolutePath, spec.customTimestamp, decodeWidthPx, decodeHeightPx) {
+                            "${spec.customTimestamp}_${sharpFile.lastModified()}_${sharpFile.length()}_${decodeWidthPx}x${decodeHeightPx}"
                         }
-                        val sharpReq = remember(sharpFile.absolutePath, cacheStamp) {
+                        val sharpReq = remember(sharpFile.absolutePath, cacheStamp, isTv) {
                             ImageRequest.Builder(context)
                                 .data(sharpFile)
-                                .size(coil.size.Size.ORIGINAL)
-                                .precision(coil.size.Precision.EXACT)
+                                .size(decodeWidthPx, decodeHeightPx)
+                                .precision(coil.size.Precision.INEXACT)
                                 .bitmapConfig(Bitmap.Config.ARGB_8888)
                                 .allowRgb565(false)
-                                .allowHardware(true)
+                                .allowHardware(!isTv)
                                 .setParameter("wallpaper_ts", cacheStamp)
-                                .memoryCacheKey("wp_orig_${sharpFile.absolutePath}_$cacheStamp")
-                                .diskCacheKey("wp_orig_${sharpFile.absolutePath}_$cacheStamp")
+                                .memoryCacheKey("wp_scr_${sharpFile.absolutePath}_$cacheStamp")
+                                .diskCacheKey("wp_scr_${sharpFile.absolutePath}_$cacheStamp")
                                 .crossfade(false)
                                 .build()
                         }
@@ -284,28 +324,37 @@ fun CosmicBackgroundLayer(
                             model = sharpReq,
                             contentDescription = null,
                             contentScale = contentScale,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(0f)
                         )
                     }
 
                     spec.useStyleDefaultCanvas -> {
                         StyleDefaultCosmicCanvas(
                             style = spec.activeStyle,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(0f)
                         )
                     }
 
                     spec.preset == PresetWallpaper.BUNDLED_IMAGE -> {
                         val bundled = spec.bundled
-                        val bundledReq = remember(bundled.resId) {
+                        val bundledStamp = remember(bundled.name, spec.customTimestamp, decodeWidthPx, decodeHeightPx) {
+                            "${bundled.name}_${spec.customTimestamp}_${decodeWidthPx}x${decodeHeightPx}"
+                        }
+                        val bundledReq = remember(bundled.resId, bundledStamp, isTv) {
                             ImageRequest.Builder(context)
                                 .data(bundled.resId)
-                                .size(coil.size.Size.ORIGINAL)
-                                .precision(coil.size.Precision.EXACT)
+                                .size(decodeWidthPx, decodeHeightPx)
+                                .precision(coil.size.Precision.INEXACT)
                                 .bitmapConfig(Bitmap.Config.ARGB_8888)
                                 .allowRgb565(false)
-                                .allowHardware(true)
-                                .memoryCacheKey("wp_bundled_orig_${bundled.name}")
+                                .allowHardware(!isTv)
+                                .setParameter("wallpaper_ts", bundledStamp)
+                                .memoryCacheKey("wp_bundled_scr_$bundledStamp")
+                                .diskCacheKey("wp_bundled_scr_$bundledStamp")
                                 .crossfade(false)
                                 .build()
                         }
@@ -313,25 +362,29 @@ fun CosmicBackgroundLayer(
                             model = bundledReq,
                             contentDescription = null,
                             contentScale = contentScale,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(0f)
                         )
                     }
 
                     spec.preset == PresetWallpaper.PURE_OLED -> {
-                        Box(modifier = Modifier.fillMaxSize().background(Color(0xFF010206)))
+                        Box(modifier = Modifier.fillMaxSize().zIndex(0f).background(Color(0xFF010206)))
                     }
 
                     else -> {
                         StyleDefaultCosmicCanvas(
                             style = spec.activeStyle,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .zIndex(0f)
                         )
                     }
                 }
             }
         }
 
-        Box(modifier = Modifier.fillMaxSize().then(android12BlurMod)) {
+        Box(modifier = Modifier.fillMaxSize().zIndex(0f).then(android12BlurMod)) {
             if (isTv) {
                 renderBackgroundSpec(targetSpec)
             } else {
@@ -347,7 +400,9 @@ fun CosmicBackgroundLayer(
 
         WallpaperVeilAndVignetteOverlay(
             config = transformConfig,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(1f)
         )
     }
 }
@@ -1091,7 +1146,14 @@ fun TopStatusBar(
         modifier = modifier
             .fillMaxWidth()
             .height(if (isTv) 54.dp else 52.dp)
-            .background(Color(0xD8070A16))
+            .background(
+                Brush.verticalGradient(
+                    colors = listOf(
+                        Color(0x88060914),
+                        Color(0x38060914)
+                    )
+                )
+            )
     ) {
         Row(
             modifier = Modifier

@@ -324,6 +324,11 @@ class MainPlayerController(context: Context) {
             }
         }
 
+        const val FAST_START_MIN_BUFFER_MS = 15_000
+        const val FAST_START_MAX_BUFFER_MS = 35_000
+        const val FAST_START_BUFFER_FOR_PLAYBACK_MS = 1_500
+        const val FAST_START_BUFFER_AFTER_REBUFFER_MS = 3_000
+
         @MainThread
         internal fun buildNewExoPlayer(
             context: Context,
@@ -334,12 +339,17 @@ class MainPlayerController(context: Context) {
                 .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
                 .setEnableDecoderFallback(true)
 
+            val minBuf = if (bufferProfile == BufferProfile.TURBO_INSTANT) FAST_START_MIN_BUFFER_MS else bufferProfile.minBufferMs
+            val maxBuf = if (bufferProfile == BufferProfile.TURBO_INSTANT) FAST_START_MAX_BUFFER_MS else bufferProfile.maxBufferMs
+            val playBuf = if (bufferProfile == BufferProfile.TURBO_INSTANT) FAST_START_BUFFER_FOR_PLAYBACK_MS else bufferProfile.bufferForPlaybackMs
+            val rebuf = if (bufferProfile == BufferProfile.TURBO_INSTANT) FAST_START_BUFFER_AFTER_REBUFFER_MS else bufferProfile.bufferForPlaybackAfterRebufferMs
+
             val loadControl = DefaultLoadControl.Builder()
                 .setBufferDurationsMs(
-                    bufferProfile.minBufferMs,
-                    bufferProfile.maxBufferMs,
-                    bufferProfile.bufferForPlaybackMs,
-                    bufferProfile.bufferForPlaybackAfterRebufferMs
+                    minBuf,
+                    maxBuf,
+                    playBuf,
+                    rebuf
                 )
                 .setTargetBufferBytes(bufferProfile.targetBufferBytes)
                 .setPrioritizeTimeOverSizeThresholds(false)

@@ -548,22 +548,25 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
         viewModel.navigateTo(target)
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = Modifier.fillMaxSize().background(Color.Transparent)) {
     if (!fullscreenPlayerActive) {
     CompositionLocalProvider(LocalFocusPreviewHost provides (if (isTv && previewDestination) focusPreviewHost else null)) {
-    Box(modifier = Modifier.fillMaxSize()) {
-        // 4A. Completely Isolated Dynamic Atmosphere Background (Per-Style GPU Canvas / Custom Image + GPU Transform)
+    Box(modifier = Modifier.fillMaxSize().background(Color.Transparent)) {
+        // 4A. Base Layer (zIndex 0f): Isolated Dynamic Atmosphere Background (Included WebP / Custom Photo / Per-Style GPU Canvas)
         IsolatedAtmosphereBackground(
             settingsFlow = viewModel.settings,
             activeVisualStyle = activeVisualStyle,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .zIndex(0f)
         )
 
-        // 4B. Rigid Root Shell: Column(Modifier.fillMaxSize()) -> [TopStatusBar 52.dp] + [Content Area weight(1f)]
-        //     No drawer, detail view, or animation ever invades TopStatusBar (Time & Temperature permanently visible).
+        // 4B. Rigid Root Shell (zIndex 1f, strictly Color.Transparent so base wallpaper is never occluded)
         Column(
             modifier = Modifier
                 .fillMaxSize()
+                .zIndex(1f)
+                .background(Color.Transparent)
                 .windowInsetsPadding(WindowInsets.systemBars)
                 .optionalKeyPanelBlur(hasActiveModal)
         ) {
@@ -586,9 +589,14 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .background(Color.Transparent)
             ) {
                 if (useSideRail) {
-                    Row(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Transparent)
+                    ) {
                         CyberOrbitalSideRail(
                             destinations = visibleDestinations,
                             selected = destination,
@@ -627,7 +635,12 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                             },
                             onOpenZuekoAi = { viewModel.openZuekoAiCenter() }
                         )
-                        Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .background(Color.Transparent)
+                        ) {
                             DestinationHost(
                                 destination = destination,
                                 viewModel = viewModel,
@@ -636,7 +649,11 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                         }
                     }
                 } else {
-                    Box(modifier = Modifier.fillMaxSize()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Transparent)
+                    ) {
                         DestinationHost(
                             destination = destination,
                             viewModel = viewModel,
@@ -1259,6 +1276,11 @@ private fun HomeDestinationPane(
     val forYouTodayRow = remember(forYouTodayRowRaw, kidsProfile) { KidsModeFilter.filterVod(forYouTodayRowRaw, kidsProfile) }
     val movieCatalogRowsRaw by viewModel.movieCatalogRows.collectAsStateWithLifecycle()
     val movieCatalogRows = remember(movieCatalogRowsRaw, kidsProfile) { KidsModeFilter.filterRows(movieCatalogRowsRaw, kidsProfile) }
+    val seriesCatalogRowsRaw by viewModel.seriesCatalogRows.collectAsStateWithLifecycle()
+    val seriesCatalogRows = remember(seriesCatalogRowsRaw, kidsProfile) { KidsModeFilter.filterRows(seriesCatalogRowsRaw, kidsProfile) }
+    val extraOrbitCatalogRows = remember(movieCatalogRows, seriesCatalogRows) {
+        movieCatalogRows + seriesCatalogRows
+    }
 
     val searchQuery by viewModel.searchQuery.collectAsStateWithLifecycle()
     val searchResultsRaw by viewModel.searchResults.collectAsStateWithLifecycle()
@@ -1316,6 +1338,7 @@ private fun HomeDestinationPane(
         onOpenSmartFolder = { viewModel.openSmartFolderFromHome(it) },
         catalogAddons = enabledCatalogAddons,
         homeAddonRows = homeAddonRows,
+        extraOrbitCatalogRows = extraOrbitCatalogRows,
         onOpenAddonHub = { viewModel.openAddonHub(it) },
         homeCatalogSlots = homeCatalogSlots,
         homeCatalogRowStates = homeCatalogRowStates,

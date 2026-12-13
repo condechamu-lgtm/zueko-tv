@@ -890,16 +890,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         val watchedIds = cw.mapNotNull { it.imdbId.takeIf { id -> id.isNotBlank() } }.toHashSet()
         val rawPool = if (prefersSeries) {
-            addonRows.flatMap { it.items.take(4) } + seriesRows.flatMap { it.items.take(6) } + movieRows.flatMap { it.items.take(6) }
+            addonRows.flatMap { it.items } + seriesRows.flatMap { it.items } + movieRows.flatMap { it.items }
         } else {
-            addonRows.flatMap { it.items.take(4) } + movieRows.flatMap { it.items.take(7) } + seriesRows.flatMap { it.items.take(5) }
+            addonRows.flatMap { it.items } + movieRows.flatMap { it.items } + seriesRows.flatMap { it.items }
         }
         val orderedPool = StremioM3uSeparationGuard.enforcePureStremioCards(rawPool)
 
-        val picked = ArrayList<VodCatalogCardItem>(14)
+        val picked = ArrayList<VodCatalogCardItem>(24)
         val seen = HashSet<String>()
         for (item in orderedPool) {
-            if (picked.size >= 14) break
+            if (picked.size >= 24) break
             val id = item.primaryMetaId
             if (id.isNotBlank() && !watchedIds.contains(id) && seen.add(id)) {
                 picked.add(
@@ -1858,16 +1858,91 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     ) {
         vodMetaJob?.cancel()
         vodStreamsJob?.cancel()
-        _isLoadingVodMeta.value = true
-        _activeVodDetail.value = null
+        val s = settings.value
+        val autoPlayTarget = forceAutoPlayBestAi || s.autoPlayBestUrlAi
+        val cachedMeta = repo.vodEngine.getCachedDetailedMeta(card, s.tmdbApiKey)
+        val initialMeta = cachedMeta ?: repo.vodEngine.buildInstantSeedMeta(card)
+
+        // 0 ms Immediate Render: populate _activeVodDetail immediately from LRU cache or card seed
+        _activeVodDetail.value = initialMeta
+        _isLoadingVodMeta.value = (cachedMeta == null)
         _selectedVodEpisode.value = null
         _activeVodStreams.value = emptyList()
         _aiStreamExplanation.value = ""
         _isLoadingVodStreams.value = false
 
+        fun chooseInitialSeriesEpisode(meta: VodDetailedMeta): VodEpisodeInfo? {
+            if (meta.episodes.isEmpty()) return null
+            val wpMap = watchProgressMap.value
+            return when {
+                preferredSeasonEpisode != null -> {
+                    meta.episodes.firstOrNull {
+                        it.season == preferredSeasonEpisode.first &&
+                            it.episode == preferredSeasonEpisode.second
+                    } ?: meta.episodes.first()
+                }
+                else -> {
+                    val inProgressEpId = wpMap.values
+                        .filter {
+                            it.imdbId == meta.imdbId &&
+                                !it.isCompleted &&
+                                (it.positionMs > 5_000L || it.isNextUp)
+                        }
+                        .maxByOrNull { it.updatedAt }
+                        ?.streamKey
+
+                    meta.episodes.firstOrNull { it.episodeId == inProgressEpId }
+                        ?: meta.episodes.firstOrNull { wpMap[it.episodeId]?.isCompleted != true }
+                        ?: meta.episodes.first()
+                }
+            }
+        }
+
+        // If full metadata is already in the 10-min LRU cache, start stream lookup (or cached stream hit) in 0 ms
+        if (cachedMeta != null) {
+            if (cachedMeta.mediaType == MediaType.SERIES && cachedMeta.episodes.isNotEmpty()) {
+                val chosenEp = chooseInitialSeriesEpisode(cachedMeta)
+                _selectedVodEpisode.value = chosenEp
+                if (chosenEp != null) {
+                    loadVodStreamsForTarget(
+                        mediaType = MediaType.SERIES,
+                        targetId = chosenEp.episodeId,
+                        rawCatalogType = cachedMeta.rawCatalogType,
+                        sourceAddonId = cachedMeta.sourceAddonId,
+                        allowAutoPlayAi = autoPlayTarget
+                    )
+                }
+            } else {
+                loadVodStreamsForTarget(
+                    mediaType = cachedMeta.mediaType,
+                    targetId = cachedMeta.imdbId,
+                    rawCatalogType = cachedMeta.rawCatalogType,
+                    sourceAddonId = cachedMeta.sourceAddonId,
+                    allowAutoPlayAi = autoPlayTarget
+                )
+            }
+            return
+        }
+
+        // For movies with a known universal stream ID (e.g., tt...), launch parallel addon stream queries at 0 ms!
+        val fastInitialMovieStreamTargetId = if (card.mediaType != MediaType.SERIES) {
+            card.imdbId.takeIf { it.startsWith("tt") }
+                ?: card.primaryMetaId.takeIf { it.isNotBlank() && !it.startsWith("tmdb:") }
+                ?: ""
+        } else {
+            ""
+        }
+        if (fastInitialMovieStreamTargetId.isNotBlank()) {
+            loadVodStreamsForTarget(
+                mediaType = card.mediaType,
+                targetId = fastInitialMovieStreamTargetId,
+                rawCatalogType = card.rawCatalogType,
+                sourceAddonId = card.sourceAddonId,
+                allowAutoPlayAi = autoPlayTarget
+            )
+        }
+
         vodMetaJob = viewModelScope.launch {
-            val s = settings.value
-            val autoPlayTarget = forceAutoPlayBestAi || s.autoPlayBestUrlAi
             val enabledAddons = runCatching { repo.dao.getEnabledVodAddons() }.getOrDefault(emptyList())
             repo.vodEngine.fetchDetailedMeta(card, s.tmdbApiKey, enabledAddons)
                 .onSuccess { meta ->
@@ -1894,38 +1969,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     }
 
                     if (meta.mediaType == MediaType.SERIES && meta.episodes.isNotEmpty()) {
-                        val wpMap = watchProgressMap.value
-                        val chosenEp = when {
-                            preferredSeasonEpisode != null -> {
-                                meta.episodes.firstOrNull {
-                                    it.season == preferredSeasonEpisode.first &&
-                                        it.episode == preferredSeasonEpisode.second
-                                } ?: meta.episodes.first()
-                            }
-                            else -> {
-                                val inProgressEpId = wpMap.values
-                                    .filter {
-                                        it.imdbId == meta.imdbId &&
-                                            !it.isCompleted &&
-                                            (it.positionMs > 5_000L || it.isNextUp)
-                                    }
-                                    .maxByOrNull { it.updatedAt }
-                                    ?.streamKey
-
-                                meta.episodes.firstOrNull { it.episodeId == inProgressEpId }
-                                    ?: meta.episodes.firstOrNull { wpMap[it.episodeId]?.isCompleted != true }
-                                    ?: meta.episodes.first()
-                            }
-                        }
+                        val chosenEp = chooseInitialSeriesEpisode(meta)
                         _selectedVodEpisode.value = chosenEp
-                        loadVodStreamsForTarget(
-                            mediaType = MediaType.SERIES,
-                            targetId = chosenEp.episodeId,
-                            rawCatalogType = meta.rawCatalogType,
-                            sourceAddonId = meta.sourceAddonId,
-                            allowAutoPlayAi = autoPlayTarget
-                        )
-                    } else {
+                        if (chosenEp != null) {
+                            loadVodStreamsForTarget(
+                                mediaType = MediaType.SERIES,
+                                targetId = chosenEp.episodeId,
+                                rawCatalogType = meta.rawCatalogType,
+                                sourceAddonId = meta.sourceAddonId,
+                                allowAutoPlayAi = autoPlayTarget
+                            )
+                        }
+                    } else if (fastInitialMovieStreamTargetId.isBlank() || meta.imdbId != fastInitialMovieStreamTargetId) {
                         loadVodStreamsForTarget(
                             mediaType = meta.mediaType,
                             targetId = meta.imdbId,
@@ -1935,10 +1990,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                         )
                     }
                 }
-                .onFailure { err ->
+                .onFailure {
+                    // Keep the instant seed metadata on screen so navigation and already-running streams still work!
                     _isLoadingVodMeta.value = false
-                    _activeVodDetail.value = null
-                    emitToast("No se pudo abrir la ficha: ${err.message}")
                 }
         }
     }
@@ -1964,7 +2018,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             meta.imdbId
         }
         _aiStreamExplanation.value = ""
-        loadVodStreamsForTarget(meta.mediaType, targetId, meta.rawCatalogType, meta.sourceAddonId, allowAutoPlayAi = false)
+        loadVodStreamsForTarget(
+            mediaType = meta.mediaType,
+            targetId = targetId,
+            rawCatalogType = meta.rawCatalogType,
+            sourceAddonId = meta.sourceAddonId,
+            allowAutoPlayAi = false,
+            forceRefresh = true
+        )
     }
 
     private fun loadVodStreamsForTarget(
@@ -1972,22 +2033,42 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         targetId: String,
         rawCatalogType: String = "",
         sourceAddonId: Long = 0L,
-        allowAutoPlayAi: Boolean = false
+        allowAutoPlayAi: Boolean = false,
+        forceRefresh: Boolean = false
     ) {
         vodStreamsJob?.cancel()
-        _activeVodStreams.value = emptyList()
         if (targetId.isBlank()) {
+            _activeVodStreams.value = emptyList()
             _isLoadingVodStreams.value = false
             return
         }
         vodStreamsJob = viewModelScope.launch {
             val enabledAddons = repo.dao.getEnabledVodAddons()
             if (enabledAddons.none { it.supportsStream }) {
+                _activeVodStreams.value = emptyList()
                 _isLoadingVodStreams.value = false
                 return@launch
             }
-            _isLoadingVodStreams.value = true
             val directOnly = settings.value.directHttpOnlyAddons
+            if (!forceRefresh) {
+                val cachedStreams = repo.vodEngine.getCachedStreams(mediaType, targetId, directOnly, enabledAddons)
+                if (!cachedStreams.isNullOrEmpty()) {
+                    _activeVodStreams.value = cachedStreams
+                    _isLoadingVodStreams.value = false
+                    if (allowAutoPlayAi && _activeVodDetail.value != null && _activePlayback.value == null) {
+                        val hasPlayable = cachedStreams.any {
+                            !it.requiresExternalApp && !it.isYouTube && (it.directUrl.isNotBlank() || it.isTorrent)
+                        }
+                        if (hasPlayable) {
+                            emitToast("⚡ Auto-Play 1-Clic IA: reproduciendo #1 Mejor URL anti-RAM (cambia en Fuentes)")
+                            selectAndPlayBestVodUrlForTv(playImmediately = true)
+                        }
+                    }
+                    return@launch
+                }
+            }
+            _activeVodStreams.value = emptyList()
+            _isLoadingVodStreams.value = true
             runCatching {
                 repo.vodEngine.observeStreamsForTargetFlow(
                     enabledAddons = enabledAddons,
@@ -1995,7 +2076,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     targetId = targetId,
                     rawCatalogType = rawCatalogType,
                     sourceAddonId = sourceAddonId,
-                    directHttpOnly = directOnly
+                    directHttpOnly = directOnly,
+                    forceRefresh = forceRefresh
                 ).collect { progressiveSnapshot ->
                     _activeVodStreams.value = progressiveSnapshot
                 }

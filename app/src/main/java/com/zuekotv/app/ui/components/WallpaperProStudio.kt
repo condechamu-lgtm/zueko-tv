@@ -149,8 +149,13 @@ fun resolveTransformScopeKey(
         return "GLOBAL_${settings.presetWallpaper.name}"
     }
     val explicitMap = StyleWallpaperBinding.decodeMap(settings.perStyleWallpaperBindingsJson)
-    if (hasActiveCustomPhoto && !explicitMap.containsKey(style)) {
-        return "GLOBAL_${PresetWallpaper.CUSTOM_IMAGE.name}"
+    if (!explicitMap.containsKey(style)) {
+        return when {
+            hasActiveCustomPhoto -> "GLOBAL_${PresetWallpaper.CUSTOM_IMAGE.name}"
+            settings.presetWallpaper == PresetWallpaper.BUNDLED_IMAGE -> "GLOBAL_${PresetWallpaper.BUNDLED_IMAGE.name}"
+            settings.presetWallpaper == PresetWallpaper.PURE_OLED -> "GLOBAL_${PresetWallpaper.PURE_OLED.name}"
+            else -> "${style.name}_${StyleWallpaperSourceKind.STYLE_DEFAULT.name}"
+        }
     }
     val binding = settings.resolveBindingForStyle(style)
     return "${style.name}_${binding.sourceKind.name}"
@@ -336,7 +341,7 @@ fun StyleDefaultCosmicCanvas(
 }
 
 /**
- * Veil darkness (`15%–85%`) + side vignette overlay for crystal-clear readability on Android TV & Mobile.
+ * Lightened veil (`15%–85%`) + subtle side vignette overlay so chosen wallpapers remain vivid and clearly visible on Android TV & Mobile.
  */
 @Composable
 fun WallpaperVeilAndVignetteOverlay(
@@ -344,10 +349,11 @@ fun WallpaperVeilAndVignetteOverlay(
     modifier: Modifier = Modifier
 ) {
     val c = config.clamped()
+    val effectiveVeilAlpha = (c.veilDarkness * 0.82f).coerceIn(0.08f, 0.85f)
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF040611).copy(alpha = c.veilDarkness))
+            .background(Color(0xFF040611).copy(alpha = effectiveVeilAlpha))
     ) {
         if (c.sideVignette) {
             Box(
@@ -356,10 +362,10 @@ fun WallpaperVeilAndVignetteOverlay(
                     .background(
                         Brush.horizontalGradient(
                             colors = listOf(
-                                Color(0xCC03050E),
+                                Color(0x6603050E),
                                 Color.Transparent,
                                 Color.Transparent,
-                                Color(0x8803050E)
+                                Color(0x3803050E)
                             )
                         )
                     )
@@ -576,7 +582,7 @@ fun WallpaperProStudioModal(
                     )
                 }
 
-                // 3. Top Floating Quick Bar (24.dp safe overscan margin + "v1.4.2 TV" title)
+                // 3. Top Floating Quick Bar (24.dp safe overscan margin + "v1.4.3 TV" title)
                 Row(
                     modifier = Modifier
                         .align(Alignment.TopCenter)
@@ -592,7 +598,7 @@ fun WallpaperProStudioModal(
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             Text(
-                                text = "🎨 Estudio Pro de Fondos • v1.4.2 TV",
+                                text = "🎨 Estudio Pro de Fondos • v1.4.3 TV",
                                 color = Color.White,
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 14.sp
@@ -933,11 +939,11 @@ fun WallpaperProStudioModal(
                                                         }
                                                     }
                                             ) {
-                                                val thumbReq = remember(wp.resId) {
+                                                val thumbReq = remember(wp.resId, isTv) {
                                                     ImageRequest.Builder(context)
                                                         .data(wp.resId)
                                                         .size(240, 135)
-                                                        .allowHardware(true)
+                                                        .allowHardware(!isTv)
                                                         .build()
                                                 }
                                                 Box(modifier = Modifier.fillMaxSize()) {

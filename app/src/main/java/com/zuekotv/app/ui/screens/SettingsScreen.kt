@@ -1909,10 +1909,12 @@ private fun BundledWallpaperThumbnail(
 ) {
     val context = LocalContext.current
     val dynAccent = LocalDynamicAccentColor.current
-    val thumbReq = remember(wallpaper.resId) {
+    val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
+    val thumbReq = remember(wallpaper.resId, isTv) {
         ImageRequest.Builder(context)
             .data(wallpaper.resId)
             .size(360, 240)
+            .allowHardware(!isTv)
             .memoryCacheKey("bundled_thumb_${wallpaper.name}")
             .crossfade(false)
             .build()

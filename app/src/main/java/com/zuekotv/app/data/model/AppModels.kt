@@ -126,12 +126,12 @@ enum class BufferProfile(
     val targetBufferBytes: Int
 ) {
     TURBO_INSTANT(
-        label = "Turbo TV Anti-RAM (1.5s • 24 MB máx)",
+        label = "Turbo TV Inicio Rápido (1.5s • 15s-35s)",
         shortLabel = "Turbo TV",
-        minBufferMs = 10_000,
-        maxBufferMs = 25_000,
+        minBufferMs = 15_000,
+        maxBufferMs = 35_000,
         bufferForPlaybackMs = 1_500,
-        bufferForPlaybackAfterRebufferMs = 2_500,
+        bufferForPlaybackAfterRebufferMs = 3_000,
         targetBufferBytes = 24 * 1024 * 1024
     ),
     LIGHT(
@@ -966,7 +966,7 @@ data class WallpaperTransformConfig(
     val flipVertical: Boolean = false,
     val rotationDegrees: Float = 0.0f,
     val fitMode: WallpaperFitMode = WallpaperFitMode.COVER,
-    val veilDarkness: Float = 0.45f,
+    val veilDarkness: Float = DEFAULT_VEIL,
     val sideVignette: Boolean = true
 ) {
     fun clamped(): WallpaperTransformConfig {
@@ -977,7 +977,7 @@ data class WallpaperTransformConfig(
             val mod = rotationDegrees % 360f
             if (mod < 0f) mod + 360f else mod
         } else 0.0f
-        val safeVeil = if (veilDarkness.isFinite()) veilDarkness.coerceIn(MIN_VEIL, MAX_VEIL) else 0.45f
+        val safeVeil = if (veilDarkness.isFinite()) veilDarkness.coerceIn(MIN_VEIL, MAX_VEIL) else DEFAULT_VEIL
         return copy(
             zoom = safeZoom,
             offsetX = safeOx,
@@ -1014,6 +1014,7 @@ data class WallpaperTransformConfig(
         const val MAX_OFFSET = 1.0f
         const val MIN_VEIL = 0.15f
         const val MAX_VEIL = 0.85f
+        const val DEFAULT_VEIL = 0.24f
 
         fun fromJson(obj: org.json.JSONObject?): WallpaperTransformConfig {
             if (obj == null) return WallpaperTransformConfig()
@@ -1028,7 +1029,7 @@ data class WallpaperTransformConfig(
                 flipVertical = obj.optBoolean("fv", false),
                 rotationDegrees = obj.optDouble("rot", 0.0).toFloat(),
                 fitMode = fit,
-                veilDarkness = obj.optDouble("veil", 0.45).toFloat(),
+                veilDarkness = obj.optDouble("veil", DEFAULT_VEIL.toDouble()).toFloat(),
                 sideVignette = obj.optBoolean("vig", true)
             ).clamped()
         }

@@ -624,10 +624,10 @@ class ZuekoEngineUnitTest {
     @Test
     fun cyberOrbitalNavigation_andTurboInstantBufferProfile_matchV121AntiRamSpecs() {
         val turbo = com.zuekotv.app.data.model.BufferProfile.TURBO_INSTANT
-        assertEquals(10_000, turbo.minBufferMs)
-        assertEquals(25_000, turbo.maxBufferMs)
+        assertEquals(15_000, turbo.minBufferMs)
+        assertEquals(35_000, turbo.maxBufferMs)
         assertEquals(1_500, turbo.bufferForPlaybackMs)
-        assertEquals(2_500, turbo.bufferForPlaybackAfterRebufferMs)
+        assertEquals(3_000, turbo.bufferForPlaybackAfterRebufferMs)
         assertEquals(24 * 1024 * 1024, turbo.targetBufferBytes)
 
         assertEquals(
@@ -1347,8 +1347,8 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(21, BuildConfig.VERSION_CODE)
-        assertEquals("1.4.2", BuildConfig.VERSION_NAME)
+        assertEquals(22, BuildConfig.VERSION_CODE)
+        assertEquals("1.4.3", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
             ?: java.io.File("app/signing/zueko-fixed.jks")
@@ -3010,6 +3010,145 @@ class ZuekoEngineUnitTest {
         } finally {
             tempRoot.deleteRecursively()
         }
+    }
+
+    // --- v1.4.3 PRO: 0ms VOD Open + 4500ms Timeout + 10-Min Memory LRU, TV Bundled/Custom Screen Decode & 160+ Item Infinite Orbit ---
+
+    @Test
+    fun v143_instantMovieSeedMeta_4500msTimeout_10MinMemoryLruCache_andFastStartExoPlayerBuffer() {
+        // 1. 0ms immediate seed metadata from cached catalog card
+        val sampleCard = com.zuekotv.app.data.model.VodCatalogCardItem(
+            id = "tt15239678",
+            imdbId = "tt15239678",
+            rawCatalogType = "movie",
+            mediaType = MediaType.MOVIE,
+            title = "Dune: Parte Dos",
+            posterUrl = "https://img.example.org/dune2_poster.jpg",
+            backdropUrl = "",
+            year = "2024",
+            rating = "8.6",
+            genre = "Ciencia Ficción • Aventura",
+            synopsis = "Paul Atreides se une a Chani y a los Fremen.",
+            runtime = "166 min",
+            sourceAddonId = 7L
+        )
+        val seedMeta = com.zuekotv.app.data.stremio.VodCatalogAddonEngine.buildInstantSeedMetaFromCard(sampleCard)
+        assertEquals("tt15239678", seedMeta.imdbId)
+        assertEquals("Dune: Parte Dos", seedMeta.title)
+        assertEquals("https://img.example.org/dune2_poster.jpg", seedMeta.posterUrl)
+        assertEquals("https://img.example.org/dune2_poster.jpg", seedMeta.backdropUrl)
+        assertEquals("2024", seedMeta.year)
+        assertEquals("8.6", seedMeta.rating)
+        assertEquals("Ciencia Ficción • Aventura", seedMeta.genres)
+        assertEquals("Paul Atreides se une a Chani y a los Fremen.", seedMeta.synopsis)
+        assertEquals("166 min", seedMeta.runtime)
+
+        // 2. Strict 4_500ms per-addon timeout & 10-minute (600_000ms) in-memory LRU cache
+        assertEquals(4_500L, com.zuekotv.app.data.stremio.VodCatalogAddonEngine.ADDON_QUERY_TIMEOUT_MS)
+        assertEquals(600_000L, com.zuekotv.app.data.stremio.VodCatalogAddonEngine.VOD_MEMORY_LRU_TTL_MS)
+
+        val lru = com.zuekotv.app.data.stremio.VodTimedLruCache<String, String>(maxEntries = 3, ttlMs = 600_000L)
+        lru.put("m1", "streams_1", nowMs = 1_000L)
+        lru.put("m2", "streams_2", nowMs = 2_000L)
+        lru.put("m3", "streams_3", nowMs = 3_000L)
+        // Touch m1 so m2 becomes least-recently-used
+        assertEquals("streams_1", lru.get("m1", nowMs = 10_000L))
+        lru.put("m4", "streams_4", nowMs = 11_000L)
+        assertEquals(3, lru.size(nowMs = 11_000L))
+        assertEquals(null, lru.get("m2", nowMs = 11_000L))
+        assertEquals("streams_1", lru.get("m1", nowMs = 600_500L))
+        // Expired after >10 minutes (600_000ms) from initial save at 1_000ms
+        assertEquals(null, lru.get("m1", nowMs = 601_002L))
+
+        // 3. Fast ExoPlayer DefaultLoadControl buffer durations
+        assertEquals(15_000, com.zuekotv.app.ui.player.MainPlayerController.FAST_START_MIN_BUFFER_MS)
+        assertEquals(35_000, com.zuekotv.app.ui.player.MainPlayerController.FAST_START_MAX_BUFFER_MS)
+        assertEquals(1_500, com.zuekotv.app.ui.player.MainPlayerController.FAST_START_BUFFER_FOR_PLAYBACK_MS)
+        assertEquals(3_000, com.zuekotv.app.ui.player.MainPlayerController.FAST_START_BUFFER_AFTER_REBUFFER_MS)
+    }
+
+    @Test
+    fun v143_androidTvBundledAndCustomWallpapers_screenResolutionDecode_andLighterDefaultVeil() {
+        // 1. TV screen resolution decode bounds (1080p & 4K crisp without RAM overflow)
+        assertEquals(1920 to 1080, com.zuekotv.app.ui.components.computeWallpaperScreenDecodePx(1920, 1080, isTv = true))
+        assertEquals(3840 to 2160, com.zuekotv.app.ui.components.computeWallpaperScreenDecodePx(3840, 2160, isTv = true))
+        assertEquals(1920 to 1080, com.zuekotv.app.ui.components.computeWallpaperScreenDecodePx(1080, 1920, isTv = true))
+
+        // 2. Lighter default veil (24%) so wallpapers shine clearly on TV
+        assertEquals(0.24f, com.zuekotv.app.data.model.WallpaperTransformConfig().veilDarkness, 0.001f)
+        assertEquals(0.24f, com.zuekotv.app.data.prefs.AppSettingsState().backgroundDim, 0.001f)
+
+        // 3. Bundled WebP Gallery wallpapers (45 WebPs) activate cleanly on Android TV even when useGlobalFixedWallpaper == false
+        assertTrue(BundledWallpaper.entries.size >= 45)
+        val tvBundledSettings = com.zuekotv.app.data.prefs.AppSettingsState(
+            deviceUiMode = com.zuekotv.app.data.model.DeviceUiMode.TV,
+            presetWallpaper = com.zuekotv.app.data.model.PresetWallpaper.BUNDLED_IMAGE,
+            bundledWallpaper = BundledWallpaper.WALLPAPER_07,
+            wallpaperTimestamp = 1797300000999L,
+            useGlobalFixedWallpaper = false,
+            perStyleWallpaperBindingsJson = ""
+        )
+        for (style in com.zuekotv.app.data.model.WallpaperVisualStyle.entries) {
+            val spec = com.zuekotv.app.ui.components.resolveEffectiveBackgroundVisualSpec(tvBundledSettings, style)
+            assertFalse("Bundled WebP must render directly on TV for $style", spec.useStyleDefaultCanvas)
+            assertEquals(com.zuekotv.app.data.model.PresetWallpaper.BUNDLED_IMAGE, spec.preset)
+            assertEquals(BundledWallpaper.WALLPAPER_07, spec.bundled)
+            assertEquals(1797300000999L, spec.customTimestamp)
+            assertEquals("GLOBAL_BUNDLED_IMAGE", com.zuekotv.app.ui.components.resolveTransformScopeKey(tvBundledSettings, style))
+        }
+
+        // 4. Default TV Cosmic Nebula still renders the 60 FPS per-style cosmic/Saturn canvas
+        val tvDefaultCosmic = tvBundledSettings.copy(presetWallpaper = com.zuekotv.app.data.model.PresetWallpaper.COSMIC_NEBULA)
+        val defaultSpec = com.zuekotv.app.ui.components.resolveEffectiveBackgroundVisualSpec(
+            tvDefaultCosmic,
+            com.zuekotv.app.data.model.WallpaperVisualStyle.FLUID_WAVES_SATURN
+        )
+        assertTrue(defaultSpec.useStyleDefaultCanvas)
+    }
+
+    @Test
+    fun v143_trueInfiniteOrbit_fullCatalog150PlusItems_modWrapForwardAndBackward() {
+        val math = com.zuekotv.app.ui.components.OrbitalCarouselMath
+        val listA = (1..90).map { i ->
+            com.zuekotv.app.data.model.VodCatalogCardItem(
+                id = "tt1000$i",
+                imdbId = "tt1000$i",
+                rawCatalogType = "movie",
+                mediaType = MediaType.MOVIE,
+                title = "Película Orbital #$i",
+                posterUrl = "https://img.example.org/p_$i.jpg"
+            )
+        }
+        val listB = (91..165).map { i ->
+            com.zuekotv.app.data.model.VodCatalogCardItem(
+                id = "tt1000$i",
+                imdbId = "tt1000$i",
+                rawCatalogType = "series",
+                mediaType = MediaType.SERIES,
+                title = "Serie Orbital #$i",
+                posterUrl = "https://img.example.org/s_$i.jpg"
+            )
+        }
+
+        // Zero .take(7) or .take(14) truncation: all 165 titles remain in the orbit pool!
+        val fullOrbitPool = math.buildFullCatalogOrbitPool(listA, listB)
+        assertEquals(165, fullOrbitPool.size)
+        assertEquals("Película Orbital #1", fullOrbitPool.first().title)
+        assertEquals("Serie Orbital #165", fullOrbitPool.last().title)
+
+        // Exact (centerIndex + delta).mod(allItems.size) infinite rotation forward and backward across all 165 items
+        var idx = 0
+        idx = math.advanceOrbitIndex(idx, -1, fullOrbitPool.size)
+        assertEquals(164, idx)
+        idx = math.advanceOrbitIndex(idx, +1, fullOrbitPool.size)
+        assertEquals(0, idx)
+
+        for (step in 1..165) {
+            idx = math.advanceOrbitIndex(idx, +1, fullOrbitPool.size)
+        }
+        assertEquals(0, idx)
+        assertEquals(25, math.advanceOrbitIndex(160, +30, fullOrbitPool.size))
+        assertEquals(135, math.advanceOrbitIndex(5, -35, fullOrbitPool.size))
     }
 }
 

@@ -969,15 +969,15 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
             )
         }
 
-        // 5B. Global "+ Añadir Lista M3U" Quick Modal
+        // 5B. Global Unified "+ Añadir Lista M3U / Agregar lista M3U" Modal
         if (showAddM3uQuickDialog) {
             AddM3uQuickDialog(
                 isSyncing = isSyncing,
-                onAddM3uUrl = { name, url, epg, ua ->
-                    viewModel.addM3uUrl(name, url, epg, ua, "", 12)
+                onAddM3uUrl = { name, url, epg, ua, customUa, autoHours ->
+                    viewModel.addM3uUrl(name, url, epg, ua, customUa, autoHours)
                 },
-                onAddM3uFile = { name, uri, ua ->
-                    viewModel.addM3uFile(name, uri, ua, "")
+                onAddM3uFile = { name, uri, ua, customUa ->
+                    viewModel.addM3uFile(name, uri, ua, customUa)
                 },
                 onOpenQrMagic = { viewModel.startQrMagicServer() },
                 onShowToast = { viewModel.emitToast(it) },
@@ -1790,6 +1790,7 @@ private fun SettingsDestinationPane(viewModel: MainViewModel) {
         },
         onDeleteM3uSource = { viewModel.deleteSource(it) },
         onAutoCleanM3uWithAi = { viewModel.autoCleanM3uWithAi() },
+        onOpenAddM3uDialog = { viewModel.openAddM3uQuickDialog() },
         atmosphereCatalog = atmosphereCatalog,
         onUploadCustomGalleryWallpaper = { viewModel.uploadPhotoToDynamicGallery(it) },
         onSelectSpecificAtmosphereItem = { viewModel.selectSpecificAtmosphereItem(it) },

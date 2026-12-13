@@ -252,15 +252,20 @@ fun LiveTvScreen(
                     }
                 }
 
-                val tvBtnPad = PaddingValues(horizontal = 8.dp, vertical = 3.dp)
+                val tvBtnPad = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
 
-                GlassButton(
-                    text = "Añadir Lista M3U",
-                    icon = Icons.Default.Add,
-                    accent = true,
-                    contentPadding = tvBtnPad,
-                    onClick = onOpenAddM3uDialog
-                )
+                @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+                androidx.compose.runtime.CompositionLocalProvider(
+                    androidx.compose.material3.LocalMinimumInteractiveComponentSize provides androidx.compose.ui.unit.Dp.Unspecified
+                ) {
+                    GlassButton(
+                        text = "Añadir Lista M3U",
+                        icon = Icons.Default.Add,
+                        accent = true,
+                        contentPadding = tvBtnPad,
+                        onClick = onOpenAddM3uDialog
+                    )
+                }
 
                 GlassFilterChip(
                     label = "Listas (${m3uSources.size})",

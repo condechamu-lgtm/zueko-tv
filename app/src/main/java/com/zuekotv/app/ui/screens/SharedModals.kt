@@ -23,8 +23,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Favorite
 import androidx.compose.material.icons.filled.FavoriteBorder
 import androidx.compose.material.icons.filled.PlayArrow
@@ -44,6 +48,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
@@ -757,147 +762,328 @@ fun GitHubUpdateDialog(
 }
 
 /**
- * Global "+ Añadir Lista M3U" quick modal accessible from Inicio, TV en Vivo, and Fuentes & Ajustes.
+ * Sanitizes M3U / M3U8 URLs pasted from Google TV virtual remote or clipboard.
+ */
+object M3uClipboardHelper {
+    private val HTTP_TOKEN_REGEX = Regex("""https?://\S+""", RegexOption.IGNORE_CASE)
+
+    fun sanitizePastedUrl(raw: String?): String {
+        if (raw.isNullOrBlank()) return ""
+        val cleaned = raw
+            .replace("\u200B", "")
+            .replace("\uFEFF", "")
+            .replace("\r", " ")
+            .replace("\n", " ")
+            .replace("\t", " ")
+            .trim()
+        if (cleaned.isEmpty()) return ""
+        if (cleaned.startsWith("http://", ignoreCase = true) ||
+            cleaned.startsWith("https://", ignoreCase = true)
+        ) {
+            return cleaned.substringBefore(' ').trim()
+        }
+        return HTTP_TOKEN_REGEX.find(cleaned)?.value?.trim() ?: cleaned
+    }
+}
+
+/**
+ * Unified "+ Añadir Lista M3U / Agregar lista M3U" dialog shared identically between
+ * the top "+ Añadir Lista M3U" button in Listas M3U and "Ajustes → Agregar lista M3U".
  */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AddM3uQuickDialog(
     isSyncing: Boolean,
-    onAddM3uUrl: (name: String, url: String, epgUrl: String, ua: com.zuekotv.app.data.model.UserAgentPreset) -> Unit,
-    onAddM3uFile: (name: String, uri: Uri, ua: com.zuekotv.app.data.model.UserAgentPreset) -> Unit,
+    onAddM3uUrl: (
+        name: String,
+        url: String,
+        epgUrl: String,
+        ua: com.zuekotv.app.data.model.UserAgentPreset,
+        customUa: String,
+        autoHours: Int
+    ) -> Unit,
+    onAddM3uFile: (
+        name: String,
+        uri: Uri,
+        ua: com.zuekotv.app.data.model.UserAgentPreset,
+        customUa: String
+    ) -> Unit,
     onOpenQrMagic: () -> Unit,
     onShowToast: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    val isTv = LocalIsTvDevice.current
+    val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
+
     var name by remember { mutableStateOf("") }
     var url by remember { mutableStateOf("") }
     var epg by remember { mutableStateOf("") }
     var uaPreset by remember { mutableStateOf(com.zuekotv.app.data.model.UserAgentPreset.DEFAULT) }
+    var customUa by remember { mutableStateOf("") }
+    var autoHours by remember { mutableIntStateOf(12) }
+    var showAdvancedOptions by remember { mutableStateOf(false) }
+
+    val urlFocusRequester = remember { FocusRequester() }
+    var isUrlFieldFocused by remember { mutableStateOf(false) }
+
+    // Auto-focus URL text field on Android TV so Google TV virtual remote can paste immediately
+    LaunchedEffect(Unit) {
+        if (isTv) {
+            repeat(4) { attempt ->
+                delay(if (attempt == 0) 60L else 110L)
+                runCatching { urlFocusRequester.requestFocus() }
+                if (isUrlFieldFocused) return@LaunchedEffect
+            }
+        }
+    }
 
     val filePicker = androidx.activity.compose.rememberLauncherForActivityResult(
         contract = androidx.activity.result.contract.ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
-            onAddM3uFile(name.ifBlank { "Lista M3U Local" }, uri, uaPreset)
+            onAddM3uFile(name.ifBlank { "Archivo M3U Local" }, uri, uaPreset, customUa)
             onDismiss()
         }
     }
 
-    Dialog(onDismissRequest = onDismiss) {
-        GlassPanel(extraOpacityBoost = 0.64f, modifier = Modifier.fillMaxWidth()) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+    val submitM3uUrl: () -> Unit = {
+        val cleanUrl = M3uClipboardHelper.sanitizePastedUrl(url)
+        if (cleanUrl.isNotBlank() && !isSyncing) {
+            onAddM3uUrl(
+                name.trim().ifBlank { "Lista M3U" },
+                cleanUrl,
+                epg.trim(),
+                uaPreset,
+                customUa.trim(),
+                autoHours
+            )
+            onDismiss()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = androidx.compose.ui.window.DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            GlassPanel(
+                extraOpacityBoost = 0.72f,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 700.dp)
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Column(
+                    modifier = Modifier
+                        .verticalScroll(rememberScrollState())
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
-                            text = "+ Añadir Lista M3U / M3U8",
+                            text = "+ Agregar Nueva Lista M3U / M3U8",
                             color = Color.White,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 19.sp
                         )
                         Text(
-                            text = "Importa canales de TV en Vivo, películas y series por URL, archivo local o Puente QR",
+                            text = "Pega tu enlace con el control virtual de Google TV, desde el portapapeles o envíalo sin teclado por Puente QR.",
                             color = com.zuekotv.app.ui.theme.ZuekoSky,
                             fontSize = 12.sp
                         )
                     }
-                    GlassButton(
-                        text = "Pegar desde portapapeles",
-                        icon = ZuekoIcons.ClipboardPaste,
-                        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 7.dp),
-                        onClick = {
-                            val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                            val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                            if (clip.isNotBlank()) {
-                                url = clip
-                                onShowToast("URL M3U pegada desde portapapeles")
-                            } else {
-                                onShowToast("Portapapeles vacío")
+
+                    // Direct Clipboard Paste (LocalClipboardManager) + Puente QR shortcuts
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GlassButton(
+                            text = "Pegar desde portapapeles",
+                            icon = ZuekoIcons.ClipboardPaste,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                horizontal = 12.dp,
+                                vertical = 8.dp
+                            ),
+                            onClick = {
+                                val composeClip = clipboardManager.getText()?.text
+                                val fallbackClip = if (composeClip.isNullOrBlank()) {
+                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+                                    cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                                } else {
+                                    composeClip
+                                }
+                                val cleanClip = M3uClipboardHelper.sanitizePastedUrl(fallbackClip)
+                                if (cleanClip.isNotBlank()) {
+                                    url = cleanClip
+                                    onShowToast("URL M3U pegada desde portapapeles")
+                                } else {
+                                    onShowToast("El portapapeles está vacío")
+                                }
+                            }
+                        )
+                        GlassButton(
+                            text = "Enviar por Puente QR",
+                            icon = ZuekoIcons.QrCode,
+                            accent = true,
+                            contentPadding = androidx.compose.foundation.layout.PaddingValues(
+                                horizontal = 12.dp,
+                                vertical = 8.dp
+                            ),
+                            onClick = {
+                                onDismiss()
+                                onOpenQrMagic()
+                            }
+                        )
+                    }
+
+                    androidx.compose.material3.OutlinedTextField(
+                        value = url,
+                        onValueChange = { raw ->
+                            url = raw.replace("\r", "").replace("\n", "")
+                        },
+                        label = {
+                            Text(
+                                "URL de la lista (.m3u / .m3u8 — https://... o http://...)",
+                                color = ZuekoTextMuted,
+                                fontSize = 12.sp
+                            )
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(12.dp),
+                        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(
+                            keyboardType = androidx.compose.ui.text.input.KeyboardType.Uri,
+                            imeAction = androidx.compose.ui.text.input.ImeAction.Done
+                        ),
+                        keyboardActions = androidx.compose.foundation.text.KeyboardActions(
+                            onDone = { submitM3uUrl() }
+                        ),
+                        colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = com.zuekotv.app.ui.theme.ZuekoCyan,
+                            unfocusedBorderColor = Color.White.copy(alpha = 0.26f),
+                            focusedContainerColor = Color(0xFF0F3B5E).copy(alpha = 0.28f),
+                            unfocusedContainerColor = Color.Transparent,
+                            focusedLabelColor = com.zuekotv.app.ui.theme.ZuekoCyan,
+                            focusedTextColor = Color.White,
+                            unfocusedTextColor = Color.White,
+                            cursorColor = com.zuekotv.app.ui.theme.ZuekoCyan
+                        ),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .focusRequester(urlFocusRequester)
+                            .onFocusChanged { st ->
+                                isUrlFieldFocused = st.isFocused || st.hasFocus
+                            }
+                    )
+
+                    GlassInput(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = "Nombre personalizado (Ej: Deportes Premium / IPTV Casa)"
+                    )
+
+                    GlassInput(
+                        value = epg,
+                        onValueChange = { epg = it },
+                        label = "URL Guía EPG XMLTV (opcional)"
+                    )
+
+                    val autoHoursLabel = when (autoHours) {
+                        0 -> "Manual"
+                        1 -> "Al abrir la app"
+                        24 -> "Cada 24h"
+                        else -> "Cada 12h"
+                    }
+                    GlassFilterChip(
+                        label = if (showAdvancedOptions) {
+                            "▴ Ocultar User-Agent y Auto-actualización"
+                        } else {
+                            "⚙️ User-Agent: ${uaPreset.label} • Sync: $autoHoursLabel"
+                        },
+                        selected = showAdvancedOptions,
+                        onClick = { showAdvancedOptions = !showAdvancedOptions }
+                    )
+
+                    if (showAdvancedOptions) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(
+                                text = "User-Agent (compatibilidad con proveedores M3U):",
+                                color = ZuekoTextSecondary,
+                                fontSize = 12.sp
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                com.zuekotv.app.data.model.UserAgentPreset.entries.forEach { preset ->
+                                    GlassFilterChip(
+                                        label = preset.label,
+                                        selected = uaPreset == preset,
+                                        onClick = { uaPreset = preset }
+                                    )
+                                }
+                            }
+                            if (uaPreset == com.zuekotv.app.data.model.UserAgentPreset.CUSTOM) {
+                                GlassInput(
+                                    value = customUa,
+                                    onValueChange = { customUa = it },
+                                    label = "User-Agent personalizado (Ej: VLC/3.0.18 LibVLC/3.0.18)"
+                                )
+                            }
+
+                            Text(
+                                text = "Actualización automática en segundo plano (Lista + EPG):",
+                                color = ZuekoTextSecondary,
+                                fontSize = 12.sp
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                listOf(
+                                    0 to "Manual",
+                                    1 to "Al abrir la app",
+                                    12 to "Cada 12h",
+                                    24 to "Cada 24h"
+                                ).forEach { (hrs, lbl) ->
+                                    GlassFilterChip(
+                                        label = lbl,
+                                        selected = autoHours == hrs,
+                                        onClick = { autoHours = hrs }
+                                    )
+                                }
                             }
                         }
-                    )
-                }
+                    }
 
-                androidx.compose.material3.OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    label = { Text("Nombre de la lista (Ej: Deportes / IPTV Casa)", fontSize = 12.sp) },
-                    singleLine = true,
-                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedBorderColor = com.zuekotv.app.ui.theme.ZuekoSky,
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                androidx.compose.material3.OutlinedTextField(
-                    value = url,
-                    onValueChange = { url = it },
-                    label = { Text("URL .m3u / .m3u8 (https://...)", fontSize = 12.sp) },
-                    singleLine = true,
-                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedBorderColor = com.zuekotv.app.ui.theme.ZuekoSky,
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                androidx.compose.material3.OutlinedTextField(
-                    value = epg,
-                    onValueChange = { epg = it },
-                    label = { Text("Guía EPG XMLTV opcional", fontSize = 12.sp) },
-                    singleLine = true,
-                    colors = androidx.compose.material3.OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedBorderColor = ZuekoViolet,
-                        unfocusedBorderColor = Color.White.copy(alpha = 0.20f)
-                    ),
-                    modifier = Modifier.fillMaxWidth()
-                )
-
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    GlassButton(
-                        text = if (isSyncing) "Cargando..." else "Cargar URL M3U",
-                        icon = Icons.Default.PlayArrow,
-                        accent = true,
-                        enabled = url.isNotBlank() && !isSyncing,
-                        onClick = {
-                            onAddM3uUrl(name.ifBlank { "Lista M3U" }, url.trim(), epg.trim(), uaPreset)
-                            onDismiss()
-                        }
-                    )
-                    GlassButton(
-                        text = "Archivo .m3u / .m3u8",
-                        icon = ZuekoIcons.FolderHolo,
-                        onClick = {
-                            runCatching { filePicker.launch(arrayOf("*/*")) }
-                                .onFailure { onShowToast("Usa Enviar desde Celular (QR) en este TV") }
-                        }
-                    )
-                    GlassButton(
-                        text = "Enviar por QR",
-                        icon = ZuekoIcons.QrCode,
-                        onClick = {
-                            onDismiss()
-                            onOpenQrMagic()
-                        }
-                    )
-                    GlassButton(text = "Cerrar", onClick = onDismiss)
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        GlassButton(
+                            text = if (isSyncing) "Cargando..." else "Agregar URL M3U",
+                            icon = Icons.Default.Add,
+                            accent = true,
+                            enabled = url.trim().isNotBlank() && !isSyncing,
+                            onClick = submitM3uUrl
+                        )
+                        GlassButton(
+                            text = "Importar archivo .m3u / .m3u8",
+                            icon = ZuekoIcons.FolderHolo,
+                            onClick = {
+                                runCatching { filePicker.launch(arrayOf("*/*")) }
+                                    .onFailure {
+                                        onShowToast("Sin explorador local en este TV; usa 'Enviar por Puente QR'")
+                                    }
+                            }
+                        )
+                        GlassButton(text = "Cerrar", onClick = onDismiss)
+                    }
                 }
             }
         }

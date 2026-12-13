@@ -1347,7 +1347,7 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(23, BuildConfig.VERSION_CODE)
+        assertEquals(24, BuildConfig.VERSION_CODE)
         assertEquals("1.4.4", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
@@ -3193,6 +3193,39 @@ class ZuekoEngineUnitTest {
         assertEquals(com.zuekotv.app.data.model.WallpaperFitMode.FIT, migratedCfg.fitMode)
         assertEquals(0.15f, migratedCfg.veilDarkness, 0.0001f)
         assertFalse(migratedCfg.sideVignette)
+    }
+
+    @Test
+    fun v144_unifiedM3uClipboardSanitizer_andSettingsZeroJitterFocusSpec() {
+        // 1. Unified AddM3uQuickDialog clipboard & Google TV virtual remote URL sanitizer
+        val sanitize = com.zuekotv.app.ui.screens.M3uClipboardHelper::sanitizePastedUrl
+        assertEquals("", sanitize(null))
+        assertEquals("", sanitize("   \r\n\t  "))
+        assertEquals(
+            "https://iptv.servidor.co/lista/deportes.m3u8",
+            sanitize("  \uFEFFhttps://iptv.servidor.co/lista/deportes.m3u8\r\n  ")
+        )
+        assertEquals(
+            "http://panel.tv:8080/get.php?username=demo&password=123&type=m3u_plus&output=ts",
+            sanitize("Lista M3U TV:\nhttp://panel.tv:8080/get.php?username=demo&password=123&type=m3u_plus&output=ts\nEnviado")
+        )
+
+        // 2. SettingsScreen zero-jitter focus & BringIntoView invariants
+        val spec = com.zuekotv.app.ui.screens.SettingsFocusSpec
+        assertEquals(1.02f, spec.FOCUS_SCALE_GPU, 0.0001f)
+        assertEquals(1.0f, spec.UNFOCUSED_SCALE_GPU, 0.0001f)
+        assertEquals(24, spec.CONTENT_PADDING_DP)
+        assertEquals(
+            spec.borderWidthDpForState(isFocused = false),
+            spec.borderWidthDpForState(isFocused = true),
+            0.0001f
+        )
+
+        // BringIntoViewRequester fires strictly on false -> true focus transition
+        assertTrue(spec.shouldTriggerBringIntoView(wasFocused = false, isNowFocused = true))
+        assertFalse(spec.shouldTriggerBringIntoView(wasFocused = true, isNowFocused = true))
+        assertFalse(spec.shouldTriggerBringIntoView(wasFocused = false, isNowFocused = false))
+        assertFalse(spec.shouldTriggerBringIntoView(wasFocused = true, isNowFocused = false))
     }
 }
 

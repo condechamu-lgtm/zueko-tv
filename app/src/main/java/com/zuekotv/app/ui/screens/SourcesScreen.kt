@@ -83,9 +83,11 @@ fun SourcesScreen(
     onToggleLockSource: (PlaylistSourceEntity) -> Unit,
     onDeleteSource: (Long) -> Unit,
     onAutoCleanM3uWithAi: () -> Unit = {},
+    onOpenAddM3uDialog: (() -> Unit)? = null,
     onShowToast: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val clipboardManager = androidx.compose.ui.platform.LocalClipboardManager.current
     var uaPreset by remember { mutableStateOf(UserAgentPreset.DEFAULT) }
     var customUa by remember { mutableStateOf("") }
     var autoHours by remember { mutableIntStateOf(12) }
@@ -138,10 +140,10 @@ fun SourcesScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 14.dp, bottom = 96.dp),
+        contentPadding = PaddingValues(24.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // 1. Header + AI M3U Auto-Cleaner CTA
+        // 1. Header + Unified Add M3U Dialog Button + AI M3U Auto-Cleaner CTA
         item(key = "sources_header") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -161,21 +163,35 @@ fun SourcesScreen(
                         color = ZuekoTextSecondary
                     )
                 }
-                if (isSyncing) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        com.zuekotv.app.ui.components.SaturnOrbitLoader(size = 22.dp)
-                        Spacer(Modifier.width(8.dp))
-                        Text("Indexando...", color = ZuekoSky, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (onOpenAddM3uDialog != null) {
+                        GlassButton(
+                            text = "Agregar lista M3U",
+                            icon = Icons.Default.Add,
+                            accent = true,
+                            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 9.dp),
+                            onClick = onOpenAddM3uDialog
+                        )
                     }
-                } else if (sources.isNotEmpty()) {
-                    GlassButton(
-                        text = if (isCleaningM3uWithAi) "Organizando IA..." else "✨ Limpiar M3U con IA",
-                        icon = ZuekoIcons.Sparkles,
-                        accent = true,
-                        enabled = !isCleaningM3uWithAi,
-                        contentPadding = PaddingValues(horizontal = 13.dp, vertical = 9.dp),
-                        onClick = onAutoCleanM3uWithAi
-                    )
+                    if (isSyncing) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            com.zuekotv.app.ui.components.SaturnOrbitLoader(size = 22.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Indexando...", color = ZuekoSky, fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                        }
+                    } else if (sources.isNotEmpty()) {
+                        GlassButton(
+                            text = if (isCleaningM3uWithAi) "Organizando IA..." else "✨ Limpiar M3U con IA",
+                            icon = ZuekoIcons.Sparkles,
+                            accent = true,
+                            enabled = !isCleaningM3uWithAi,
+                            contentPadding = PaddingValues(horizontal = 13.dp, vertical = 9.dp),
+                            onClick = onAutoCleanM3uWithAi
+                        )
+                    }
                 }
             }
         }
@@ -204,7 +220,7 @@ fun SourcesScreen(
                     }
                     Spacer(Modifier.width(14.dp))
                     GlassButton(
-                        text = "QR Celular",
+                        text = "Enviar por Puente QR",
                         icon = ZuekoIcons.QrCode,
                         accent = true,
                         onClick = onOpenQrMagic
@@ -213,7 +229,7 @@ fun SourcesScreen(
             }
         }
 
-        // 3. M3U / M3U8 URL + Clipboard Paste + Local File Form
+        // 3. M3U / M3U8 URL + LocalClipboardManager Paste + Puente QR + Local File Form
         item(key = "sources_add_form") {
             GlassPanel(modifier = Modifier.fillMaxWidth()) {
                 Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -228,21 +244,35 @@ fun SourcesScreen(
                             color = Color.White,
                             fontSize = 16.sp
                         )
-                        GlassButton(
-                            text = "Pegar URL",
-                            icon = ZuekoIcons.ClipboardPaste,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
-                            onClick = {
-                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
-                                if (clipText.isNotBlank()) {
-                                    m3uUrl = clipText
-                                    onShowToast("URL pegada desde el portapapeles")
-                                } else {
-                                    onShowToast("El portapapeles está vacío")
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            GlassButton(
+                                text = "Pegar desde portapapeles",
+                                icon = ZuekoIcons.ClipboardPaste,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                onClick = {
+                                    val composeClip = clipboardManager.getText()?.text
+                                    val fallbackClip = if (composeClip.isNullOrBlank()) {
+                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                        cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                                    } else {
+                                        composeClip
+                                    }
+                                    val clipText = M3uClipboardHelper.sanitizePastedUrl(fallbackClip)
+                                    if (clipText.isNotBlank()) {
+                                        m3uUrl = clipText
+                                        onShowToast("URL pegada desde el portapapeles")
+                                    } else {
+                                        onShowToast("El portapapeles está vacío")
+                                    }
                                 }
-                            }
-                        )
+                            )
+                            GlassButton(
+                                text = "Enviar por Puente QR",
+                                icon = ZuekoIcons.QrCode,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
+                                onClick = onOpenQrMagic
+                            )
+                        }
                     }
                     GlassInput(
                         value = m3uName,
@@ -251,7 +281,7 @@ fun SourcesScreen(
                     )
                     GlassInput(
                         value = m3uUrl,
-                        onValueChange = { m3uUrl = it },
+                        onValueChange = { m3uUrl = it.replace("\r", "").replace("\n", "") },
                         label = "URL de la lista (.m3u / .m3u8)"
                     )
                     GlassInput(
@@ -277,11 +307,14 @@ fun SourcesScreen(
                             text = "Agregar URL M3U",
                             icon = Icons.Default.Add,
                             accent = true,
-                            enabled = m3uUrl.isNotBlank() && !isSyncing,
+                            enabled = m3uUrl.trim().isNotBlank() && !isSyncing,
                             onClick = {
-                                onAddM3uUrl(m3uName, m3uUrl, m3uEpg, uaPreset, customUa, autoHours)
-                                m3uName = ""
-                                m3uUrl = ""
+                                val cleanUrl = M3uClipboardHelper.sanitizePastedUrl(m3uUrl)
+                                if (cleanUrl.isNotBlank()) {
+                                    onAddM3uUrl(m3uName, cleanUrl, m3uEpg, uaPreset, customUa, autoHours)
+                                    m3uName = ""
+                                    m3uUrl = ""
+                                }
                             }
                         )
                         GlassButton(
@@ -289,7 +322,7 @@ fun SourcesScreen(
                             onClick = {
                                 runCatching { localM3uPicker.launch(arrayOf("*/*")) }
                                     .onFailure {
-                                        onShowToast("Sin explorador local en este TV; usa 'QR Celular' para subir tu archivo .m3u")
+                                        onShowToast("Sin explorador local en este TV; usa 'Enviar por Puente QR'")
                                     }
                             }
                         )

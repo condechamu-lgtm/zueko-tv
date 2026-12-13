@@ -4,20 +4,28 @@ import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
 import android.os.Build
+import android.text.format.DateFormat
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -27,7 +35,11 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
@@ -35,34 +47,62 @@ import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Refresh
-import com.zuekotv.app.ui.components.SaturnOrbitLoader
 import androidx.compose.material3.Icon
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import com.zuekotv.app.BuildConfig
 import com.zuekotv.app.data.ai.GroqAiService
+import com.zuekotv.app.data.backup.BackupManager
 import com.zuekotv.app.data.local.PlaylistSourceEntity
 import com.zuekotv.app.data.local.VodAddonEntity
 import com.zuekotv.app.data.model.AddonDiagnosticResult
@@ -71,6 +111,9 @@ import com.zuekotv.app.data.model.AtmosphereWallpaperItem
 import com.zuekotv.app.data.model.BufferProfile
 import com.zuekotv.app.data.model.BundledWallpaper
 import com.zuekotv.app.data.model.DeviceUiMode
+import com.zuekotv.app.data.model.DoctorActionFix
+import com.zuekotv.app.data.model.DoctorHealthLevel
+import com.zuekotv.app.data.model.DoctorZuekoReport
 import com.zuekotv.app.data.model.PreferredAudioLang
 import com.zuekotv.app.data.model.PreferredSubtitleLang
 import com.zuekotv.app.data.model.PresetWallpaper
@@ -79,32 +122,106 @@ import com.zuekotv.app.data.model.SettingsHubSubTab
 import com.zuekotv.app.data.model.UserAgentPreset
 import com.zuekotv.app.data.prefs.AppSettingsState
 import com.zuekotv.app.data.stremio.VodCatalogAddonEngine
-import com.zuekotv.app.ui.components.GlassButton
-import com.zuekotv.app.ui.components.GlassFilterChip
-import com.zuekotv.app.ui.components.GlassFocusableCard
-import com.zuekotv.app.ui.components.GlassIconButton
 import com.zuekotv.app.ui.components.GlassPanel
-import com.zuekotv.app.ui.components.GlassTvSlider
 import com.zuekotv.app.ui.components.MediaArtwork
+import com.zuekotv.app.ui.components.SaturnOrbitLoader
 import com.zuekotv.app.ui.components.ZuekoIcons
 import com.zuekotv.app.ui.theme.LocalDynamicAccentColor
+import com.zuekotv.app.ui.theme.LocalGlassOpacity
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoAmber
+import com.zuekotv.app.ui.theme.ZuekoCyan
+import com.zuekotv.app.ui.theme.ZuekoCyberGlass
+import com.zuekotv.app.ui.theme.ZuekoCyberGlassElevated
 import com.zuekotv.app.ui.theme.ZuekoEmerald
 import com.zuekotv.app.ui.theme.ZuekoRose
 import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoTextMuted
+import com.zuekotv.app.ui.theme.ZuekoTextPrimary
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoViolet
-import androidx.compose.foundation.focusGroup
-import com.zuekotv.app.data.model.DoctorActionFix
-import com.zuekotv.app.data.model.DoctorHealthLevel
-import com.zuekotv.app.data.model.DoctorZuekoReport
 import com.zuekotv.app.util.BestUrlSelectorEngine
+import com.zuekotv.app.util.SmartCacheCleaner
+import com.zuekotv.app.util.SmartCacheUsageSnapshot
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.roundToInt
+
+/**
+ * Anti-jitter invariants for Android TV & Mobile SettingsScreen:
+ * - Zero layout/measurement mutation on focus (fixed 1.5.dp border, fixed padding, fixed fontWeight, fixed height, fixed maxLines).
+ * - GPU-only focus highlight via Modifier.graphicsLayer { scaleX = 1.02f; scaleY = 1.02f } + border/background color change.
+ * - BringIntoViewRequester triggered strictly on false -> true transition of focusState.isFocused.
+ */
+object SettingsFocusSpec {
+    const val FIXED_BORDER_DP: Float = 1.5f
+    const val FOCUS_SCALE_GPU: Float = 1.02f
+    const val UNFOCUSED_SCALE_GPU: Float = 1.0f
+    const val CONTENT_PADDING_DP: Int = 24
+
+    fun shouldTriggerBringIntoView(wasFocused: Boolean, isNowFocused: Boolean): Boolean {
+        return !wasFocused && isNowFocused
+    }
+
+    fun borderWidthDpForState(@Suppress("UNUSED_PARAMETER") isFocused: Boolean): Float {
+        return FIXED_BORDER_DP
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun Modifier.settingsGpuFocus(
+    enabled: Boolean = true,
+    focusScale: Float = SettingsFocusSpec.FOCUS_SCALE_GPU,
+    enableBringIntoView: Boolean = true,
+    onFocusStateChanged: (Boolean) -> Unit
+): Modifier {
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    var wasFocused by remember { mutableStateOf(false) }
+
+    val scale by animateFloatAsState(
+        targetValue = if (wasFocused && enabled) focusScale else SettingsFocusSpec.UNFOCUSED_SCALE_GPU,
+        animationSpec = tween(durationMillis = 120),
+        label = "settings_gpu_focus_scale"
+    )
+
+    val relocationMod = if (enableBringIntoView) {
+        Modifier.bringIntoViewRequester(bringIntoViewRequester)
+    } else {
+        Modifier
+    }
+
+    return this
+        .zIndex(if (wasFocused && enabled) 1f else 0f)
+        .then(relocationMod)
+        .onFocusChanged { focusState ->
+            val nowFocused = focusState.isFocused
+            if (enableBringIntoView &&
+                enabled &&
+                SettingsFocusSpec.shouldTriggerBringIntoView(wasFocused, nowFocused)
+            ) {
+                scope.launch {
+                    runCatching { bringIntoViewRequester.bringIntoView() }
+                }
+            }
+            if (wasFocused != nowFocused) {
+                wasFocused = nowFocused
+                onFocusStateChanged(nowFocused)
+            }
+        }
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+}
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -131,6 +248,7 @@ fun SettingsScreen(
     onToggleLockM3uSource: (PlaylistSourceEntity) -> Unit = {},
     onDeleteM3uSource: (Long) -> Unit = {},
     onAutoCleanM3uWithAi: () -> Unit = {},
+    onOpenAddM3uDialog: () -> Unit = {},
     // Dynamic Backgrounds Catalog & Torrent Cache limit
     atmosphereCatalog: List<AtmosphereWallpaperItem> = emptyList(),
     onUploadCustomGalleryWallpaper: (Uri) -> Unit = {},
@@ -204,6 +322,7 @@ fun SettingsScreen(
     onShowToast: (String) -> Unit
 ) {
     val context = LocalContext.current
+    val clipboardManager = LocalClipboardManager.current
     val isTv = LocalIsTvDevice.current
     val dynAccent = LocalDynamicAccentColor.current
     val config = LocalConfiguration.current
@@ -218,9 +337,15 @@ fun SettingsScreen(
     }
 
     var includeGroqKeyInBackup by remember { mutableStateOf(false) }
+    var cacheMeasureTick by remember { mutableIntStateOf(0) }
 
     LaunchedEffect(Unit) {
         onRefreshTorrentCacheSize()
+    }
+
+    val triggerSmartCacheClean: () -> Unit = {
+        onFreeRamAndCacheNow()
+        cacheMeasureTick += 1
     }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -247,6 +372,26 @@ fun SettingsScreen(
         if (uri != null) onImportBackup(uri)
     }
 
+    // M3U Inline Tab state + Rename Dialog state
+    var m3uUaPreset by remember { mutableStateOf(UserAgentPreset.DEFAULT) }
+    var m3uCustomUa by remember { mutableStateOf("") }
+    var m3uAutoHours by remember { mutableIntStateOf(12) }
+    var m3uNameDraft by remember { mutableStateOf("") }
+    var m3uUrlDraft by remember { mutableStateOf("") }
+    var m3uEpgDraft by remember { mutableStateOf("") }
+    var premiumUrlDraft by remember { mutableStateOf("") }
+    var expandPremiumUrlsPanel by remember { mutableStateOf(false) }
+    var renamingM3uSource by remember { mutableStateOf<PlaylistSourceEntity?>(null) }
+    var renameM3uText by remember { mutableStateOf("") }
+
+    val localM3uPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            onAddM3uFile(m3uNameDraft.ifBlank { "Archivo M3U Local" }, uri, m3uUaPreset, m3uCustomUa)
+        }
+    }
+
     var addonUrlInput by remember { mutableStateOf("") }
     var tmdbKeyInput by remember(settings.tmdbApiKey) { mutableStateOf(settings.tmdbApiKey) }
     var newPinInput by remember { mutableStateOf("") }
@@ -255,7 +400,9 @@ fun SettingsScreen(
 
     LaunchedEffect(addonUrlInput) {
         val trimmed = addonUrlInput.trim()
-        if (trimmed.length >= 12 && (trimmed.startsWith("http", ignoreCase = true) || trimmed.startsWith("stremio://", ignoreCase = true))) {
+        if (trimmed.length >= 12 &&
+            (trimmed.startsWith("http", ignoreCase = true) || trimmed.startsWith("stremio://", ignoreCase = true))
+        ) {
             delay(420L)
             onValidateAddonUrlPing(trimmed)
         } else if (trimmed.isEmpty()) {
@@ -285,38 +432,51 @@ fun SettingsScreen(
         BundledWallpaper.entries.chunked(gridColumns)
     }
 
-    var cacheMeasureTick by remember { mutableStateOf(0) }
-    var smartCacheSnapshot by remember {
-        mutableStateOf(com.zuekotv.app.util.SmartCacheUsageSnapshot())
-    }
-
-    LaunchedEffect(torrentCacheBytes, cacheMeasureTick, activeHubTab, doctorReport?.checkedAtMs) {
-        if (cacheMeasureTick > 0) {
-            delay(450L)
+    renamingM3uSource?.let { target ->
+        Dialog(onDismissRequest = { renamingM3uSource = null }) {
+            GlassPanel(extraOpacityBoost = 0.68f, modifier = Modifier.fillMaxWidth()) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Text(
+                        text = "Renombrar Lista M3U",
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 18.sp,
+                        maxLines = 1
+                    )
+                    SettingsStableTextField(
+                        value = renameM3uText,
+                        onValueChange = { renameM3uText = it },
+                        label = "Nuevo nombre de la lista"
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        SettingsStableButton(
+                            text = "Guardar nombre",
+                            accent = true,
+                            enabled = renameM3uText.trim().isNotBlank(),
+                            onClick = {
+                                onRenameM3uSource(target.id, renameM3uText.trim())
+                                renamingM3uSource = null
+                            }
+                        )
+                        SettingsStableButton(
+                            text = "Cancelar",
+                            onClick = { renamingM3uSource = null }
+                        )
+                    }
+                }
+            }
         }
-        smartCacheSnapshot = com.zuekotv.app.util.SmartCacheCleaner.measureUsage(
-            context = context,
-            reportedTorrentBytes = torrentCacheBytes
-        )
-    }
-
-    val triggerSmartCacheClean: () -> Unit = {
-        onFreeRamAndCacheNow()
-        cacheMeasureTick += 1
-    }
-
-    val torrentCacheMbText = smartCacheSnapshot.torrentBufferMbText
-
-    val liveHealth = remember(torrentCacheBytes, cacheMeasureTick, doctorReport?.checkedAtMs) {
-        BestUrlSelectorEngine.readDeviceHealthTelemetry(context)
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
-        // Fixed Header + Quick Doctor AI / Smart Cache Cleaner + 5 Hub Tabs
+        // Fixed Top Header (overscan-safe 24.dp horizontal padding, fixed layout height, isolated dynamic leaves)
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 8.dp),
+                .padding(start = 24.dp, end = 24.dp, top = 10.dp, bottom = 6.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(
@@ -324,57 +484,71 @@ fun SettingsScreen(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Fuentes & Ajustes PRO",
-                        fontSize = 21.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White
-                    )
-                    Text(
-                        text = "RAM libre: ${liveHealth.availRamMb}/${liveHealth.totalRamMb} MB • Disco libre: ${liveHealth.freeDiskMb} MB • Coil: ${smartCacheSnapshot.coilImageCacheMbText} • Torrents: $torrentCacheMbText",
-                        fontSize = 11.5.sp,
-                        color = ZuekoEmerald,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
+                Column(
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 10.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Fuentes & Ajustes PRO",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        SettingsHeaderClockLeaf()
+                    }
+                    SettingsHeaderTelemetryLeaf(
+                        torrentCacheBytes = torrentCacheBytes,
+                        cacheMeasureTick = cacheMeasureTick,
+                        doctorCheckedAtMs = doctorReport?.checkedAtMs
                     )
                 }
 
-                FlowRow(
+                Row(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    GlassButton(
+                    SettingsStableButton(
                         text = if (isRunningDoctorAi) "Analizando..." else "Diagnóstico IA",
                         icon = ZuekoIcons.SaturnOrb,
                         accent = activeHubTab == SettingsHubSubTab.SYSTEM_AI_PLAYER,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        enableBringIntoView = false,
                         onClick = {
                             onSelectHubTab(SettingsHubSubTab.SYSTEM_AI_PLAYER)
                             onRunDoctorAiNow()
                         }
                     )
-                    GlassButton(
+                    SettingsStableButton(
                         text = "🧹 Liberar Caché",
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        enableBringIntoView = false,
                         onClick = triggerSmartCacheClean
                     )
-                    GlassButton(
-                        text = "Enviar desde Celular (QR)",
+                    SettingsStableButton(
+                        text = "Puente QR",
                         icon = ZuekoIcons.QrCode,
                         accent = true,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                        enableBringIntoView = false,
                         onClick = onOpenQrMagic
                     )
                 }
             }
 
             LazyRow(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+                    .focusGroup(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.focusGroup()
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 items(SettingsHubSubTab.entries, key = { "hub_tab_${it.name}" }) { tab ->
-                    GlassFilterChip(
+                    SettingsStableChip(
                         label = tab.label,
                         selected = activeHubTab == tab,
                         onClick = { onSelectHubTab(tab) }
@@ -383,133 +557,25 @@ fun SettingsScreen(
             }
         }
 
-        // TAB 2: M3U Lists Manager + External Remote URLs for ⭐ TV Premium / Personalizada
-        if (activeHubTab == SettingsHubSubTab.M3U_LISTS) {
-            var premiumUrlDraft by remember { mutableStateOf("") }
-            var expandPremiumUrlsPanel by remember { mutableStateOf(false) }
-
-            Column(
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                GlassPanel(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 22.dp)
-                ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "⭐ TV Premium / Personalizada — URLs M3U Remotas (${externalPremiumM3uUrls.size})",
-                                    color = ZuekoAmber,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 13.5.sp
-                                )
-                                Text(
-                                    text = "Se auto-sincronizan cada 12h junto con playlists/premium-custom.m3u en la Fila 3 de Esferas Neón.",
-                                    color = ZuekoTextSecondary,
-                                    fontSize = 11.5.sp
-                                )
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                GlassFilterChip(
-                                    label = if (expandPremiumUrlsPanel) "▴ Ocultar" else "+ Vincular URL Premium",
-                                    selected = expandPremiumUrlsPanel,
-                                    onClick = { expandPremiumUrlsPanel = !expandPremiumUrlsPanel }
-                                )
-                                GlassFilterChip(
-                                    label = "📱 QR",
-                                    selected = false,
-                                    onClick = onOpenQrMagic
-                                )
-                            }
-                        }
-
-                        if (expandPremiumUrlsPanel || externalPremiumM3uUrls.isNotEmpty()) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(modifier = Modifier.weight(1f)) {
-                                    GlassInput(
-                                        value = premiumUrlDraft,
-                                        onValueChange = { premiumUrlDraft = it },
-                                        label = "https://servidor.com/lista-premium.m3u"
-                                    )
-                                }
-                                GlassButton(
-                                    text = "Vincular",
-                                    icon = Icons.Default.Add,
-                                    accent = true,
-                                    onClick = {
-                                        val clean = premiumUrlDraft.trim()
-                                        if (clean.isNotBlank()) {
-                                            onAddExternalPremiumM3uUrl(clean)
-                                            premiumUrlDraft = ""
-                                        }
-                                    }
-                                )
-                            }
-
-                            if (externalPremiumM3uUrls.isNotEmpty()) {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    externalPremiumM3uUrls.forEach { extUrl ->
-                                        GlassFilterChip(
-                                            label = "✕ ${extUrl.take(44)}",
-                                            selected = true,
-                                            onClick = { onRemoveExternalPremiumM3uUrl(extUrl) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    SourcesScreen(
-                        sources = m3uSources,
-                        isSyncing = isSyncingM3u,
-                        isCleaningM3uWithAi = isCleaningM3uWithAi,
-                        onOpenQrMagic = onOpenQrMagic,
-                        onAddM3uUrl = onAddM3uUrl,
-                        onAddM3uFile = onAddM3uFile,
-                        onSyncSource = onSyncM3uSource,
-                        onRenameSource = onRenameM3uSource,
-                        onToggleEnableSource = onToggleEnableM3uSource,
-                        onToggleLockSource = onToggleLockM3uSource,
-                        onDeleteSource = onDeleteM3uSource,
-                        onAutoCleanM3uWithAi = onAutoCleanM3uWithAi,
-                        onShowToast = onShowToast
-                    )
-                }
-            }
-            return@Column
-        }
-
+        // Single Unified LazyColumn with stable keys and 24.dp overscan-safe contentPadding
         LazyColumn(
             state = listState,
-            modifier = Modifier.weight(1f).fillMaxWidth(),
-            contentPadding = PaddingValues(start = 22.dp, end = 22.dp, top = 4.dp, bottom = 96.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentPadding = PaddingValues(SettingsFocusSpec.CONTENT_PADDING_DP.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // TAB 1: COMPLEMENTOS STREMIO (HYBRID TORRENTS + DIRECT HTTP + DEBRID)
+            // =========================================================================
+            // TAB 1: COMPLEMENTOS STREMIO (TORRENTS + DIRECT HTTP + DEBRID)
+            // =========================================================================
             if (activeHubTab == SettingsHubSubTab.STREMIO_ADDONS) {
-                item(key = "settings_addons") {
+                item(key = "tab1_stremio_installer_card") {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -520,16 +586,23 @@ fun SettingsScreen(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontSize = 16.sp,
                                     color = dynAccent,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
                                     modifier = Modifier.weight(1f)
                                 )
                                 Spacer(Modifier.width(8.dp))
-                                GlassButton(
+                                SettingsStableButton(
                                     text = "Pegar desde portapapeles",
                                     icon = ZuekoIcons.ClipboardPaste,
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 7.dp),
                                     onClick = {
-                                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                        val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()?.trim().orEmpty()
+                                        val composeClip = clipboardManager.getText()?.text
+                                        val fallbackClip = if (composeClip.isNullOrBlank()) {
+                                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                            cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                                        } else {
+                                            composeClip
+                                        }
+                                        val clipText = fallbackClip?.trim().orEmpty()
                                         if (clipText.isNotBlank()) {
                                             addonUrlInput = clipText
                                             onValidateAddonUrlPing(clipText)
@@ -540,64 +613,26 @@ fun SettingsScreen(
                                 )
                             }
                             Text(
-                                text = "Compatible simultáneamente con addons de Torrents secuenciales (Torrentio, Comet, MediaFusion), Enlaces Directos HTTP (NoTorrent, LAT-ADD, Muvibox), Debrid y catálogos (OmniCatalogs, Cinemeta, Pluto TV).",
+                                text = "Compatible con addons de Torrents secuenciales (Torrentio, Comet, MediaFusion), HTTP Directo, Debrid y catálogos (Cinemeta, OmniCatalogs).",
                                 color = ZuekoTextSecondary,
-                                fontSize = 13.sp
+                                fontSize = 12.5.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
 
-                            GlassInput(
+                            SettingsStableTextField(
                                 value = addonUrlInput,
-                                onValueChange = { addonUrlInput = it },
+                                onValueChange = { addonUrlInput = it.replace("\r", "").replace("\n", "") },
                                 label = "URL del Complemento (https://.../manifest.json o stremio://...)"
                             )
 
-                            if (addonQuickPing.isChecking || addonQuickPing.isReachable != null) {
-                                val borderCol = when (addonQuickPing.isReachable) {
-                                    true -> ZuekoEmerald
-                                    false -> ZuekoRose
-                                    null -> ZuekoSky
-                                }
-                                Row(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clip(RoundedCornerShape(12.dp))
-                                        .background(borderCol.copy(alpha = 0.14f))
-                                        .border(1.dp, borderCol.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
-                                        .padding(horizontal = 12.dp, vertical = 9.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
-                                    if (addonQuickPing.isChecking) {
-                                        SaturnOrbitLoader(size = 18.dp)
-                                        Text(
-                                            text = "Validando conexión con manifest.json...",
-                                            color = ZuekoSky,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.SemiBold
-                                        )
-                                    } else if (addonQuickPing.isReachable == true) {
-                                        Text(
-                                            text = "✓ Conectado: ${addonQuickPing.addonName} • ${addonQuickPing.latencyMs} ms (${addonQuickPing.message})",
-                                            color = ZuekoEmerald,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.ExtraBold
-                                        )
-                                    } else {
-                                        Text(
-                                            text = "✕ Sin respuesta válida (${addonQuickPing.latencyMs} ms): ${addonQuickPing.message}",
-                                            color = ZuekoRose,
-                                            fontSize = 12.sp,
-                                            fontWeight = FontWeight.Bold
-                                        )
-                                    }
-                                }
-                            }
+                            AddonQuickPingNetworkLeaf(addonQuickPing = addonQuickPing)
 
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                GlassButton(
+                                SettingsStableButton(
                                     text = if (isInstallingAddon) "Instalando complemento..." else "Activar e Instalar Addon",
                                     icon = Icons.Default.Add,
                                     accent = true,
@@ -610,7 +645,7 @@ fun SettingsScreen(
                                         }
                                     }
                                 )
-                                GlassButton(
+                                SettingsStableButton(
                                     text = "Enviar Addon con QR Celular",
                                     icon = ZuekoIcons.QrCode,
                                     onClick = onOpenQrMagic,
@@ -635,83 +670,95 @@ fun SettingsScreen(
                                 checked = settings.hideBaseCatalog,
                                 onToggle = { onToggleHideBaseCatalog(!settings.hideBaseCatalog) }
                             )
+                        }
+                    }
+                }
 
-                            if (vodAddons.isEmpty()) {
-                                GlassPanel(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(14.dp),
-                                    extraOpacityBoost = 0.08f
-                                ) {
-                                    Text(
-                                        text = "Aún no tienes complementos instalados. Pega un enlace manifest.json arriba o envíalo desde tu celular por QR.",
-                                        color = ZuekoTextMuted,
-                                        fontSize = 12.sp,
-                                        modifier = Modifier.padding(14.dp)
-                                    )
-                                }
-                            } else {
-                                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text(
-                                        text = "Add-ons instalados (${vodAddons.size} — usa ↑/↓ para ordenar tus filas en Inicio):",
-                                        color = Color.White,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 13.sp
-                                    )
-                                    vodAddons.forEachIndexed { idx, addon ->
-                                        VodAddonItemRow(
-                                            addon = addon,
-                                            canMoveUp = idx > 0,
-                                            canMoveDown = idx < vodAddons.lastIndex,
-                                            diagnostic = addonDiagnostics[addon.id],
-                                            isTesting = testingAddonId == addon.id,
-                                            isGroqReady = settings.isGroqReady,
-                                            onToggle = { onToggleVodAddon(addon.id, !addon.isEnabled) },
-                                            onMoveUp = { onMoveVodAddonOrder(addon.id, true) },
-                                            onMoveDown = { onMoveVodAddonOrder(addon.id, false) },
-                                            onConfigure = { onConfigureVodAddon(addon) },
-                                            onOpenHub = { onOpenAddonHub(addon) },
-                                            onTestReload = { onTestVodAddon(addon) },
-                                            onExplainError = { rawErr ->
-                                                onExplainDiagnosticError(addon.name, rawErr)
-                                            },
-                                            onDelete = { onDeleteVodAddon(addon.id) }
-                                        )
-                                    }
-                                }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .height(1.dp)
-                                    .background(Color.White.copy(alpha = 0.12f))
+                if (vodAddons.isEmpty()) {
+                    item(key = "tab1_stremio_empty") {
+                        GlassPanel(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            extraOpacityBoost = 0.08f
+                        ) {
+                            Text(
+                                text = "Aún no tienes complementos instalados. Pega un enlace manifest.json arriba o envíalo desde tu celular por QR.",
+                                color = ZuekoTextMuted,
+                                fontSize = 12.5.sp,
+                                maxLines = 2,
+                                modifier = Modifier.padding(16.dp)
                             )
+                        }
+                    }
+                } else {
+                    item(key = "tab1_stremio_list_header") {
+                        Text(
+                            text = "Add-ons instalados (${vodAddons.size} — usa ↑/↓ para ordenar tus filas en Inicio):",
+                            color = Color.White,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 14.sp,
+                            maxLines = 1
+                        )
+                    }
+                    itemsIndexed(
+                        items = vodAddons,
+                        key = { _, addon -> "tab1_vod_addon_${addon.id}" }
+                    ) { idx, addon ->
+                        VodAddonItemRow(
+                            addon = addon,
+                            canMoveUp = idx > 0,
+                            canMoveDown = idx < vodAddons.lastIndex,
+                            diagnostic = addonDiagnostics[addon.id],
+                            isTesting = testingAddonId == addon.id,
+                            isGroqReady = settings.isGroqReady,
+                            onToggle = { onToggleVodAddon(addon.id, !addon.isEnabled) },
+                            onMoveUp = { onMoveVodAddonOrder(addon.id, true) },
+                            onMoveDown = { onMoveVodAddonOrder(addon.id, false) },
+                            onConfigure = { onConfigureVodAddon(addon) },
+                            onOpenHub = { onOpenAddonHub(addon) },
+                            onTestReload = { onTestVodAddon(addon) },
+                            onExplainError = { rawErr ->
+                                onExplainDiagnosticError(addon.name, rawErr)
+                            },
+                            onDelete = { onDeleteVodAddon(addon.id) }
+                        )
+                    }
+                }
 
+                item(key = "tab1_stremio_tmdb_card") {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Text(
                                 text = "TMDB API Key opcional (Español Latino es-MX)",
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
+                                fontSize = 15.sp,
+                                maxLines = 1
                             )
                             Text(
-                                text = "Sin clave usa Cinemeta gratis por defecto. Si agregas tu TMDB API Key gratuita (v3), muestra títulos, portadas, tráilers y próximos estrenos en español latino.",
+                                text = "Sin clave usa Cinemeta gratis por defecto. Si agregas tu TMDB API Key gratuita (v3), muestra títulos, portadas y tráilers en español latino.",
                                 color = ZuekoTextSecondary,
-                                fontSize = 12.sp
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
-                            GlassInput(
+                            SettingsStableTextField(
                                 value = tmdbKeyInput,
-                                onValueChange = { tmdbKeyInput = it },
+                                onValueChange = { tmdbKeyInput = it.trim() },
                                 label = "TMDB API Key opcional (v3 auth)",
                                 isPassword = true
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                GlassButton(
+                                SettingsStableButton(
                                     text = "Guardar TMDB Key",
                                     accent = tmdbKeyInput.isNotBlank(),
                                     onClick = { onSaveTmdbApiKey(tmdbKeyInput) }
                                 )
                                 if (settings.tmdbApiKey.isNotBlank()) {
-                                    GlassButton(
+                                    SettingsStableButton(
                                         text = "Usar solo Cinemeta",
                                         onClick = {
                                             tmdbKeyInput = ""
@@ -725,27 +772,391 @@ fun SettingsScreen(
                 }
             }
 
-            // TAB 3: PUENTE QR MÓVIL ↔ ANDROID TV
-            if (activeHubTab == SettingsHubSubTab.QR_BRIDGE) {
-                item(key = "settings_qr_bridge") {
+            // =========================================================================
+            // TAB 2: LISTAS M3U (UNIFIED DIALOG + INLINE FORM + PREMIUM URLS + LISTS)
+            // =========================================================================
+            if (activeHubTab == SettingsHubSubTab.M3U_LISTS) {
+                item(key = "tab2_m3u_header_actions_card") {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(20.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(18.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp)
+                            ) {
+                                Text(
+                                    text = "Gestor Visual de Listas M3U",
+                                    fontSize = 18.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color.White,
+                                    maxLines = 1
+                                )
+                                Text(
+                                    text = "Agrega listas por URL, portapapeles, control virtual de Google TV o Puente QR.",
+                                    fontSize = 12.sp,
+                                    color = ZuekoTextSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                SettingsStableButton(
+                                    text = "Agregar lista M3U",
+                                    icon = Icons.Default.Add,
+                                    accent = true,
+                                    onClick = onOpenAddM3uDialog
+                                )
+                                SettingsStableButton(
+                                    text = "Enviar por Puente QR",
+                                    icon = ZuekoIcons.QrCode,
+                                    onClick = onOpenQrMagic
+                                )
+                                if (m3uSources.isNotEmpty()) {
+                                    SettingsStableButton(
+                                        text = if (isCleaningM3uWithAi) "Organizando IA..." else "✨ Limpiar M3U con IA",
+                                        icon = ZuekoIcons.Sparkles,
+                                        enabled = !isCleaningM3uWithAi && !isSyncingM3u,
+                                        onClick = onAutoCleanM3uWithAi
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "tab2_m3u_premium_remote_card") {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .padding(end = 10.dp)
+                                ) {
+                                    Text(
+                                        text = "⭐ TV Premium / Personalizada — URLs M3U Remotas (${externalPremiumM3uUrls.size})",
+                                        color = ZuekoAmber,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontSize = 14.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Se auto-sincronizan cada 12h junto con playlists/premium-custom.m3u en la Fila 3 de Esferas Neón.",
+                                        color = ZuekoTextSecondary,
+                                        fontSize = 11.5.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SettingsStableChip(
+                                        label = if (expandPremiumUrlsPanel) "▴ Ocultar" else "+ Vincular URL Premium",
+                                        selected = expandPremiumUrlsPanel,
+                                        onClick = { expandPremiumUrlsPanel = !expandPremiumUrlsPanel }
+                                    )
+                                    SettingsStableChip(
+                                        label = "📱 QR",
+                                        selected = false,
+                                        onClick = onOpenQrMagic
+                                    )
+                                }
+                            }
+
+                            if (expandPremiumUrlsPanel || externalPremiumM3uUrls.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(modifier = Modifier.weight(1f)) {
+                                        SettingsStableTextField(
+                                            value = premiumUrlDraft,
+                                            onValueChange = { premiumUrlDraft = it.replace("\r", "").replace("\n", "") },
+                                            label = "https://servidor.com/lista-premium.m3u"
+                                        )
+                                    }
+                                    SettingsStableButton(
+                                        text = "Vincular",
+                                        icon = Icons.Default.Add,
+                                        accent = true,
+                                        onClick = {
+                                            val clean = M3uClipboardHelper.sanitizePastedUrl(premiumUrlDraft)
+                                            if (clean.isNotBlank()) {
+                                                onAddExternalPremiumM3uUrl(clean)
+                                                premiumUrlDraft = ""
+                                            }
+                                        }
+                                    )
+                                }
+
+                                if (externalPremiumM3uUrls.isNotEmpty()) {
+                                    FlowRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        externalPremiumM3uUrls.forEach { extUrl ->
+                                            SettingsStableChip(
+                                                label = "✕ ${extUrl.take(44)}",
+                                                selected = true,
+                                                onClick = { onRemoveExternalPremiumM3uUrl(extUrl) }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item(key = "tab2_m3u_inline_add_card") {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Agregar Nueva Lista M3U / M3U8",
+                                    fontWeight = FontWeight.Bold,
+                                    color = Color.White,
+                                    fontSize = 16.sp,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SettingsStableButton(
+                                        text = "Pegar desde portapapeles",
+                                        icon = ZuekoIcons.ClipboardPaste,
+                                        onClick = {
+                                            val composeClip = clipboardManager.getText()?.text
+                                            val fallbackClip = if (composeClip.isNullOrBlank()) {
+                                                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString()
+                                            } else {
+                                                composeClip
+                                            }
+                                            val clipText = M3uClipboardHelper.sanitizePastedUrl(fallbackClip)
+                                            if (clipText.isNotBlank()) {
+                                                m3uUrlDraft = clipText
+                                                onShowToast("URL pegada desde el portapapeles")
+                                            } else {
+                                                onShowToast("El portapapeles está vacío")
+                                            }
+                                        }
+                                    )
+                                    SettingsStableButton(
+                                        text = "Enviar por Puente QR",
+                                        icon = ZuekoIcons.QrCode,
+                                        onClick = onOpenQrMagic
+                                    )
+                                }
+                            }
+
+                            SettingsStableTextField(
+                                value = m3uUrlDraft,
+                                onValueChange = { m3uUrlDraft = it.replace("\r", "").replace("\n", "") },
+                                label = "URL de la lista (.m3u / .m3u8)"
+                            )
+                            SettingsStableTextField(
+                                value = m3uNameDraft,
+                                onValueChange = { m3uNameDraft = it },
+                                label = "Nombre personalizado (Ej: Deportes Premium / IPTV Casa)"
+                            )
+                            SettingsStableTextField(
+                                value = m3uEpgDraft,
+                                onValueChange = { m3uEpgDraft = it.replace("\r", "").replace("\n", "") },
+                                label = "URL Guía EPG XMLTV (opcional)"
+                            )
+
+                            Text(
+                                text = "User-Agent (compatibilidad con proveedores M3U):",
+                                color = ZuekoTextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                UserAgentPreset.entries.forEach { preset ->
+                                    SettingsStableChip(
+                                        label = preset.label,
+                                        selected = m3uUaPreset == preset,
+                                        onClick = { m3uUaPreset = preset }
+                                    )
+                                }
+                            }
+                            if (m3uUaPreset == UserAgentPreset.CUSTOM) {
+                                SettingsStableTextField(
+                                    value = m3uCustomUa,
+                                    onValueChange = { m3uCustomUa = it },
+                                    label = "User-Agent personalizado (Ej: VLC/3.0.18 LibVLC/3.0.18)"
+                                )
+                            }
+
+                            Text(
+                                text = "Actualización automática en segundo plano (Lista + EPG):",
+                                color = ZuekoTextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 1
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                listOf(
+                                    0 to "Manual",
+                                    1 to "Al abrir la app",
+                                    12 to "Cada 12h",
+                                    24 to "Cada 24h"
+                                ).forEach { (hrs, lbl) ->
+                                    SettingsStableChip(
+                                        label = lbl,
+                                        selected = m3uAutoHours == hrs,
+                                        onClick = { m3uAutoHours = hrs }
+                                    )
+                                }
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                SettingsStableButton(
+                                    text = if (isSyncingM3u) "Cargando..." else "Agregar URL M3U",
+                                    icon = Icons.Default.Add,
+                                    accent = true,
+                                    enabled = m3uUrlDraft.trim().isNotBlank() && !isSyncingM3u,
+                                    onClick = {
+                                        val cleanUrl = M3uClipboardHelper.sanitizePastedUrl(m3uUrlDraft)
+                                        if (cleanUrl.isNotBlank()) {
+                                            onAddM3uUrl(
+                                                m3uNameDraft.ifBlank { "Lista M3U" },
+                                                cleanUrl,
+                                                m3uEpgDraft.trim(),
+                                                m3uUaPreset,
+                                                m3uCustomUa,
+                                                m3uAutoHours
+                                            )
+                                            m3uNameDraft = ""
+                                            m3uUrlDraft = ""
+                                        }
+                                    }
+                                )
+                                SettingsStableButton(
+                                    text = "Importar archivo .m3u / .m3u8",
+                                    onClick = {
+                                        runCatching { localM3uPicker.launch(arrayOf("*/*")) }
+                                            .onFailure {
+                                                onShowToast("Sin explorador local en este TV; usa 'Enviar por Puente QR'")
+                                            }
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                item(key = "tab2_m3u_sources_header") {
+                    val activeListsCount = m3uSources.count { it.isEnabled }
+                    Text(
+                        text = "Tus listas M3U cargadas (${m3uSources.size} total • $activeListsCount activas)",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 16.sp,
+                        color = Color.White,
+                        maxLines = 1
+                    )
+                }
+
+                if (m3uSources.isEmpty()) {
+                    item(key = "tab2_m3u_sources_empty") {
+                        GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                            Text(
+                                text = "No has agregado ninguna lista M3U / M3U8 todavía.",
+                                color = ZuekoTextSecondary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                modifier = Modifier.padding(18.dp)
+                            )
+                        }
+                    }
+                } else {
+                    items(
+                        items = m3uSources,
+                        key = { src -> "tab2_m3u_src_${src.id}" }
+                    ) { src ->
+                        SettingsM3uSourceCard(
+                            source = src,
+                            isSyncing = isSyncingM3u,
+                            onSync = { onSyncM3uSource(src) },
+                            onRename = {
+                                renameM3uText = src.name
+                                renamingM3uSource = src
+                            },
+                            onToggleEnable = { onToggleEnableM3uSource(src) },
+                            onToggleLock = { onToggleLockM3uSource(src) },
+                            onDelete = { onDeleteM3uSource(src.id) }
+                        )
+                    }
+                }
+            }
+
+            // =========================================================================
+            // TAB 3: PUENTE QR MÓVIL ↔ ANDROID TV
+            // =========================================================================
+            if (activeHubTab == SettingsHubSubTab.QR_BRIDGE) {
+                item(key = "tab3_qr_bridge_card") {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(ZuekoIcons.QrCode, contentDescription = null, tint = ZuekoSky, modifier = Modifier.size(28.dp))
+                                Icon(
+                                    ZuekoIcons.QrCode,
+                                    contentDescription = null,
+                                    tint = ZuekoSky,
+                                    modifier = Modifier.size(28.dp)
+                                )
                                 Column {
                                     Text(
                                         text = "Puente QR Celular ↔ Android TV (Servidor Wi-Fi Local)",
                                         color = Color.White,
                                         fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 18.sp
+                                        fontSize = 18.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
                                         text = "Sin cables, sin cuentas externas y sin escribir URLs largas con el control remoto.",
                                         color = ZuekoTextSecondary,
-                                        fontSize = 13.sp
+                                        fontSize = 13.sp,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -753,7 +1164,8 @@ fun SettingsScreen(
                             Text(
                                 text = "Al abrir el Puente QR, ZUEKO TV levanta un servidor web seguro en tu red local Wi-Fi. Escanea el código QR con la cámara de tu teléfono para:",
                                 color = Color.White,
-                                fontSize = 13.sp
+                                fontSize = 13.sp,
+                                maxLines = 2
                             )
 
                             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -764,7 +1176,14 @@ fun SettingsScreen(
                                     "🔍 Enviar búsquedas de texto al instante a la pantalla del TV",
                                     "🤖 Pegar tu Groq API Key y respaldar/restaurar toda tu configuración (.json)"
                                 ).forEach { bullet ->
-                                    Text(text = bullet, color = ZuekoSky, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                                    Text(
+                                        text = bullet,
+                                        color = ZuekoSky,
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
                                 }
                             }
 
@@ -772,20 +1191,20 @@ fun SettingsScreen(
                                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                GlassButton(
+                                SettingsStableButton(
                                     text = "Abrir Puente QR Celular ↔ TV ahora",
                                     icon = ZuekoIcons.QrCode,
                                     accent = true,
                                     onClick = onOpenQrMagic
                                 )
-                                GlassButton(
+                                SettingsStableButton(
                                     text = "Exportar zueko-backup.json",
                                     onClick = {
-                                        runCatching { exportBackupLauncher.launch(com.zuekotv.app.data.backup.BackupManager.DEFAULT_BACKUP_FILENAME) }
+                                        runCatching { exportBackupLauncher.launch(BackupManager.DEFAULT_BACKUP_FILENAME) }
                                             .onFailure { onOpenQrMagic() }
                                     }
                                 )
-                                GlassButton(
+                                SettingsStableButton(
                                     text = "Importar zueko-backup.json",
                                     onClick = {
                                         runCatching { importBackupLauncher.launch(arrayOf("application/json", "*/*")) }
@@ -798,45 +1217,44 @@ fun SettingsScreen(
                 }
             }
 
-            // TAB 4: MOTOR DE FONDOS DINÁMICOS EN TODA LA APP (45 WebP + Galería + QR + Rotación 1 Min)
+            // =========================================================================
+            // TAB 4: MOTOR DE FONDOS DINÁMICOS (DISCRETE STABLE ITEMS — ZERO JITTER)
+            // =========================================================================
             if (activeHubTab == SettingsHubSubTab.DYNAMIC_BACKGROUNDS) {
-                item(key = "settings_dynamic_backgrounds") {
+                item(key = "tab4_bg_controls_card") {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "Motor de Fondos Dinámicos (${BundledWallpaper.entries.size} integrados + ${customGalleryItems.size} subidos)",
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 17.sp,
-                                        color = dynAccent
-                                    )
-                                    Text(
-                                        text = "Rotación barajada sin repeticiones con precarga Coil 5s antes, Crossfade cinematográfico de 1200 ms y pausa automática al reproducir video.",
-                                        color = ZuekoTextSecondary,
-                                        fontSize = 12.sp
-                                    )
-                                }
-                            }
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = "Motor de Fondos Dinámicos (${BundledWallpaper.entries.size} integrados + ${customGalleryItems.size} subidos)",
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 17.sp,
+                                color = dynAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "Rotación barajada sin repeticiones con precarga Coil, Crossfade suave y pausa automática al reproducir video.",
+                                color = ZuekoTextSecondary,
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
+                            )
 
-                            // v1.4.0 PRO: GPU Wallpaper Adjustment Studio + Per-Style Background Mode
-                            GlassButton(
+                            SettingsStableButton(
                                 text = "🎨 Abrir Estudio Pro de Ajuste de Fondos (GPU • Por Estilo o Fijo)",
                                 icon = ZuekoIcons.SaturnOrb,
                                 accent = true,
                                 onClick = onOpenWallpaperProStudio
                             )
 
-                            // Upload from Gallery + QR Bridge + Next/Lock controls
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                GlassButton(
+                                SettingsStableButton(
                                     text = "+ Subir foto desde galería",
                                     icon = ZuekoIcons.PhotoGallery,
                                     accent = true,
@@ -853,18 +1271,18 @@ fun SettingsScreen(
                                         }
                                     }
                                 )
-                                GlassButton(
+                                SettingsStableButton(
                                     text = "Subir fotos de fondo al TV (QR)",
                                     icon = ZuekoIcons.QrCode,
                                     onClick = onOpenQrMagic
                                 )
-                                GlassButton(
+                                SettingsStableButton(
                                     text = "Siguiente fondo ahora",
                                     icon = Icons.Default.Refresh,
                                     onClick = onRotateRandomWallpaperNow
                                 )
                                 if (settings.randomWallpaperEnabled) {
-                                    GlassButton(
+                                    SettingsStableButton(
                                         text = "Fijar fondo actual",
                                         icon = Icons.Default.Lock,
                                         onClick = onLockCurrentBackground
@@ -872,12 +1290,12 @@ fun SettingsScreen(
                                 }
                             }
 
-                            // Mode & Interval Chips: 1 min (Default), 3 min, 5 min, 15 min, 30 min, Fixed
                             Text(
                                 text = "Modo de rotación automática:",
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
+                                fontSize = 13.sp,
+                                maxLines = 1
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -891,7 +1309,7 @@ fun SettingsScreen(
                                     RandomWallpaperInterval.EVERY_30_MIN to "Cada 30 min",
                                     RandomWallpaperInterval.ON_APP_OPEN to "Al abrir la app"
                                 ).forEach { (interval, label) ->
-                                    GlassFilterChip(
+                                    SettingsStableChip(
                                         label = label,
                                         selected = settings.randomWallpaperEnabled && settings.randomWallpaperInterval == interval,
                                         onClick = {
@@ -900,7 +1318,7 @@ fun SettingsScreen(
                                         }
                                     )
                                 }
-                                GlassFilterChip(
+                                SettingsStableChip(
                                     label = "Fondo fijo",
                                     selected = !settings.randomWallpaperEnabled,
                                     onClick = {
@@ -908,9 +1326,17 @@ fun SettingsScreen(
                                     }
                                 )
                             }
+                        }
+                    }
+                }
 
-                            // Scrim / Opacity / Blur Sliders right near the top for instant visual feedback
-                            GlassTvSlider(
+                item(key = "tab4_bg_sliders_card") {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            SettingsStableSlider(
                                 label = "Velo oscuro sobre el fondo (0% = brillo y color 100% original)",
                                 valueText = "${(settings.backgroundDim * 100).roundToInt()}%",
                                 value = settings.backgroundDim,
@@ -920,7 +1346,7 @@ fun SettingsScreen(
                                 formatValue = { "${(it * 100).roundToInt()}%" }
                             )
 
-                            GlassTvSlider(
+                            SettingsStableSlider(
                                 label = "Opacidad de paneles Liquid Glass",
                                 valueText = "${(settings.glassOpacity * 100).roundToInt()}%",
                                 value = settings.glassOpacity,
@@ -930,7 +1356,7 @@ fun SettingsScreen(
                                 formatValue = { "${(it * 100).roundToInt()}%" }
                             )
 
-                            GlassTvSlider(
+                            SettingsStableSlider(
                                 label = "Desenfoque del Fondo (0% = ultra nítido)",
                                 valueText = "${(settings.backgroundBlur * 100).roundToInt()}%",
                                 value = settings.backgroundBlur,
@@ -942,7 +1368,7 @@ fun SettingsScreen(
 
                             SettingsSwitchCard(
                                 title = "Color ambiental dinámico (Liquid Glass Palette)",
-                                subtitle = "Extrae suavemente el acento dominante del fondo activo y del póster para iluminar bordes y foco D-Pad",
+                                subtitle = "Extrae el acento dominante del fondo activo y del póster para iluminar bordes y foco D-Pad",
                                 checked = settings.dynamicAccentEnabled,
                                 onToggle = { onToggleDynamicAccent(!settings.dynamicAccentEnabled) }
                             )
@@ -955,220 +1381,207 @@ fun SettingsScreen(
                                     onToggle = { onToggleRealBlur12(!settings.enableRealBlurAndroid12) }
                                 )
                             }
+                        }
+                    }
+                }
 
-                            // Persistent Custom Uploaded Photos (Gallery & QR)
-                            if (customGalleryItems.isNotEmpty()) {
-                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                    Text(
-                                        text = "Tus fotos personalizadas (${customGalleryItems.size} — persisten tras actualizar la app):",
-                                        color = ZuekoEmerald,
-                                        fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 14.sp
-                                    )
-                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                        items(customGalleryItems, key = { it.key }) { item ->
-                                            val isFixedActive = settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE &&
-                                                settings.customWallpaperPath == item.customFilePath
-                                            GlassPanel(
-                                                modifier = Modifier.width(190.dp),
-                                                shape = RoundedCornerShape(14.dp),
-                                                extraOpacityBoost = 0.1f
-                                            ) {
-                                                Column(
-                                                    modifier = Modifier.padding(8.dp),
-                                                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                                                ) {
-                                                    GlassFocusableCard(
-                                                        selected = isFixedActive,
-                                                        onClick = { onSelectSpecificAtmosphereItem(item) },
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .height(104.dp)
-                                                    ) {
-                                                        Box(modifier = Modifier.fillMaxSize()) {
-                                                            AsyncImage(
-                                                                model = ImageRequest.Builder(context)
-                                                                    .data(File(item.customFilePath))
-                                                                    .size(380, 240)
-                                                                    .crossfade(false)
-                                                                    .build(),
-                                                                contentDescription = item.label,
-                                                                contentScale = ContentScale.Crop,
-                                                                modifier = Modifier.fillMaxSize()
-                                                            )
-                                                            if (isFixedActive) {
-                                                                Box(
-                                                                    modifier = Modifier
-                                                                        .align(Alignment.TopEnd)
-                                                                        .padding(5.dp)
-                                                                        .clip(RoundedCornerShape(50))
-                                                                        .background(ZuekoEmerald)
-                                                                        .padding(horizontal = 7.dp, vertical = 2.dp)
-                                                                ) {
-                                                                    Text("Activo", color = Color.Black, fontSize = 10.sp, fontWeight = FontWeight.ExtraBold)
-                                                                }
-                                                            }
-                                                        }
-                                                    }
-                                                    Row(
-                                                        modifier = Modifier.fillMaxWidth(),
-                                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        GlassFilterChip(
-                                                            label = if (item.isIncludedInRotation) "✓ Rotación" else "Excluida",
-                                                            selected = item.isIncludedInRotation,
-                                                            onClick = { onToggleWallpaperInRotation(item.key) }
-                                                        )
-                                                        GlassIconButton(
-                                                            icon = Icons.Default.Delete,
-                                                            contentDescription = "Eliminar foto",
-                                                            tint = ZuekoRose,
-                                                            buttonSize = 32.dp,
-                                                            iconSize = 16.dp,
-                                                            onClick = { onDeleteCustomGalleryPhoto(item.customFilePath) }
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            } else if (customWallpaperFile != null) {
-                                GlassPanel(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(14.dp),
-                                    extraOpacityBoost = 0.12f
+                if (customGalleryItems.isNotEmpty()) {
+                    item(key = "tab4_bg_custom_gallery_card") {
+                        GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                            Column(
+                                modifier = Modifier.padding(18.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Text(
+                                    text = "Tus fotos personalizadas (${customGalleryItems.size} — persisten tras actualizar la app):",
+                                    color = ZuekoEmerald,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontSize = 14.sp,
+                                    maxLines = 1
+                                )
+                                LazyRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(162.dp)
+                                        .focusGroup(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        AsyncImage(
-                                            model = customWallpaperFile,
-                                            contentDescription = "Fondo personalizado",
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .width(96.dp)
-                                                .height(56.dp)
-                                                .clip(RoundedCornerShape(10.dp))
-                                        )
-                                        Spacer(Modifier.width(12.dp))
-                                        Text(
-                                            text = "Imagen personalizada activa",
-                                            color = Color.White,
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 13.sp,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        GlassButton(
-                                            text = "Quitar",
-                                            icon = Icons.Default.Delete,
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-                                            onClick = onRemoveCustomWallpaper
+                                    items(customGalleryItems, key = { "custom_bg_${it.key}" }) { item ->
+                                        val isFixedActive = settings.presetWallpaper == PresetWallpaper.CUSTOM_IMAGE &&
+                                            settings.customWallpaperPath == item.customFilePath
+                                        CustomGalleryThumbnailCard(
+                                            item = item,
+                                            isFixedActive = isFixedActive,
+                                            onSelect = { onSelectSpecificAtmosphereItem(item) },
+                                            onToggleRotation = { onToggleWallpaperInRotation(item.key) },
+                                            onDelete = { onDeleteCustomGalleryPhoto(item.customFilePath) }
                                         )
                                     }
                                 }
                             }
+                        }
+                    }
+                } else if (customWallpaperFile != null) {
+                    item(key = "tab4_bg_single_custom_card") {
+                        GlassPanel(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(14.dp),
+                            extraOpacityBoost = 0.12f
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AsyncImage(
+                                    model = customWallpaperFile,
+                                    contentDescription = "Fondo personalizado",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier
+                                        .width(96.dp)
+                                        .height(56.dp)
+                                        .clip(RoundedCornerShape(10.dp))
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Text(
+                                    text = "Imagen personalizada activa",
+                                    color = Color.White,
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 13.sp,
+                                    maxLines = 1,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SettingsStableButton(
+                                    text = "Quitar",
+                                    icon = Icons.Default.Delete,
+                                    onClick = onRemoveCustomWallpaper
+                                )
+                            }
+                        }
+                    }
+                }
 
+                item(key = "tab4_bg_presets_and_gallery_header") {
+                    GlassPanel(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Text(
                                 text = "Fondos cósmicos animados:",
                                 color = ZuekoTextSecondary,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 listOf(
                                     PresetWallpaper.COSMIC_NEBULA,
                                     PresetWallpaper.QUANTUM_ABYSS,
                                     PresetWallpaper.AURORA_VIOLET,
                                     PresetWallpaper.PURE_OLED
                                 ).forEach { preset ->
-                                    GlassFilterChip(
+                                    SettingsStableChip(
                                         label = preset.label,
                                         selected = !settings.randomWallpaperEnabled && settings.presetWallpaper == preset,
                                         onClick = { onSelectPresetWallpaper(preset) }
                                     )
                                 }
                             }
+                            Text(
+                                text = "Galería de Fondos Incluidos (${BundledWallpaper.entries.size} fondos WebP — toca para fijar o cambia En rotación):",
+                                color = Color.White,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
 
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                Text(
-                                    text = "Galería de Fondos Incluidos (${BundledWallpaper.entries.size} fondos WebP — toca para fijar o pulsa ↻ para incluir/excluir de la rotación):",
-                                    color = Color.White,
-                                    fontSize = 14.sp,
-                                    fontWeight = FontWeight.Bold
+                itemsIndexed(
+                    items = bundledRows,
+                    key = { rowIdx, _ -> "tab4_bundled_row_$rowIdx" }
+                ) { _, rowItems ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(142.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        rowItems.forEach { item ->
+                            val key = "bundled:${item.name}"
+                            val inRotation = key !in settings.excludedWallpaperKeys
+                            val isSelected = settings.presetWallpaper == PresetWallpaper.BUNDLED_IMAGE &&
+                                settings.bundledWallpaper == item
+
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(142.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                BundledWallpaperThumbnail(
+                                    wallpaper = item,
+                                    selected = isSelected,
+                                    inRotation = inRotation,
+                                    onClick = { onSelectBundledWallpaper(item) },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(108.dp)
                                 )
-                                bundledRows.forEach { rowItems ->
+                                SettingsStableCard(
+                                    onClick = { onToggleWallpaperInRotation(key) },
+                                    selected = inRotation,
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(28.dp)
+                                ) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 6.dp),
+                                        horizontalArrangement = Arrangement.Center,
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        rowItems.forEach { item ->
-                                            val key = "bundled:${item.name}"
-                                            val inRotation = key !in settings.excludedWallpaperKeys
-                                            val isSelected = settings.presetWallpaper == PresetWallpaper.BUNDLED_IMAGE &&
-                                                settings.bundledWallpaper == item
-
-                                            Column(
-                                                modifier = Modifier.weight(1f),
-                                                verticalArrangement = Arrangement.spacedBy(4.dp)
-                                            ) {
-                                                BundledWallpaperThumbnail(
-                                                    wallpaper = item,
-                                                    selected = isSelected,
-                                                    inRotation = inRotation,
-                                                    onClick = { onSelectBundledWallpaper(item) },
-                                                    modifier = Modifier.fillMaxWidth()
-                                                )
-                                                GlassFocusableCard(
-                                                    onClick = { onToggleWallpaperInRotation(key) },
-                                                    shape = RoundedCornerShape(8.dp),
-                                                    focusScale = 1.03f,
-                                                    modifier = Modifier.fillMaxWidth()
-                                                ) {
-                                                    Row(
-                                                        modifier = Modifier
-                                                            .fillMaxWidth()
-                                                            .padding(horizontal = 6.dp, vertical = 3.dp),
-                                                        horizontalArrangement = Arrangement.Center,
-                                                        verticalAlignment = Alignment.CenterVertically
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = if (inRotation) Icons.Default.Check else Icons.Default.Refresh,
-                                                            contentDescription = null,
-                                                            tint = if (inRotation) ZuekoEmerald else ZuekoTextMuted,
-                                                            modifier = Modifier.size(11.dp)
-                                                        )
-                                                        Spacer(Modifier.width(4.dp))
-                                                        Text(
-                                                            text = if (inRotation) "En rotación" else "Excluido",
-                                                            color = if (inRotation) ZuekoEmerald else ZuekoTextMuted,
-                                                            fontSize = 10.sp,
-                                                            fontWeight = FontWeight.SemiBold,
-                                                            maxLines = 1
-                                                        )
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        repeat(gridColumns - rowItems.size) {
-                                            Spacer(modifier = Modifier.weight(1f))
-                                        }
+                                        Icon(
+                                            imageVector = if (inRotation) Icons.Default.Check else Icons.Default.Refresh,
+                                            contentDescription = null,
+                                            tint = if (inRotation) ZuekoEmerald else ZuekoTextMuted,
+                                            modifier = Modifier.size(11.dp)
+                                        )
+                                        Spacer(Modifier.width(4.dp))
+                                        Text(
+                                            text = if (inRotation) "En rotación" else "Excluido",
+                                            color = if (inRotation) ZuekoEmerald else ZuekoTextMuted,
+                                            fontSize = 10.sp,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }
+                        }
+                        repeat(gridColumns - rowItems.size) {
+                            Spacer(modifier = Modifier.weight(1f))
                         }
                     }
                 }
             }
 
-            // TAB 5: SISTEMA, DOCTOR ZUEKO AI, AUTO-UPDATE IN-PLACE, REPRODUCTOR/CACHÉ TORRENT & GROQ AI
+            // =========================================================================
+            // TAB 5: SISTEMA, DOCTOR ZUEKO AI, AUTO-UPDATE, PLAYER/TORRENT & GROQ AI
+            // =========================================================================
             if (activeHubTab == SettingsHubSubTab.SYSTEM_AI_PLAYER) {
-                // "🩺 Diagnóstico Inteligente IA" ("Doctor Zueko AI") + Live Health Monitor + 1-Tap Fixes
-                item(key = "settings_doctor_zueko_ai") {
+                item(key = "tab5_doctor_zueko_ai") {
                     GlassPanel(
                         modifier = Modifier.fillMaxWidth(),
                         borderAlpha = 0.60f,
@@ -1198,7 +1611,9 @@ fun SettingsScreen(
                                         text = "🩺 Diagnóstico Inteligente IA (Doctor Zueko AI)",
                                         fontWeight = FontWeight.ExtraBold,
                                         fontSize = 16.5.sp,
-                                        color = Color.White
+                                        color = Color.White,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
 
@@ -1219,64 +1634,21 @@ fun SettingsScreen(
                                             text = badgeLabel,
                                             color = badgeColor,
                                             fontWeight = FontWeight.ExtraBold,
-                                            fontSize = 11.sp
+                                            fontSize = 11.sp,
+                                            maxLines = 1
                                         )
                                     }
                                 }
                             }
 
-                            // Real-time TV Health Monitor Strip
-                            Text(
-                                text = "Monitor en tiempo real: RAM disponible ${liveHealth.availRamMb}/${liveHealth.totalRamMb} MB • Almacenamiento libre ${liveHealth.freeDiskMb} MB",
-                                color = ZuekoSky,
-                                fontSize = 12.5.sp,
-                                fontWeight = FontWeight.SemiBold
+                            DoctorTelemetryAndCacheLeaf(
+                                torrentCacheBytes = torrentCacheBytes,
+                                cacheMeasureTick = cacheMeasureTick,
+                                doctorCheckedAtMs = doctorReport?.checkedAtMs,
+                                isRunningDoctorAi = isRunningDoctorAi,
+                                onCleanCache = triggerSmartCacheClean,
+                                onRunDoctorAi = onRunDoctorAiNow
                             )
-
-                            // v1.4.1 PRO — Smart Cache Cleaner (Coil Image Cache + Temporary Torrent Buffers)
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(14.dp))
-                                    .background(Color(0xB8080D1B))
-                                    .border(1.dp, ZuekoSky.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                                    .padding(14.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Text(
-                                    text = "🧹 Limpiador de Caché Inteligente",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontSize = 14.sp
-                                )
-                                Text(
-                                    text = "• Caché de imágenes (Coil): ${smartCacheSnapshot.coilImageCacheMbText}   • Buffers temporales de torrents: ${smartCacheSnapshot.torrentBufferMbText}",
-                                    color = ZuekoEmerald,
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 12.5.sp
-                                )
-                                Text(
-                                    text = "Borra únicamente archivos temporales en caché sin tocar perfiles, favoritos, fondos propios, complementos Stremio ni listas M3U.",
-                                    color = ZuekoTextSecondary,
-                                    fontSize = 11.5.sp
-                                )
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    GlassButton(
-                                        text = "🧹 Liberar Caché",
-                                        accent = true,
-                                        onClick = triggerSmartCacheClean
-                                    )
-                                    GlassButton(
-                                        text = if (isRunningDoctorAi) "Analizando addons, M3U, red y RAM..." else "Analizar mi app ahora",
-                                        icon = ZuekoIcons.Sparkles,
-                                        enabled = !isRunningDoctorAi,
-                                        onClick = onRunDoctorAiNow
-                                    )
-                                }
-                            }
 
                             if (isRunningDoctorAi) {
                                 Row(
@@ -1287,7 +1659,8 @@ fun SettingsScreen(
                                     Text(
                                         text = "Probando en paralelo latencia de Addons Stremio, listas M3U, modelo Groq y memoria del TV...",
                                         color = ZuekoTextSecondary,
-                                        fontSize = 12.sp
+                                        fontSize = 12.sp,
+                                        maxLines = 2
                                     )
                                 }
                             }
@@ -1311,40 +1684,36 @@ fun SettingsScreen(
                                         text = rep.headlineEs,
                                         color = cardBorder,
                                         fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 14.sp
+                                        fontSize = 14.sp,
+                                        maxLines = 2
                                     )
                                     Text(
                                         text = rep.aiDiagnosisEs,
                                         color = Color.White,
                                         fontSize = 13.sp,
-                                        lineHeight = 18.sp
+                                        lineHeight = 18.sp,
+                                        maxLines = 6,
+                                        overflow = TextOverflow.Ellipsis
                                     )
-                                    Text(
-                                        text = "Red: ${if (rep.networkLatencyMs > 0) "${rep.networkLatencyMs} ms" else "Error"} • " +
-                                            "Addons OK: ${rep.addonsHealthy}/${rep.addonsChecked} (${rep.avgAddonLatencyMs} ms) • " +
-                                            "Listas M3U: ${rep.m3uListsActive} (${rep.m3uChannelsTotal} canales) • " +
-                                            "Groq: ${rep.groqStatusEs} [${rep.activeGroqModel}]",
-                                        color = ZuekoTextSecondary,
-                                        fontSize = 11.5.sp
-                                    )
+                                    DoctorReportNetworkSummaryLeaf(report = rep)
 
                                     if (rep.actions.isNotEmpty()) {
                                         Text(
                                             text = "Soluciones automáticas en 1 toque:",
                                             color = ZuekoSky,
                                             fontWeight = FontWeight.Bold,
-                                            fontSize = 12.sp
+                                            fontSize = 12.sp,
+                                            maxLines = 1
                                         )
                                         FlowRow(
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                             verticalArrangement = Arrangement.spacedBy(8.dp)
                                         ) {
                                             rep.actions.forEach { fix ->
-                                                GlassButton(
+                                                SettingsStableButton(
                                                     text = fix.buttonLabel,
                                                     icon = Icons.Default.Check,
                                                     accent = true,
-                                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                                     onClick = { onApplyDoctorFix(fix) }
                                                 )
                                             }
@@ -1353,13 +1722,13 @@ fun SettingsScreen(
                                 }
                             }
 
-                            // v1.3.1 Automatic Crash Log (`filesDir/last_crash.txt`) inside Doctor Zueko AI
                             if (lastCrashReport.isBlank()) {
                                 Text(
                                     text = "✓ Registro de cierres (last_crash.txt): Sin cierres inesperados registrados.",
                                     color = ZuekoEmerald,
                                     fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
                                 )
                             } else {
                                 Column(
@@ -1375,38 +1744,39 @@ fun SettingsScreen(
                                         text = "⚠️ Último cierre capturado (last_crash.txt)",
                                         color = ZuekoRose,
                                         fontWeight = FontWeight.ExtraBold,
-                                        fontSize = 13.5.sp
+                                        fontSize = 13.5.sp,
+                                        maxLines = 1
                                     )
                                     Text(
                                         text = lastCrashReport.take(2_400),
                                         color = Color(0xFFE2E8F0),
-                                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                                        fontFamily = FontFamily.Monospace,
                                         fontSize = 11.sp,
                                         lineHeight = 15.sp,
-                                        maxLines = 16,
+                                        maxLines = 14,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     FlowRow(
                                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         verticalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        GlassButton(
+                                        SettingsStableButton(
                                             text = "Copiar stacktrace",
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                             onClick = {
                                                 runCatching {
-                                                    val cm = context.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
-                                                    cm?.setPrimaryClip(android.content.ClipData.newPlainText("ZUEKO TV Crash", lastCrashReport))
+                                                    val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                                                    cm?.setPrimaryClip(
+                                                        android.content.ClipData.newPlainText("ZUEKO TV Crash", lastCrashReport)
+                                                    )
                                                     onShowToast("Stacktrace de last_crash.txt copiado")
                                                 }
                                             }
                                         )
                                         if (settings.isGroqReady) {
-                                            GlassButton(
+                                            SettingsStableButton(
                                                 text = "Explicar con IA",
                                                 icon = ZuekoIcons.Sparkles,
                                                 accent = true,
-                                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                                 onClick = {
                                                     onExplainDiagnosticError(
                                                         "Diagnóstico de last_crash.txt",
@@ -1415,15 +1785,13 @@ fun SettingsScreen(
                                                 }
                                             )
                                         }
-                                        GlassButton(
+                                        SettingsStableButton(
                                             text = "Actualizar",
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                             onClick = onRefreshLastCrash
                                         )
-                                        GlassButton(
+                                        SettingsStableButton(
                                             text = "Limpiar reporte",
                                             icon = Icons.Default.Delete,
-                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
                                             onClick = onClearLastCrash
                                         )
                                     }
@@ -1433,26 +1801,34 @@ fun SettingsScreen(
                     }
                 }
 
-                // Auto-Update In-Place Card
-                item(key = "settings_inplace_updater") {
+                item(key = "tab5_inplace_updater") {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
                             Text(
                                 text = "Actualización In-Place Permanente (Sin Desinstalar Nunca Más)",
                                 fontWeight = FontWeight.ExtraBold,
                                 fontSize = 16.sp,
-                                color = ZuekoEmerald
+                                color = ZuekoEmerald,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "Versión instalada: v${BuildConfig.VERSION_NAME} (versionCode ${BuildConfig.VERSION_CODE}) • Firma permanente zueko-fixed.jks • applicationId: ${BuildConfig.APPLICATION_ID}",
                                 color = ZuekoSky,
                                 fontSize = 13.sp,
-                                fontWeight = FontWeight.SemiBold
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Descarga ZUEKO-TV.apk directo desde el release 'latest' en GitHub e instala encima conservando todas tus listas M3U, addons, fotos personalizadas, historial y ADN Cinéfilo.",
+                                text = "Descarga ZUEKO-TV.apk directo desde el release 'latest' en GitHub e instala encima conservando todas tus listas M3U, addons, fotos personalizadas e historial.",
                                 color = ZuekoTextSecondary,
-                                fontSize = 12.sp
+                                fontSize = 12.sp,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis
                             )
                             SettingsSwitchCard(
                                 title = "Comprobar actualizaciones automáticamente al iniciar",
@@ -1460,7 +1836,7 @@ fun SettingsScreen(
                                 checked = settings.autoCheckUpdates,
                                 onToggle = { onToggleAutoCheckUpdates(!settings.autoCheckUpdates) }
                             )
-                            GlassButton(
+                            SettingsStableButton(
                                 text = if (isCheckingUpdate) "Consultando GitHub Releases..." else "Buscar e instalar actualización ahora",
                                 icon = Icons.Default.Refresh,
                                 accent = true,
@@ -1471,27 +1847,31 @@ fun SettingsScreen(
                     }
                 }
 
-                // Interface Mode (Mobile / TV + Modo Turbo TV)
-                item(key = "settings_interface") {
+                item(key = "tab5_interface_mode") {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                             Text(
                                 text = "Interfaz Adaptativa y Modo Turbo TV Anti-RAM (60 FPS)",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
-                                color = dynAccent
+                                color = dynAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                GlassButton(
+                                SettingsStableButton(
                                     text = "Celular / Tablet",
                                     icon = ZuekoIcons.DeviceMobile,
                                     accent = !isTv,
                                     onClick = { onSelectDeviceUiMode(DeviceUiMode.MOBILE) }
                                 )
-                                GlassButton(
+                                SettingsStableButton(
                                     text = "Televisor (Google TV / Android TV)",
                                     icon = ZuekoIcons.LiveTv,
                                     accent = isTv,
@@ -1514,26 +1894,34 @@ fun SettingsScreen(
                     }
                 }
 
-                // Player, Buffer 1.5s / 24 MB & Sequential Sliding-Window Torrent Cache (~200 MB)
-                item(key = "settings_player_torrent") {
+                item(key = "tab5_player_torrent") {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                             Text(
                                 text = "Reproductor Media3 Ligero (24 MB) y Torrents con Ventana Deslizante (~200 MB)",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
-                                color = dynAccent
+                                color = dynAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
 
                             Text(
                                 text = "Audio preferido (aplicado automáticamente):",
                                 color = Color.White,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp
+                                fontSize = 13.sp,
+                                maxLines = 1
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 PreferredAudioLang.entries.forEach { lang ->
-                                    GlassFilterChip(
+                                    SettingsStableChip(
                                         label = lang.label,
                                         selected = settings.preferredAudioLang == lang,
                                         onClick = { onSelectPreferredAudioLang(lang) }
@@ -1545,11 +1933,15 @@ fun SettingsScreen(
                                 text = "Subtítulos preferidos:",
                                 color = Color.White,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp
+                                fontSize = 13.sp,
+                                maxLines = 1
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 PreferredSubtitleLang.entries.forEach { subLang ->
-                                    GlassFilterChip(
+                                    SettingsStableChip(
                                         label = subLang.label,
                                         selected = settings.preferredSubtitleLang == subLang,
                                         onClick = { onSelectPreferredSubtitleLang(subLang) }
@@ -1560,24 +1952,22 @@ fun SettingsScreen(
                             Text(
                                 text = "Búfer de reproducción ExoPlayer (techo estricto de RAM):",
                                 color = ZuekoTextSecondary,
-                                fontSize = 13.sp
+                                fontSize = 13.sp,
+                                maxLines = 1
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 BufferProfile.entries.forEach { profile ->
-                                    GlassFilterChip(
+                                    SettingsStableChip(
                                         label = profile.label,
                                         selected = settings.bufferProfile == profile,
                                         onClick = { onSelectBufferProfile(profile) }
                                     )
                                 }
                             }
-                            val activeBuf = settings.bufferProfile
-                            Text(
-                                text = "Activo: techo RAM ${activeBuf.targetBufferBytes / (1024 * 1024)} MB • min ${activeBuf.minBufferMs / 1000}s • máx ${activeBuf.maxBufferMs / 1000}s • arranque ${activeBuf.bufferForPlaybackMs}ms • rebuffer ${activeBuf.bufferForPlaybackAfterRebufferMs}ms",
-                                color = ZuekoSky,
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.Medium
-                            )
+                            BufferProfileMetricsLeaf(activeProfile = settings.bufferProfile)
 
                             Box(
                                 modifier = Modifier
@@ -1590,21 +1980,27 @@ fun SettingsScreen(
                                 text = "Motor Torrent con Ventana Deslizante (Cabecera 2% + moov 1% + Borrado Total)",
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 14.sp
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = "Ventana deslizante máxima en disco (descarta piezas ya reproducidas y elimina el 100% al cerrar):",
                                 color = ZuekoTextSecondary,
-                                fontSize = 12.sp
+                                fontSize = 12.sp,
+                                maxLines = 2
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 listOf(
                                     200 to "200 MB (Ventana TV • Recomendado)",
                                     350 to "350 MB (Equilibrado)",
                                     512 to "512 MB (Wi-Fi lento)",
                                     1024 to "1 GB (4K amplio)"
                                 ).forEach { (limitMb, label) ->
-                                    GlassFilterChip(
+                                    SettingsStableChip(
                                         label = label,
                                         selected = settings.torrentMaxCacheMb == limitMb,
                                         onClick = { onSelectTorrentMaxCacheMb(limitMb) }
@@ -1615,56 +2011,70 @@ fun SettingsScreen(
                             Text(
                                 text = "Límite de conexiones P2P simultáneas:",
                                 color = ZuekoTextSecondary,
-                                fontSize = 12.sp
+                                fontSize = 12.sp,
+                                maxLines = 1
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 listOf(
                                     35 to "35 peers (TV poca RAM)",
                                     45 to "45 peers (Recomendado)",
                                     60 to "60 peers (Rápido)"
                                 ).forEach { (peers, label) ->
-                                    GlassFilterChip(
+                                    SettingsStableChip(
                                         label = label,
                                         selected = settings.torrentMaxPeers == peers,
                                         onClick = { onSelectTorrentMaxPeers(peers) }
                                     )
                                 }
                             }
-                            GlassButton(
-                                text = "Limpiar caché de torrents y subtítulos ahora ($torrentCacheMbText)",
-                                icon = Icons.Default.Delete,
-                                onClick = onFreeRamAndCacheNow
+                            TorrentCacheCleanButtonLeaf(
+                                torrentCacheBytes = torrentCacheBytes,
+                                cacheMeasureTick = cacheMeasureTick,
+                                onClean = triggerSmartCacheClean
                             )
                         }
                     }
                 }
 
-                // Groq AI + Whisper Voice
-                item(key = "settings_groq_ai") {
+                item(key = "tab5_groq_ai") {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
                             Text(
                                 text = "Inteligencia Artificial (Groq + ADN Cinéfilo + Whisper)",
                                 fontWeight = FontWeight.Bold,
                                 fontSize = 16.sp,
-                                color = dynAccent
+                                color = dynAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Opcional: toda la app funciona al 100% sin API Key. Con tu clave gratuita de Groq (gsk_...) potencias el Selector 'Mejor URL para TV', la Ruleta Orbital IA, el Resumen sin spoilers y el dictado por voz Whisper.",
+                                text = "Opcional: toda la app funciona al 100% sin API Key. Con tu clave gratuita de Groq (gsk_...) potencias el Selector 'Mejor URL para TV', la Ruleta Orbital IA y el dictado por voz.",
                                 color = ZuekoTextSecondary,
-                                fontSize = 13.sp
+                                fontSize = 12.5.sp,
+                                maxLines = 3,
+                                overflow = TextOverflow.Ellipsis
                             )
 
                             SettingsSwitchCard(
                                 title = "Activar IA Groq",
-                                subtitle = if (settings.isGroqReady) "IA lista y activa con auto-recuperación /openai/v1/models" else "Ingresa tu API Key abajo o envíala desde QR Celular",
+                                subtitle = if (settings.isGroqReady) {
+                                    "IA lista y activa con auto-recuperación /openai/v1/models"
+                                } else {
+                                    "Ingresa tu API Key abajo o envíala desde QR Celular"
+                                },
                                 checked = settings.groqEnabled,
                                 onToggle = { onToggleGroqEnabled(!settings.groqEnabled) }
                             )
 
-                            GlassInput(
+                            SettingsStableTextField(
                                 value = groqKeyInput,
-                                onValueChange = { groqKeyInput = it },
+                                onValueChange = { groqKeyInput = it.trim() },
                                 label = "Groq API Key (gsk_...)",
                                 isPassword = true
                             )
@@ -1673,11 +2083,15 @@ fun SettingsScreen(
                                 text = "Modelo de chat (Groq):",
                                 color = Color.White,
                                 fontWeight = FontWeight.SemiBold,
-                                fontSize = 13.sp
+                                fontSize = 13.sp,
+                                maxLines = 1
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
                                 GroqAiService.AVAILABLE_CHAT_MODELS.forEach { (modelId, modelLabel) ->
-                                    GlassFilterChip(
+                                    SettingsStableChip(
                                         label = modelLabel,
                                         selected = groqModelInput == modelId,
                                         onClick = { groqModelInput = modelId }
@@ -1687,37 +2101,34 @@ fun SettingsScreen(
                             Text(
                                 text = "openai/gpt-oss-120b: máxima calidad • openai/gpt-oss-20b: máxima velocidad • Auto-recuperación dinámica vía /openai/v1/models ante HTTP 404.",
                                 color = ZuekoTextMuted,
-                                fontSize = 11.sp
+                                fontSize = 11.sp,
+                                maxLines = 2
                             )
 
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                GlassButton(
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                SettingsStableButton(
                                     text = "Guardar configuración IA",
                                     icon = ZuekoIcons.Sparkles,
                                     accent = true,
                                     onClick = { onSaveGroqSettings(groqKeyInput, groqModelInput) }
                                 )
-                                GlassButton(
+                                SettingsStableButton(
                                     text = if (isTestingGroq) "Probando..." else "Probar conexión",
                                     icon = Icons.Default.Refresh,
                                     enabled = !isTestingGroq && groqKeyInput.isNotBlank(),
                                     onClick = { onTestGroqConnection(groqKeyInput, groqModelInput) }
                                 )
-                                GlassButton(
+                                SettingsStableButton(
                                     text = "Enviar clave por QR Celular",
                                     icon = ZuekoIcons.QrCode,
                                     onClick = onOpenQrMagic
                                 )
                             }
 
-                            if (groqConnectionStatus.isNotBlank()) {
-                                Text(
-                                    text = groqConnectionStatus,
-                                    color = if (groqConnectionStatus.startsWith("✓")) ZuekoEmerald else ZuekoAmber,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
+                            GroqConnectionStatusLeaf(groqConnectionStatus = groqConnectionStatus)
 
                             SettingsSwitchCard(
                                 title = "Dictado por voz con Groq Whisper (whisper-large-v3-turbo)",
@@ -1747,24 +2158,34 @@ fun SettingsScreen(
                     }
                 }
 
-                // Parental PIN + JSON Backup
-                item(key = "settings_pin_and_backup") {
+                item(key = "tab5_pin_and_backup") {
                     GlassPanel(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            Text("Control Parental (PIN de 4 dígitos) y Respaldo JSON", fontWeight = FontWeight.Bold, fontSize = 16.sp, color = dynAccent)
+                        Column(
+                            modifier = Modifier.padding(18.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            Text(
+                                text = "Control Parental (PIN de 4 dígitos) y Respaldo JSON",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = dynAccent,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Text(
                                 text = if (settings.hasParentalPin) "Estado: PIN activo 🔒" else "Estado: Sin PIN configurado",
                                 color = if (settings.hasParentalPin) ZuekoEmerald else ZuekoTextSecondary,
-                                fontSize = 13.sp
+                                fontSize = 13.sp,
+                                maxLines = 1
                             )
-                            GlassInput(
+                            SettingsStableTextField(
                                 value = newPinInput,
                                 onValueChange = { raw -> newPinInput = raw.filter { it.isDigit() }.take(4) },
                                 label = "Nuevo PIN de 4 dígitos",
                                 isPassword = true
                             )
                             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                                GlassButton(
+                                SettingsStableButton(
                                     text = "Guardar PIN",
                                     accent = true,
                                     enabled = newPinInput.length == 4,
@@ -1777,7 +2198,7 @@ fun SettingsScreen(
                                     }
                                 )
                                 if (settings.hasParentalPin) {
-                                    GlassButton(
+                                    SettingsStableButton(
                                         text = "Desactivar PIN",
                                         onClick = {
                                             onRequirePinBeforeAction { onSaveParentalPin("") }
@@ -1795,7 +2216,7 @@ fun SettingsScreen(
 
                             SettingsSwitchCard(
                                 title = "⚡ Auto-Play 1-Clic con IA (Anti-RAM)",
-                                subtitle = "Al abrir una película o episodio reproduce automáticamente la #1 Mejor URL anti-RAM elegida por la IA con aviso discreto (manteniendo el botón Fuentes para cambiar).",
+                                subtitle = "Al abrir una película o episodio reproduce automáticamente la #1 Mejor URL elegida por la IA.",
                                 checked = settings.autoPlayBestUrlAi,
                                 onToggle = { onToggleAutoPlayBestUrlAi(!settings.autoPlayBestUrlAi) }
                             )
@@ -1811,12 +2232,15 @@ fun SettingsScreen(
                                 text = "📦 Respaldo 1-Clic (zueko-backup.json — Ajustes y Puente QR)",
                                 color = dynAccent,
                                 fontWeight = FontWeight.ExtraBold,
-                                fontSize = 14.5.sp
+                                fontSize = 14.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Exporta e importa un único archivo zueko-backup.json con todas tus listas M3U personalizadas, addons de Stremio, favoritos y preferencias de interfaz/fondos.",
+                                text = "Exporta e importa un único archivo zueko-backup.json con tus listas M3U, addons de Stremio, favoritos y preferencias.",
                                 color = ZuekoTextSecondary,
-                                fontSize = 12.sp
+                                fontSize = 12.sp,
+                                maxLines = 2
                             )
 
                             SettingsSwitchCard(
@@ -1825,23 +2249,26 @@ fun SettingsScreen(
                                 checked = includeGroqKeyInBackup,
                                 onToggle = { includeGroqKeyInBackup = !includeGroqKeyInBackup }
                             )
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                GlassButton(
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                SettingsStableButton(
                                     text = "Exportar zueko-backup.json",
                                     accent = true,
                                     onClick = {
-                                        runCatching { exportBackupLauncher.launch(com.zuekotv.app.data.backup.BackupManager.DEFAULT_BACKUP_FILENAME) }
+                                        runCatching { exportBackupLauncher.launch(BackupManager.DEFAULT_BACKUP_FILENAME) }
                                             .onFailure { onOpenQrMagic() }
                                     }
                                 )
-                                GlassButton(
+                                SettingsStableButton(
                                     text = "Importar zueko-backup.json",
                                     onClick = {
                                         runCatching { importBackupLauncher.launch(arrayOf("application/json", "*/*")) }
                                             .onFailure { onOpenQrMagic() }
                                     }
                                 )
-                                GlassButton(
+                                SettingsStableButton(
                                     text = "Clonar por QR Celular ↔ TV",
                                     icon = ZuekoIcons.QrCode,
                                     onClick = onOpenQrMagic
@@ -1855,6 +2282,537 @@ fun SettingsScreen(
     }
 }
 
+// =============================================================================
+// ISOLATED DYNAMIC LEAF COMPOSABLES (Clock, RAM/Cache, Network Latency/Status)
+// =============================================================================
+
+@Composable
+private fun SettingsHeaderClockLeaf() {
+    val context = LocalContext.current
+    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
+
+    LaunchedEffect(Unit) {
+        while (true) {
+            nowMs = System.currentTimeMillis()
+            val waitMs = (60_000L - (nowMs % 60_000L)).coerceIn(1_000L, 60_000L)
+            delay(waitMs)
+        }
+    }
+
+    val is24Hour = DateFormat.is24HourFormat(context)
+    val esLocale = remember { Locale("es", "ES") }
+    val timeText = remember(nowMs / 60_000L, is24Hour) {
+        val pattern = if (is24Hour) "HH:mm" else "h:mm a"
+        SimpleDateFormat(pattern, esLocale).format(Date(nowMs))
+    }
+
+    Box(
+        modifier = Modifier
+            .height(22.dp)
+            .clip(RoundedCornerShape(50))
+            .background(Color(0x880B1022))
+            .border(1.dp, ZuekoSky.copy(alpha = 0.40f), RoundedCornerShape(50))
+            .padding(horizontal = 8.dp),
+        contentAlignment = Alignment.Center
+    ) {
+        Text(
+            text = timeText,
+            color = ZuekoSky,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1
+        )
+    }
+}
+
+@Composable
+private fun SettingsHeaderTelemetryLeaf(
+    torrentCacheBytes: Long,
+    cacheMeasureTick: Int,
+    doctorCheckedAtMs: Long?
+) {
+    val context = LocalContext.current
+    var snapshot by remember { mutableStateOf(SmartCacheUsageSnapshot()) }
+    var availRamMb by remember { mutableLongStateOf(0L) }
+    var totalRamMb by remember { mutableLongStateOf(0L) }
+    var freeDiskMb by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(torrentCacheBytes, cacheMeasureTick, doctorCheckedAtMs) {
+        if (cacheMeasureTick > 0) delay(420L)
+        val (snap, health) = withContext(Dispatchers.IO) {
+            val s = SmartCacheCleaner.measureUsage(context, torrentCacheBytes)
+            val h = BestUrlSelectorEngine.readDeviceHealthTelemetry(context)
+            s to h
+        }
+        snapshot = snap
+        availRamMb = health.availRamMb
+        totalRamMb = health.totalRamMb
+        freeDiskMb = health.freeDiskMb
+    }
+
+    Text(
+        text = "RAM libre: $availRamMb/$totalRamMb MB • Disco libre: $freeDiskMb MB • Coil: ${snapshot.coilImageCacheMbText} • Torrents: ${snapshot.torrentBufferMbText}",
+        fontSize = 11.5.sp,
+        color = ZuekoEmerald,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
+        modifier = Modifier.height(17.dp)
+    )
+}
+
+@Composable
+private fun AddonQuickPingNetworkLeaf(addonQuickPing: AddonQuickPingState) {
+    if (!addonQuickPing.isChecking && addonQuickPing.isReachable == null) return
+    val borderCol = when (addonQuickPing.isReachable) {
+        true -> ZuekoEmerald
+        false -> ZuekoRose
+        null -> ZuekoSky
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(38.dp)
+            .clip(RoundedCornerShape(12.dp))
+            .background(borderCol.copy(alpha = 0.14f))
+            .border(1.dp, borderCol.copy(alpha = 0.65f), RoundedCornerShape(12.dp))
+            .padding(horizontal = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (addonQuickPing.isChecking) {
+            SaturnOrbitLoader(size = 16.dp)
+            Text(
+                text = "Validando conexión de red con manifest.json...",
+                color = ZuekoSky,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        } else if (addonQuickPing.isReachable == true) {
+            Text(
+                text = "✓ Conectado: ${addonQuickPing.addonName} • ${addonQuickPing.latencyMs} ms (${addonQuickPing.message})",
+                color = ZuekoEmerald,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        } else {
+            Text(
+                text = "✕ Sin respuesta válida (${addonQuickPing.latencyMs} ms): ${addonQuickPing.message}",
+                color = ZuekoRose,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DoctorTelemetryAndCacheLeaf(
+    torrentCacheBytes: Long,
+    cacheMeasureTick: Int,
+    doctorCheckedAtMs: Long?,
+    isRunningDoctorAi: Boolean,
+    onCleanCache: () -> Unit,
+    onRunDoctorAi: () -> Unit
+) {
+    val context = LocalContext.current
+    var snapshot by remember { mutableStateOf(SmartCacheUsageSnapshot()) }
+    var availRamMb by remember { mutableLongStateOf(0L) }
+    var totalRamMb by remember { mutableLongStateOf(0L) }
+    var freeDiskMb by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(torrentCacheBytes, cacheMeasureTick, doctorCheckedAtMs) {
+        if (cacheMeasureTick > 0) delay(420L)
+        val (snap, health) = withContext(Dispatchers.IO) {
+            SmartCacheCleaner.measureUsage(context, torrentCacheBytes) to
+                BestUrlSelectorEngine.readDeviceHealthTelemetry(context)
+        }
+        snapshot = snap
+        availRamMb = health.availRamMb
+        totalRamMb = health.totalRamMb
+        freeDiskMb = health.freeDiskMb
+    }
+
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text(
+            text = "Monitor en tiempo real: RAM disponible $availRamMb/$totalRamMb MB • Almacenamiento libre $freeDiskMb MB",
+            color = ZuekoSky,
+            fontSize = 12.5.sp,
+            fontWeight = FontWeight.SemiBold,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(14.dp))
+                .background(Color(0xB8080D1B))
+                .border(1.dp, ZuekoSky.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Text(
+                text = "🧹 Limpiador de Caché Inteligente",
+                color = Color.White,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 14.sp,
+                maxLines = 1
+            )
+            Text(
+                text = "• Caché de imágenes (Coil): ${snapshot.coilImageCacheMbText}   • Buffers temporales de torrents: ${snapshot.torrentBufferMbText}",
+                color = ZuekoEmerald,
+                fontWeight = FontWeight.Bold,
+                fontSize = 12.5.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = "Borra únicamente archivos temporales en caché sin tocar perfiles, favoritos, fondos propios, complementos Stremio ni listas M3U.",
+                color = ZuekoTextSecondary,
+                fontSize = 11.5.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SettingsStableButton(
+                    text = "🧹 Liberar Caché",
+                    accent = true,
+                    onClick = onCleanCache
+                )
+                SettingsStableButton(
+                    text = if (isRunningDoctorAi) "Analizando app..." else "Analizar mi app ahora",
+                    icon = ZuekoIcons.Sparkles,
+                    enabled = !isRunningDoctorAi,
+                    onClick = onRunDoctorAi
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun DoctorReportNetworkSummaryLeaf(report: DoctorZuekoReport) {
+    Text(
+        text = "Red: ${if (report.networkLatencyMs > 0) "${report.networkLatencyMs} ms" else "Error"} • " +
+            "Addons OK: ${report.addonsHealthy}/${report.addonsChecked} (${report.avgAddonLatencyMs} ms) • " +
+            "Listas M3U: ${report.m3uListsActive} (${report.m3uChannelsTotal} canales) • " +
+            "Groq: ${report.groqStatusEs} [${report.activeGroqModel}]",
+        color = ZuekoTextSecondary,
+        fontSize = 11.5.sp,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+@Composable
+private fun BufferProfileMetricsLeaf(activeProfile: BufferProfile) {
+    Text(
+        text = "Activo: techo RAM ${activeProfile.targetBufferBytes / (1024 * 1024)} MB • min ${activeProfile.minBufferMs / 1000}s • máx ${activeProfile.maxBufferMs / 1000}s • arranque ${activeProfile.bufferForPlaybackMs}ms • rebuffer ${activeProfile.bufferForPlaybackAfterRebufferMs}ms",
+        color = ZuekoSky,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Medium,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+@Composable
+private fun TorrentCacheCleanButtonLeaf(
+    torrentCacheBytes: Long,
+    cacheMeasureTick: Int,
+    onClean: () -> Unit
+) {
+    val context = LocalContext.current
+    var mbText by remember { mutableStateOf("0.0 MB") }
+
+    LaunchedEffect(torrentCacheBytes, cacheMeasureTick) {
+        if (cacheMeasureTick > 0) delay(420L)
+        val snap = withContext(Dispatchers.IO) {
+            SmartCacheCleaner.measureUsage(context, torrentCacheBytes)
+        }
+        mbText = snap.torrentBufferMbText
+    }
+
+    SettingsStableButton(
+        text = "Limpiar caché de torrents y subtítulos ahora ($mbText)",
+        icon = Icons.Default.Delete,
+        onClick = onClean
+    )
+}
+
+@Composable
+private fun GroqConnectionStatusLeaf(groqConnectionStatus: String) {
+    if (groqConnectionStatus.isBlank()) return
+    Text(
+        text = groqConnectionStatus,
+        color = if (groqConnectionStatus.startsWith("✓")) ZuekoEmerald else ZuekoAmber,
+        fontSize = 12.sp,
+        fontWeight = FontWeight.Bold,
+        maxLines = 2,
+        overflow = TextOverflow.Ellipsis
+    )
+}
+
+// =============================================================================
+// 100% FIXED-LAYOUT, GPU-ONLY FOCUS PRIMITIVES FOR SETTINGS SCREEN
+// =============================================================================
+
+@Composable
+private fun SettingsStableButton(
+    text: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    icon: ImageVector? = null,
+    accent: Boolean = false,
+    enabled: Boolean = true,
+    buttonHeight: Dp = 38.dp,
+    contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
+    enableBringIntoView: Boolean = true
+) {
+    val isTv = LocalIsTvDevice.current
+    var isFocused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(13.dp)
+    val baseOpacity = if (isTv) 0.82f else (LocalGlassOpacity.current + 0.42f).coerceIn(0.48f, 0.92f)
+
+    val bgBrush = when {
+        !enabled -> Brush.linearGradient(listOf(Color(0x440A0D18), Color(0x440A0D18)))
+        isFocused -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.94f), ZuekoViolet.copy(alpha = 0.94f)))
+        accent -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.84f), ZuekoSky.copy(alpha = 0.82f)))
+        else -> Brush.linearGradient(
+            listOf(
+                ZuekoCyberGlassElevated.copy(alpha = baseOpacity),
+                Color(0xCC0A0D18).copy(alpha = baseOpacity)
+            )
+        )
+    }
+
+    // Strictly identical 1.5.dp border width across normal, accent, disabled, and focused states
+    val borderBrush = when {
+        !enabled -> Brush.linearGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.10f)))
+        isFocused -> Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
+        accent -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.85f), ZuekoViolet.copy(alpha = 0.85f)))
+        else -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.36f), ZuekoSky.copy(alpha = 0.36f)))
+    }
+
+    Row(
+        modifier = modifier
+            .height(buttonHeight)
+            .settingsGpuFocus(
+                enabled = enabled,
+                enableBringIntoView = enableBringIntoView,
+                onFocusStateChanged = { isFocused = it }
+            )
+            .clip(shape)
+            .background(bgBrush)
+            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, borderBrush, shape)
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(contentPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (enabled) Color.White else ZuekoTextSecondary.copy(alpha = 0.5f),
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(Modifier.width(6.dp))
+        }
+        Text(
+            text = text,
+            color = if (enabled) Color.White else ZuekoTextSecondary.copy(alpha = 0.5f),
+            fontWeight = FontWeight.SemiBold, // Strictly constant normal & focused
+            fontSize = if (isTv) 12.5.sp else 13.5.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SettingsStableChip(
+    label: String,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isTv = LocalIsTvDevice.current
+    var isFocused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val shape = RoundedCornerShape(50)
+    val baseOpacity = if (isTv) 0.80f else (LocalGlassOpacity.current + 0.36f).coerceIn(0.42f, 0.90f)
+
+    val bgBrush = when {
+        isFocused -> Brush.linearGradient(
+            listOf(
+                lerp(ZuekoCyberGlassElevated, ZuekoSky, 0.28f).copy(alpha = 0.95f),
+                lerp(ZuekoCyberGlass, ZuekoViolet, 0.32f).copy(alpha = 0.95f)
+            )
+        )
+        selected -> Brush.linearGradient(
+            listOf(ZuekoViolet.copy(alpha = 0.34f), ZuekoSky.copy(alpha = 0.30f))
+        )
+        else -> Brush.linearGradient(
+            listOf(
+                ZuekoCyberGlassElevated.copy(alpha = baseOpacity),
+                Color(0xCC0A0D18).copy(alpha = baseOpacity)
+            )
+        )
+    }
+
+    // Strictly identical 1.5.dp border width across normal, selected, and focused states
+    val borderBrush = when {
+        isFocused -> Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
+        selected -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.95f), ZuekoViolet.copy(alpha = 0.95f)))
+        else -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.32f), ZuekoSky.copy(alpha = 0.28f)))
+    }
+
+    Row(
+        modifier = modifier
+            .height(34.dp)
+            .settingsGpuFocus(onFocusStateChanged = { isFocused = it })
+            .clip(shape)
+            .background(bgBrush)
+            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, borderBrush, shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+            .padding(horizontal = 13.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        Text(
+            text = label,
+            fontSize = if (isTv) 12.sp else 13.sp,
+            fontWeight = FontWeight.SemiBold, // Strictly constant normal, selected, and focused
+            color = if (selected || isFocused) Color.White else ZuekoTextPrimary,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
+    }
+}
+
+@Composable
+private fun SettingsStableIconButton(
+    icon: ImageVector,
+    contentDescription: String?,
+    onClick: () -> Unit,
+    tint: Color = Color.White,
+    modifier: Modifier = Modifier,
+    buttonSize: Dp = 34.dp,
+    iconSize: Dp = 16.dp
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+
+    val bgBrush = if (isFocused) {
+        Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.55f), ZuekoSky.copy(alpha = 0.55f)))
+    } else {
+        Brush.linearGradient(listOf(ZuekoCyberGlassElevated.copy(alpha = 0.76f), ZuekoCyberGlass.copy(alpha = 0.76f)))
+    }
+
+    val borderBrush = if (isFocused) {
+        Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet))
+    } else {
+        Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.36f), ZuekoSky.copy(alpha = 0.36f)))
+    }
+
+    Box(
+        contentAlignment = Alignment.Center,
+        modifier = modifier
+            .size(buttonSize)
+            .settingsGpuFocus(onFocusStateChanged = { isFocused = it })
+            .clip(CircleShape)
+            .background(bgBrush)
+            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, borderBrush, CircleShape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = contentDescription,
+            tint = if (isFocused) Color.White else tint,
+            modifier = Modifier.size(iconSize)
+        )
+    }
+}
+
+@Composable
+private fun SettingsStableCard(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    shape: Shape = RoundedCornerShape(14.dp),
+    selected: Boolean = false,
+    content: @Composable BoxScope.(isFocused: Boolean) -> Unit
+) {
+    val isTv = LocalIsTvDevice.current
+    var isFocused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+    val baseOpacity = if (isTv) 0.80f else (LocalGlassOpacity.current + 0.36f).coerceIn(0.42f, 0.90f)
+
+    val bgBrush = when {
+        isFocused -> Brush.linearGradient(
+            listOf(
+                lerp(ZuekoCyberGlassElevated, ZuekoSky, 0.24f).copy(alpha = 0.95f),
+                lerp(ZuekoCyberGlass, ZuekoViolet, 0.28f).copy(alpha = 0.94f)
+            )
+        )
+        selected -> Brush.linearGradient(
+            listOf(ZuekoViolet.copy(alpha = 0.28f), ZuekoSky.copy(alpha = 0.24f))
+        )
+        else -> Brush.linearGradient(
+            listOf(
+                ZuekoCyberGlassElevated.copy(alpha = baseOpacity),
+                Color(0xCC0A0D18).copy(alpha = baseOpacity)
+            )
+        )
+    }
+
+    val borderBrush = when {
+        isFocused -> Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
+        selected -> Brush.linearGradient(listOf(ZuekoEmerald.copy(alpha = 0.90f), ZuekoSky.copy(alpha = 0.90f)))
+        else -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.30f), ZuekoSky.copy(alpha = 0.26f)))
+    }
+
+    Box(
+        modifier = modifier
+            .settingsGpuFocus(onFocusStateChanged = { isFocused = it })
+            .clip(shape)
+            .background(bgBrush)
+            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, borderBrush, shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        content(isFocused)
+    }
+}
+
 @Composable
 private fun SettingsSwitchCard(
     title: String,
@@ -1862,39 +2820,325 @@ private fun SettingsSwitchCard(
     checked: Boolean,
     onToggle: () -> Unit
 ) {
-    GlassFocusableCard(
+    SettingsStableCard(
         onClick = onToggle,
+        selected = checked,
         shape = RoundedCornerShape(14.dp),
-        focusScale = 1.015f,
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(68.dp)
     ) {
         Row(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 10.dp),
+                .fillMaxSize()
+                .padding(horizontal = 14.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 10.dp),
+                verticalArrangement = Arrangement.Center
+            ) {
                 Text(
                     text = title,
                     color = Color.White,
-                    fontWeight = FontWeight.SemiBold,
-                    fontSize = 14.sp
+                    fontWeight = FontWeight.SemiBold, // Constant normal & focused
+                    fontSize = 13.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 if (!subtitle.isNullOrBlank()) {
                     Text(
                         text = subtitle,
                         color = ZuekoTextMuted,
-                        fontSize = 12.sp
+                        fontWeight = FontWeight.Normal,
+                        fontSize = 11.5.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
-            Spacer(Modifier.width(8.dp))
             Switch(
                 checked = checked,
-                onCheckedChange = null
+                onCheckedChange = null,
+                modifier = Modifier.focusProperties { canFocus = false }
             )
+        }
+    }
+}
+
+@Composable
+private fun SettingsStableSlider(
+    label: String,
+    valueText: String,
+    value: Float,
+    valueRange: ClosedFloatingPointRange<Float>,
+    onValueChange: (Float) -> Unit,
+    modifier: Modifier = Modifier,
+    stepsCount: Int = 25,
+    formatValue: ((Float) -> String)? = null
+) {
+    var isFocused by remember { mutableStateOf(false) }
+    var localValue by remember { mutableFloatStateOf(value.coerceIn(valueRange.start, valueRange.endInclusive)) }
+    val latestOnValueChange by rememberUpdatedState(onValueChange)
+    val dynAccent = LocalDynamicAccentColor.current
+
+    LaunchedEffect(value) {
+        val clamped = value.coerceIn(valueRange.start, valueRange.endInclusive)
+        if (abs(localValue - clamped) > 0.0005f) {
+            localValue = clamped
+        }
+    }
+
+    val shape = RoundedCornerShape(14.dp)
+    val stepDelta = (valueRange.endInclusive - valueRange.start) / stepsCount.coerceAtLeast(5).toFloat()
+    val displayText = formatValue?.invoke(localValue) ?: valueText
+
+    val borderBrush = if (isFocused) {
+        Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
+    } else {
+        Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.28f), ZuekoSky.copy(alpha = 0.28f)))
+    }
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(76.dp)
+            .settingsGpuFocus(onFocusStateChanged = { isFocused = it })
+            .clip(shape)
+            .background(
+                if (isFocused) lerp(ZuekoCyberGlassElevated, ZuekoViolet, 0.24f).copy(alpha = 0.86f)
+                else ZuekoCyberGlass.copy(alpha = 0.68f)
+            )
+            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, borderBrush, shape)
+            .onPreviewKeyEvent { ev ->
+                when (ev.key) {
+                    Key.DirectionLeft, Key.Minus -> {
+                        if (ev.type == KeyEventType.KeyDown) {
+                            val next = (localValue - stepDelta).coerceIn(valueRange.start, valueRange.endInclusive)
+                            localValue = next
+                            latestOnValueChange(next)
+                        }
+                        true
+                    }
+                    Key.DirectionRight, Key.Plus, Key.Equals -> {
+                        if (ev.type == KeyEventType.KeyDown) {
+                            val next = (localValue + stepDelta).coerceIn(valueRange.start, valueRange.endInclusive)
+                            localValue = next
+                            latestOnValueChange(next)
+                        }
+                        true
+                    }
+                    else -> false
+                }
+            }
+            .focusable()
+            .padding(horizontal = 14.dp, vertical = 8.dp)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.Center
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = label,
+                    color = Color.White,
+                    fontWeight = FontWeight.SemiBold, // Constant normal & focused
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = "◀ $displayText ▶", // Constant character layout width normal & focused
+                    color = if (isFocused) ZuekoSky else dynAccent,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    textAlign = TextAlign.End
+                )
+            }
+            Slider(
+                value = localValue.coerceIn(valueRange.start, valueRange.endInclusive),
+                onValueChange = { next ->
+                    localValue = next
+                    latestOnValueChange(next)
+                },
+                valueRange = valueRange,
+                colors = SliderDefaults.colors(
+                    thumbColor = if (isFocused) Color.White else ZuekoSky,
+                    activeTrackColor = if (isFocused) ZuekoViolet else ZuekoSky,
+                    inactiveTrackColor = Color.White.copy(alpha = 0.20f)
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp)
+                    .focusProperties { canFocus = false }
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun SettingsStableTextField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    label: String,
+    isPassword: Boolean = false,
+    modifier: Modifier = Modifier
+) {
+    val bringIntoViewRequester = remember { BringIntoViewRequester() }
+    val scope = rememberCoroutineScope()
+    var wasFocused by remember { mutableStateOf(false) }
+    val scale by animateFloatAsState(
+        targetValue = if (wasFocused) SettingsFocusSpec.FOCUS_SCALE_GPU else SettingsFocusSpec.UNFOCUSED_SCALE_GPU,
+        animationSpec = tween(durationMillis = 120),
+        label = "settings_input_gpu_scale"
+    )
+    val shape = RoundedCornerShape(12.dp)
+    val borderColor = if (wasFocused) ZuekoCyan else Color.White.copy(alpha = 0.24f)
+
+    Box(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(58.dp)
+            .zIndex(if (wasFocused) 1f else 0f)
+            .bringIntoViewRequester(bringIntoViewRequester)
+            .onFocusChanged { focusState ->
+                val nowFocused = focusState.isFocused || focusState.hasFocus
+                if (SettingsFocusSpec.shouldTriggerBringIntoView(wasFocused, nowFocused)) {
+                    scope.launch {
+                        runCatching { bringIntoViewRequester.bringIntoView() }
+                    }
+                }
+                wasFocused = nowFocused
+            }
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(if (wasFocused) Color(0xFF0F3B5E).copy(alpha = 0.30f) else Color(0x55080C18))
+            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, borderColor, shape)
+    ) {
+        OutlinedTextField(
+            value = value,
+            onValueChange = onValueChange,
+            placeholder = {
+                Text(
+                    text = label,
+                    color = ZuekoTextMuted,
+                    fontSize = 12.5.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            },
+            singleLine = true,
+            shape = shape,
+            visualTransformation = if (isPassword) PasswordVisualTransformation() else VisualTransformation.None,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedBorderColor = Color.Transparent,
+                unfocusedBorderColor = Color.Transparent,
+                focusedContainerColor = Color.Transparent,
+                unfocusedContainerColor = Color.Transparent,
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                cursorColor = ZuekoCyan
+            ),
+            modifier = Modifier.fillMaxSize()
+        )
+    }
+}
+
+@Composable
+private fun CustomGalleryThumbnailCard(
+    item: AtmosphereWallpaperItem,
+    isFixedActive: Boolean,
+    onSelect: () -> Unit,
+    onToggleRotation: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val context = LocalContext.current
+    GlassPanel(
+        modifier = Modifier
+            .width(194.dp)
+            .height(156.dp),
+        shape = RoundedCornerShape(14.dp),
+        extraOpacityBoost = 0.1f
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(8.dp),
+            verticalArrangement = Arrangement.SpaceBetween
+        ) {
+            SettingsStableCard(
+                selected = isFixedActive,
+                onClick = onSelect,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(98.dp)
+            ) {
+                Box(modifier = Modifier.fillMaxSize()) {
+                    AsyncImage(
+                        model = ImageRequest.Builder(context)
+                            .data(File(item.customFilePath))
+                            .size(380, 240)
+                            .crossfade(false)
+                            .build(),
+                        contentDescription = item.label,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                    if (isFixedActive) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopEnd)
+                                .padding(5.dp)
+                                .clip(RoundedCornerShape(50))
+                                .background(ZuekoEmerald)
+                                .padding(horizontal = 7.dp, vertical = 2.dp)
+                        ) {
+                            Text(
+                                text = "Activo",
+                                color = Color.Black,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1
+                            )
+                        }
+                    }
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(34.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                SettingsStableChip(
+                    label = if (item.isIncludedInRotation) "✓ Rotación" else "Excluida",
+                    selected = item.isIncludedInRotation,
+                    onClick = onToggleRotation
+                )
+                SettingsStableIconButton(
+                    icon = Icons.Default.Delete,
+                    contentDescription = "Eliminar foto",
+                    tint = ZuekoRose,
+                    buttonSize = 34.dp,
+                    iconSize = 16.dp,
+                    onClick = onDelete
+                )
+            }
         }
     }
 }
@@ -1909,7 +3153,7 @@ private fun BundledWallpaperThumbnail(
 ) {
     val context = LocalContext.current
     val dynAccent = LocalDynamicAccentColor.current
-    val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
+    val isTv = LocalIsTvDevice.current
     val thumbReq = remember(wallpaper.resId, isTv) {
         ImageRequest.Builder(context)
             .data(wallpaper.resId)
@@ -1920,12 +3164,11 @@ private fun BundledWallpaperThumbnail(
             .build()
     }
 
-    GlassFocusableCard(
+    SettingsStableCard(
         onClick = onClick,
         selected = selected,
         shape = RoundedCornerShape(14.dp),
-        focusScale = 1.06f,
-        modifier = modifier.aspectRatio(1.45f)
+        modifier = modifier
     ) { isFocused ->
         Box(modifier = Modifier.fillMaxSize()) {
             AsyncImage(
@@ -1951,7 +3194,8 @@ private fun BundledWallpaperThumbnail(
                         text = if (selected) "✓ Fijo" else "Fijar",
                         color = Color(0xFF020617),
                         fontWeight = FontWeight.ExtraBold,
-                        fontSize = 10.sp
+                        fontSize = 10.sp,
+                        maxLines = 1
                     )
                 }
             }
@@ -1959,12 +3203,14 @@ private fun BundledWallpaperThumbnail(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .height(26.dp)
                     .background(
                         Brush.verticalGradient(
                             listOf(Color.Transparent, Color.Black.copy(alpha = 0.84f))
                         )
                     )
-                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.CenterStart
             ) {
                 Text(
                     text = if (selected) "✓ ${wallpaper.label}" else wallpaper.label,
@@ -1973,10 +3219,142 @@ private fun BundledWallpaperThumbnail(
                         isFocused -> dynAccent
                         else -> Color.White
                     },
-                    fontWeight = if (selected || isFocused) FontWeight.ExtraBold else FontWeight.SemiBold,
+                    fontWeight = FontWeight.SemiBold, // Constant normal, selected, and focused
                     fontSize = 11.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SettingsM3uSourceCard(
+    source: PlaylistSourceEntity,
+    isSyncing: Boolean,
+    onSync: () -> Unit,
+    onRename: () -> Unit,
+    onToggleEnable: () -> Unit,
+    onToggleLock: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val dateFormatter = remember {
+        SimpleDateFormat("dd MMM yyyy, HH:mm", Locale("es", "ES"))
+    }
+    val lastUpdateStr = remember(source.lastSyncTimestamp) {
+        if (source.lastSyncTimestamp > 0L) {
+            dateFormatter.format(Date(source.lastSyncTimestamp))
+        } else {
+            "Pendiente de sincronizar"
+        }
+    }
+
+    GlassPanel(
+        modifier = Modifier.fillMaxWidth(),
+        extraOpacityBoost = if (source.isEnabled) 0.10f else 0.0f
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = source.name,
+                    color = if (source.isEnabled) Color.White else ZuekoTextMuted,
+                    fontWeight = FontWeight.ExtraBold,
+                    fontSize = 16.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(50))
+                        .background(
+                            if (source.isEnabled) ZuekoEmerald.copy(alpha = 0.18f)
+                            else Color.White.copy(alpha = 0.08f)
+                        )
+                        .border(
+                            1.dp,
+                            if (source.isEnabled) ZuekoEmerald.copy(alpha = 0.65f) else ZuekoTextMuted.copy(alpha = 0.4f),
+                            RoundedCornerShape(50)
+                        )
+                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = if (source.isEnabled) "● ACTIVA" else "OCULTA",
+                        color = if (source.isEnabled) ZuekoEmerald else ZuekoTextMuted,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        maxLines = 1
+                    )
+                }
+                if (source.isParentalLocked) {
+                    Text(
+                        text = "🔒 PIN",
+                        color = ZuekoAmber,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1
+                    )
+                }
+            }
+
+            Text(
+                text = "${source.itemCount} canales / títulos activos  •  Últ. actualización: $lastUpdateStr",
+                color = if (source.isEnabled) ZuekoSky else ZuekoTextMuted,
+                fontSize = 12.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Text(
+                text = "UA: ${source.userAgentPreset.label}  •  ${source.url}",
+                color = ZuekoTextMuted,
+                fontSize = 11.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                SettingsStableButton(
+                    text = "Actualizar",
+                    icon = Icons.Default.Refresh,
+                    accent = source.isEnabled,
+                    enabled = !isSyncing,
+                    onClick = onSync
+                )
+                SettingsStableButton(
+                    text = "Renombrar",
+                    icon = ZuekoIcons.EditPencil,
+                    onClick = onRename
+                )
+                SettingsStableButton(
+                    text = if (source.isEnabled) "Ocultar lista" else "Mostrar lista",
+                    icon = if (source.isEnabled) ZuekoIcons.EyeHidden else ZuekoIcons.EyeVisible,
+                    onClick = onToggleEnable
+                )
+                SettingsStableButton(
+                    text = if (source.isParentalLocked) "Quitar PIN" else "Bloquear PIN",
+                    icon = Icons.Default.Lock,
+                    onClick = onToggleLock
+                )
+                SettingsStableButton(
+                    text = "Eliminar",
+                    icon = Icons.Default.Delete,
+                    onClick = onDelete
                 )
             }
         }
@@ -2028,16 +3406,18 @@ private fun VodAddonItemRow(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                GlassFocusableCard(
+                SettingsStableCard(
                     onClick = onToggle,
+                    selected = addon.isEnabled,
                     shape = RoundedCornerShape(12.dp),
-                    focusScale = 1.012f,
-                    modifier = Modifier.weight(1f)
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(86.dp)
                 ) {
                     Row(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                            .fillMaxSize()
+                            .padding(horizontal = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -2050,7 +3430,10 @@ private fun VodAddonItemRow(
                                 .size(44.dp)
                                 .clip(RoundedCornerShape(10.dp))
                         )
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.Center
+                        ) {
                             Text(
                                 text = addon.name,
                                 color = Color.White,
@@ -2059,19 +3442,17 @@ private fun VodAddonItemRow(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis
                             )
-                            if (addon.description.isNotBlank()) {
-                                Text(
-                                    text = addon.description,
-                                    color = ZuekoTextSecondary,
-                                    fontSize = 11.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
+                            Text(
+                                text = addon.description.ifBlank { addon.manifestUrl },
+                                color = ZuekoTextSecondary,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                             Spacer(Modifier.height(4.dp))
-                            FlowRow(
+                            Row(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
                                 if (addon.supportsCatalog || catalogCount > 0) {
                                     AddonResourceBadge("Catálogos ($catalogCount)", ZuekoViolet)
@@ -2086,36 +3467,34 @@ private fun VodAddonItemRow(
                                     AddonResourceBadge("Subtítulos", ZuekoAmber)
                                 }
                                 if (addon.configurationRequired) {
-                                    AddonResourceBadge("Requiere Configurar", ZuekoRose)
+                                    AddonResourceBadge("Configurar", ZuekoRose)
                                 } else if (addon.supportsConfigure) {
-                                    AddonResourceBadge("Configurable", dynAccent)
-                                }
-                                if (detectedPrefixes.isNotEmpty()) {
-                                    AddonResourceBadge("ID: ${detectedPrefixes.take(3).joinToString(",")}", ZuekoSky)
+                                    AddonResourceBadge("Config", dynAccent)
                                 }
                             }
                         }
                         Switch(
                             checked = addon.isEnabled,
-                            onCheckedChange = null
+                            onCheckedChange = null,
+                            modifier = Modifier.focusProperties { canFocus = false }
                         )
                     }
                 }
 
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    GlassIconButton(
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    SettingsStableIconButton(
                         icon = ZuekoIcons.ArrowUp,
                         contentDescription = "Subir orden",
                         tint = if (canMoveUp) Color.White else ZuekoTextMuted.copy(alpha = 0.35f),
-                        buttonSize = 32.dp,
+                        buttonSize = 34.dp,
                         iconSize = 16.dp,
                         onClick = { if (canMoveUp) onMoveUp() }
                     )
-                    GlassIconButton(
+                    SettingsStableIconButton(
                         icon = ZuekoIcons.ArrowDown,
                         contentDescription = "Bajar orden",
                         tint = if (canMoveDown) Color.White else ZuekoTextMuted.copy(alpha = 0.35f),
-                        buttonSize = 32.dp,
+                        buttonSize = 34.dp,
                         iconSize = 16.dp,
                         onClick = { if (canMoveDown) onMoveDown() }
                     )
@@ -2126,32 +3505,36 @@ private fun VodAddonItemRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                GlassButton(
+                SettingsStableButton(
                     text = "Configurar",
                     icon = ZuekoIcons.TuneConfig,
                     accent = addon.supportsConfigure || addon.configurationRequired,
-                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp),
+                    buttonHeight = 36.dp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     onClick = onConfigure
                 )
                 if (addon.supportsCatalog && catalogCount > 0) {
-                    GlassButton(
+                    SettingsStableButton(
                         text = "Abrir Casilla",
                         icon = ZuekoIcons.AddonPuzzle,
-                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp),
+                        buttonHeight = 36.dp,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                         onClick = onOpenHub
                     )
                 }
-                GlassButton(
+                SettingsStableButton(
                     text = if (isTesting) "Probando..." else "Probar / Recargar",
                     icon = Icons.Default.Refresh,
                     enabled = !isTesting,
-                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp),
+                    buttonHeight = 36.dp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     onClick = onTestReload
                 )
-                GlassButton(
+                SettingsStableButton(
                     text = "Eliminar",
                     icon = Icons.Default.Delete,
-                    contentPadding = PaddingValues(horizontal = 11.dp, vertical = 7.dp),
+                    buttonHeight = 36.dp,
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
                     onClick = onDelete
                 )
             }
@@ -2170,7 +3553,9 @@ private fun VodAddonItemRow(
                             text = diagnostic.summary,
                             color = if (diagnostic.isOk) ZuekoEmerald else ZuekoAmber,
                             fontSize = 12.sp,
-                            fontWeight = FontWeight.Bold
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
                         )
                         val metaLine = buildList {
                             if (diagnostic.latencyMs > 0) add("⚡ ${diagnostic.latencyMs} ms")
@@ -2186,7 +3571,9 @@ private fun VodAddonItemRow(
                         Text(
                             text = metaLine,
                             color = ZuekoTextSecondary,
-                            fontSize = 11.sp
+                            fontSize = 11.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         if (diagnostic.testedUrl.isNotBlank()) {
                             Text(
@@ -2199,10 +3586,11 @@ private fun VodAddonItemRow(
                         }
                         if (!diagnostic.isOk && isGroqReady) {
                             Spacer(Modifier.height(4.dp))
-                            GlassButton(
+                            SettingsStableButton(
                                 text = "Explicar con IA",
                                 icon = ZuekoIcons.Sparkles,
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                buttonHeight = 34.dp,
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 0.dp),
                                 onClick = {
                                     onExplainError(
                                         "${diagnostic.summary} | HTTP ${diagnostic.httpCode} | URL: ${diagnostic.testedUrl} | ${diagnostic.rawError}"
@@ -2221,16 +3609,19 @@ private fun VodAddonItemRow(
 private fun AddonResourceBadge(label: String, color: Color) {
     Box(
         modifier = Modifier
+            .height(20.dp)
             .clip(RoundedCornerShape(6.dp))
             .background(color.copy(alpha = 0.18f))
             .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp)
+            .padding(horizontal = 6.dp),
+        contentAlignment = Alignment.Center
     ) {
         Text(
             text = label,
             color = color,
             fontSize = 10.sp,
-            fontWeight = FontWeight.Bold
+            fontWeight = FontWeight.Bold,
+            maxLines = 1
         )
     }
 }

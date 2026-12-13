@@ -3578,7 +3578,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isSyncing.value = true
             repo.addM3uUrlSource(name, url, epgUrl, uaPreset, customUa, autoUpdateHours)
-                .onSuccess { count -> emitToast("¡Lista M3U cargada ($count canales/contenidos)!") }
+                .onSuccess { count ->
+                    if (_currentDestination.value == AppDestination.LIVE_TV &&
+                        _m3uExclusiveSubFilter.value == M3uExclusiveSubFilter.TV_COLOMBIA
+                    ) {
+                        _m3uExclusiveSubFilter.value = M3uExclusiveSubFilter.LIVE_TV
+                    }
+                    emitToast("¡Lista M3U cargada ($count canales/contenidos)!")
+                }
                 .onFailure { e -> emitToast("Error M3U: ${e.message}") }
             _isSyncing.value = false
         }
@@ -3588,7 +3595,14 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             _isSyncing.value = true
             repo.addM3uFileFromUri(name, uri, uaPreset, customUa)
-                .onSuccess { count -> emitToast("¡Archivo M3U importado ($count elementos)!") }
+                .onSuccess { count ->
+                    if (_currentDestination.value == AppDestination.LIVE_TV &&
+                        _m3uExclusiveSubFilter.value == M3uExclusiveSubFilter.TV_COLOMBIA
+                    ) {
+                        _m3uExclusiveSubFilter.value = M3uExclusiveSubFilter.LIVE_TV
+                    }
+                    emitToast("¡Archivo M3U importado ($count elementos)!")
+                }
                 .onFailure { e -> emitToast("Error importando archivo: ${e.message}") }
             _isSyncing.value = false
         }

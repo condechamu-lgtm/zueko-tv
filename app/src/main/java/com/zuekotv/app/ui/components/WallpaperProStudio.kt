@@ -49,6 +49,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
@@ -188,156 +189,174 @@ fun StyleDefaultCosmicCanvas(
     style: WallpaperVisualStyle,
     modifier: Modifier = Modifier
 ) {
-    Canvas(modifier = modifier.fillMaxSize()) {
-        val w = size.width
-        val h = size.height
-        val minDim = size.minDimension
+    val isTv = LocalIsTvDevice.current
+    val drawStarParticles = GpuTvRenderPolicy.shouldRunBackgroundAnimationOrParticles(
+        isTv = isTv,
+        hasStaticWallpaper = false
+    )
 
-        when (style) {
-            WallpaperVisualStyle.ORBIT_INFINITE -> {
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(Color(0xFF040715), Color(0xFF0B1130), Color(0xFF170A2E), Color(0xFF040610)),
-                        start = Offset.Zero,
-                        end = Offset(w, h)
-                    )
+    Spacer(
+        modifier = modifier
+            .fillMaxSize()
+            .drawWithCache {
+                val w = size.width
+                val h = size.height
+                val minDim = size.minDimension
+
+                val orbitBgBrush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF040715), Color(0xFF0B1130), Color(0xFF170A2E), Color(0xFF040610)),
+                    start = Offset.Zero,
+                    end = Offset(w, h)
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x4438BDF8), Color(0x186366F1), Color.Transparent),
-                        center = Offset(w * 0.52f, h * 0.34f),
-                        radius = minDim * 0.72f
-                    ),
+                val orbitGlowA = Brush.radialGradient(
+                    colors = listOf(Color(0x4438BDF8), Color(0x186366F1), Color.Transparent),
                     center = Offset(w * 0.52f, h * 0.34f),
-                    radius = minDim * 0.72f
+                    radius = (minDim * 0.72f).coerceAtLeast(1f)
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x3CA855F7), Color(0x14EC4899), Color.Transparent),
-                        center = Offset(w * 0.82f, h * 0.22f),
-                        radius = minDim * 0.52f
-                    ),
+                val orbitGlowB = Brush.radialGradient(
+                    colors = listOf(Color(0x3CA855F7), Color(0x14EC4899), Color.Transparent),
                     center = Offset(w * 0.82f, h * 0.22f),
-                    radius = minDim * 0.52f
+                    radius = (minDim * 0.52f).coerceAtLeast(1f)
                 )
-            }
 
-            WallpaperVisualStyle.FLUID_WAVES_SATURN -> {
-                drawRect(
-                    brush = Brush.linearGradient(
-                        colors = listOf(Color(0xFF050816), Color(0xFF101332), Color(0xFF1A1034), Color(0xFF060915)),
-                        start = Offset.Zero,
-                        end = Offset(w, h)
-                    )
+                val wavesBgBrush = Brush.linearGradient(
+                    colors = listOf(Color(0xFF050816), Color(0xFF101332), Color(0xFF1A1034), Color(0xFF060915)),
+                    start = Offset.Zero,
+                    end = Offset(w, h)
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x38F59E0B), Color(0x1CA855F7), Color.Transparent),
-                        center = Offset(w * 0.76f, h * 0.25f),
-                        radius = minDim * 0.62f
-                    ),
+                val wavesGlowA = Brush.radialGradient(
+                    colors = listOf(Color(0x38F59E0B), Color(0x1CA855F7), Color.Transparent),
                     center = Offset(w * 0.76f, h * 0.25f),
-                    radius = minDim * 0.62f
+                    radius = (minDim * 0.62f).coerceAtLeast(1f)
                 )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x2E22D3EE), Color.Transparent),
-                        center = Offset(w * 0.22f, h * 0.68f),
-                        radius = minDim * 0.65f
-                    ),
+                val wavesGlowB = Brush.radialGradient(
+                    colors = listOf(Color(0x2E22D3EE), Color.Transparent),
                     center = Offset(w * 0.22f, h * 0.68f),
-                    radius = minDim * 0.65f
+                    radius = (minDim * 0.65f).coerceAtLeast(1f)
                 )
-
                 val sx = w * 0.77f
                 val sy = h * 0.24f
-                val planetR = minDim * 0.115f
+                val planetR = (minDim * 0.115f).coerceAtLeast(1f)
                 val ringOuterRx = planetR * 2.45f
                 val ringOuterRy = planetR * 0.74f
                 val ringInnerRx = planetR * 1.92f
                 val ringInnerRy = planetR * 0.56f
-
-                rotate(degrees = -19f, pivot = Offset(sx, sy)) {
-                    drawOval(
-                        brush = Brush.linearGradient(
-                            colors = listOf(
-                                Color(0x9938BDF8),
-                                Color(0xCCFBBF24),
-                                Color(0xB3A855F7),
-                                Color(0x8822D3EE)
-                            ),
-                            start = Offset(sx - ringOuterRx, sy),
-                            end = Offset(sx + ringOuterRx, sy)
-                        ),
-                        topLeft = Offset(sx - ringOuterRx, sy - ringOuterRy),
-                        size = Size(ringOuterRx * 2f, ringOuterRy * 2f),
-                        style = Stroke(width = (planetR * 0.22f).coerceAtLeast(3f))
-                    )
-                    drawOval(
-                        color = Color(0x77FDE68A),
-                        topLeft = Offset(sx - ringInnerRx, sy - ringInnerRy),
-                        size = Size(ringInnerRx * 2f, ringInnerRy * 2f),
-                        style = Stroke(width = (planetR * 0.09f).coerceAtLeast(1.5f))
-                    )
-                }
-
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            Color(0xFFFDE68A),
-                            Color(0xFFD97706),
-                            Color(0xFF4C1D95),
-                            Color(0xFF0F172A)
-                        ),
-                        center = Offset(sx - planetR * 0.28f, sy - planetR * 0.26f),
-                        radius = planetR * 1.35f
+                val saturnRingBrush = Brush.linearGradient(
+                    colors = listOf(
+                        Color(0x9938BDF8),
+                        Color(0xCCFBBF24),
+                        Color(0xB3A855F7),
+                        Color(0x8822D3EE)
                     ),
-                    radius = planetR,
-                    center = Offset(sx, sy)
+                    start = Offset(sx - ringOuterRx, sy),
+                    end = Offset(sx + ringOuterRx, sy)
                 )
-                drawCircle(
-                    color = Color(0x5538BDF8),
-                    radius = planetR * 1.03f,
-                    center = Offset(sx, sy),
-                    style = Stroke(width = 2f)
-                )
-            }
-
-            WallpaperVisualStyle.M3U_NEON_SPHERES -> {
-                drawRect(
-                    brush = Brush.verticalGradient(
-                        colors = listOf(Color(0xFF02040B), Color(0xFF060B1D), Color(0xFF080518), Color(0xFF020308))
-                    )
-                )
-                drawCircle(
-                    brush = Brush.radialGradient(
-                        colors = listOf(Color(0x2822D3EE), Color(0x14A855F7), Color.Transparent),
-                        center = Offset(w * 0.50f, h * 0.48f),
-                        radius = minDim * 0.70f
+                val saturnBodyBrush = Brush.radialGradient(
+                    colors = listOf(
+                        Color(0xFFFDE68A),
+                        Color(0xFFD97706),
+                        Color(0xFF4C1D95),
+                        Color(0xFF0F172A)
                     ),
+                    center = Offset(sx - planetR * 0.28f, sy - planetR * 0.26f),
+                    radius = (planetR * 1.35f).coerceAtLeast(1f)
+                )
+
+                val m3uBgBrush = Brush.verticalGradient(
+                    colors = listOf(Color(0xFF02040B), Color(0xFF060B1D), Color(0xFF080518), Color(0xFF020308))
+                )
+                val m3uGlowBrush = Brush.radialGradient(
+                    colors = listOf(Color(0x2822D3EE), Color(0x14A855F7), Color.Transparent),
                     center = Offset(w * 0.50f, h * 0.48f),
-                    radius = minDim * 0.70f
+                    radius = (minDim * 0.70f).coerceAtLeast(1f)
                 )
-            }
-        }
 
-        val starDensity = if (style == WallpaperVisualStyle.M3U_NEON_SPHERES) 96 else 72
-        for (i in 0 until starDensity) {
-            val sp = DETERMINISTIC_STARFIELD[i]
-            val starColor = when (sp.tintKind) {
-                0 -> Color.White.copy(alpha = sp.alpha)
-                1 -> Color(0xFF7DD3FC).copy(alpha = sp.alpha * 0.9f)
-                2 -> Color(0xFFD8B4FE).copy(alpha = sp.alpha * 0.85f)
-                3 -> Color(0xFFFDE68A).copy(alpha = sp.alpha * 0.8f)
-                else -> Color.White.copy(alpha = sp.alpha * 0.65f)
+                onDrawBehind {
+                    when (style) {
+                        WallpaperVisualStyle.ORBIT_INFINITE -> {
+                            drawRect(brush = orbitBgBrush)
+                            drawCircle(
+                                brush = orbitGlowA,
+                                center = Offset(w * 0.52f, h * 0.34f),
+                                radius = minDim * 0.72f
+                            )
+                            drawCircle(
+                                brush = orbitGlowB,
+                                center = Offset(w * 0.82f, h * 0.22f),
+                                radius = minDim * 0.52f
+                            )
+                        }
+
+                        WallpaperVisualStyle.FLUID_WAVES_SATURN -> {
+                            drawRect(brush = wavesBgBrush)
+                            drawCircle(
+                                brush = wavesGlowA,
+                                center = Offset(w * 0.76f, h * 0.25f),
+                                radius = minDim * 0.62f
+                            )
+                            drawCircle(
+                                brush = wavesGlowB,
+                                center = Offset(w * 0.22f, h * 0.68f),
+                                radius = minDim * 0.65f
+                            )
+                            rotate(degrees = -19f, pivot = Offset(sx, sy)) {
+                                drawOval(
+                                    brush = saturnRingBrush,
+                                    topLeft = Offset(sx - ringOuterRx, sy - ringOuterRy),
+                                    size = Size(ringOuterRx * 2f, ringOuterRy * 2f),
+                                    style = Stroke(width = (planetR * 0.22f).coerceAtLeast(3f))
+                                )
+                                drawOval(
+                                    color = Color(0x77FDE68A),
+                                    topLeft = Offset(sx - ringInnerRx, sy - ringInnerRy),
+                                    size = Size(ringInnerRx * 2f, ringInnerRy * 2f),
+                                    style = Stroke(width = (planetR * 0.09f).coerceAtLeast(1.5f))
+                                )
+                            }
+                            drawCircle(
+                                brush = saturnBodyBrush,
+                                radius = planetR,
+                                center = Offset(sx, sy)
+                            )
+                            drawCircle(
+                                color = Color(0x5538BDF8),
+                                radius = planetR * 1.03f,
+                                center = Offset(sx, sy),
+                                style = Stroke(width = 2f)
+                            )
+                        }
+
+                        WallpaperVisualStyle.M3U_NEON_SPHERES -> {
+                            drawRect(brush = m3uBgBrush)
+                            drawCircle(
+                                brush = m3uGlowBrush,
+                                center = Offset(w * 0.50f, h * 0.48f),
+                                radius = minDim * 0.70f
+                            )
+                        }
+                    }
+
+                    if (drawStarParticles) {
+                        val starDensity = if (style == WallpaperVisualStyle.M3U_NEON_SPHERES) 96 else 72
+                        for (i in 0 until starDensity) {
+                            val sp = DETERMINISTIC_STARFIELD[i]
+                            val starColor = when (sp.tintKind) {
+                                0 -> Color.White.copy(alpha = sp.alpha)
+                                1 -> Color(0xFF7DD3FC).copy(alpha = sp.alpha * 0.9f)
+                                2 -> Color(0xFFD8B4FE).copy(alpha = sp.alpha * 0.85f)
+                                3 -> Color(0xFFFDE68A).copy(alpha = sp.alpha * 0.8f)
+                                else -> Color.White.copy(alpha = sp.alpha * 0.65f)
+                            }
+                            drawCircle(
+                                color = starColor,
+                                radius = sp.radiusPx,
+                                center = Offset(sp.xFrac * w, sp.yFrac * h)
+                            )
+                        }
+                    }
+                }
             }
-            drawCircle(
-                color = starColor,
-                radius = sp.radiusPx,
-                center = Offset(sp.xFrac * w, sp.yFrac * h)
-            )
-        }
-    }
+    )
 }
 
 /**

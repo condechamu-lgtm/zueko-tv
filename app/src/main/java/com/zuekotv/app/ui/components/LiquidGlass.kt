@@ -62,6 +62,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.key.Key
@@ -84,6 +85,7 @@ import com.zuekotv.app.data.prefs.AppSettingsState
 import com.zuekotv.app.ui.theme.LocalDynamicAccentColor
 import com.zuekotv.app.ui.theme.LocalEnableRealBlur
 import com.zuekotv.app.ui.theme.LocalGlassOpacity
+import com.zuekotv.app.ui.theme.ZuekoCyan
 import com.zuekotv.app.ui.theme.ZuekoCyberGlass
 import com.zuekotv.app.ui.theme.ZuekoCyberGlassElevated
 import com.zuekotv.app.ui.theme.ZuekoSky
@@ -91,10 +93,68 @@ import com.zuekotv.app.ui.theme.ZuekoSpaceDark
 import com.zuekotv.app.ui.theme.ZuekoTextPrimary
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoViolet
+import com.zuekotv.app.ui.theme.rememberWallpaperReadableTextShadow
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import java.io.File
+
+/**
+ * v1.4.6 Android TV Deep GPU Anti-Vibration Rendering Policy:
+ *  1. Zero `Modifier.blur` / `RenderEffect` / `BlurMaskFilter` on Android TV (`isTv`) — replaced by flat semi-transparent `Color.Black.copy(alpha = 0.65f)`.
+ *  2. Zero background `Canvas` / star / particle loops on Android TV or whenever a static wallpaper is active.
+ *  3. Locked `scale = 1.0f` on Android TV focus (`zero` sub-pixel scaling) + constant integer `2.dp` solid bright neon border (`ZuekoCyan`).
+ */
+object GpuTvRenderPolicy {
+    const val TV_MODAL_SCRIM_ALPHA: Float = 0.65f
+    const val TV_STATIC_FOCUS_SCALE: Float = 1.0f
+    const val TV_FIXED_BORDER_DP: Int = 2
+
+    fun shouldApplyRealtimeBlur(
+        isTv: Boolean,
+        active: Boolean,
+        enableRealBlur: Boolean,
+        sdkInt: Int
+    ): Boolean {
+        if (isTv) return false
+        return active && enableRealBlur && sdkInt >= Build.VERSION_CODES.S
+    }
+
+    fun resolveTvModalBackdropScrimColor(isTv: Boolean, modalActive: Boolean): Color {
+        return if (isTv && modalActive) {
+            Color.Black.copy(alpha = TV_MODAL_SCRIM_ALPHA)
+        } else {
+            Color.Transparent
+        }
+    }
+
+    fun resolveTvBackgroundBlurReplacementScrimAlpha(isTv: Boolean, blurFraction: Float): Float {
+        if (!isTv || blurFraction <= 0.01f) return 0f
+        return (blurFraction.coerceIn(0f, 1f) * TV_MODAL_SCRIM_ALPHA).coerceIn(0f, TV_MODAL_SCRIM_ALPHA)
+    }
+
+    fun shouldRunBackgroundAnimationOrParticles(
+        isTv: Boolean,
+        hasStaticWallpaper: Boolean
+    ): Boolean {
+        if (isTv || hasStaticWallpaper) return false
+        return true
+    }
+
+    fun resolveFocusScale(
+        isTv: Boolean,
+        isFocused: Boolean,
+        mobileFocusScale: Float
+    ): Float {
+        if (isTv || !isFocused) return TV_STATIC_FOCUS_SCALE
+        return mobileFocusScale
+    }
+
+    fun resolveFocusBorderWidthDp(
+        @Suppress("UNUSED_PARAMETER") isTv: Boolean,
+        @Suppress("UNUSED_PARAMETER") isFocused: Boolean
+    ): Int = TV_FIXED_BORDER_DP
+}
 
 internal data class BackgroundVisualSpec(
     val useStyleDefaultCanvas: Boolean,
@@ -265,11 +325,22 @@ fun CosmicBackgroundLayer(
         settings.resolveTransformForKey(scopeKey)
     }
 
-    val android12BlurMod = if (!isTv && blurFraction > 0.01f && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    val android12BlurMod = if (
+        GpuTvRenderPolicy.shouldApplyRealtimeBlur(
+            isTv = isTv,
+            active = blurFraction > 0.01f,
+            enableRealBlur = true,
+            sdkInt = Build.VERSION.SDK_INT
+        )
+    ) {
         Modifier.blur((blurFraction * 26f).dp)
     } else {
         Modifier
     }
+    val tvFlatBlurReplacementAlpha = GpuTvRenderPolicy.resolveTvBackgroundBlurReplacementScrimAlpha(
+        isTv = isTv,
+        blurFraction = blurFraction
+    )
 
     val targetSpec = remember(
         settings.useGlobalFixedWallpaper,
@@ -402,6 +473,16 @@ fun CosmicBackgroundLayer(
             }
         }
 
+        // On Android TV, replace any requested backgroundBlur with a flat semi-transparent black overlay (0 RenderEffect)
+        if (tvFlatBlurReplacementAlpha > 0.001f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(0.5f)
+                    .background(Color.Black.copy(alpha = tvFlatBlurReplacementAlpha))
+            )
+        }
+
         WallpaperVeilAndVignetteOverlay(
             config = transformConfig,
             modifier = Modifier
@@ -434,12 +515,7 @@ fun GlassPanel(
 
     val glassBrush = remember(baseOpacity, accent, isTv) {
         if (isTv) {
-            Brush.linearGradient(
-                colors = listOf(
-                    Color(0xCC0A0D18).copy(alpha = baseOpacity),
-                    ZuekoCyberGlass.copy(alpha = baseOpacity)
-                )
-            )
+            SolidColor(Color(0xFF0A0D18).copy(alpha = baseOpacity))
         } else {
             Brush.linearGradient(
                 colors = listOf(
@@ -449,14 +525,18 @@ fun GlassPanel(
             )
         }
     }
-    val borderBrush = remember(borderAlpha, accent) {
-        Brush.linearGradient(
-            colors = listOf(
-                ZuekoViolet.copy(alpha = borderAlpha * 0.95f),
-                ZuekoSky.copy(alpha = borderAlpha * 0.95f),
-                accent.copy(alpha = borderAlpha * 0.65f)
+    val borderBrush = remember(borderAlpha, accent, isTv) {
+        if (isTv) {
+            SolidColor(ZuekoSky.copy(alpha = (borderAlpha * 0.95f).coerceIn(0.18f, 0.95f)))
+        } else {
+            Brush.linearGradient(
+                colors = listOf(
+                    ZuekoViolet.copy(alpha = borderAlpha * 0.95f),
+                    ZuekoSky.copy(alpha = borderAlpha * 0.95f),
+                    accent.copy(alpha = borderAlpha * 0.65f)
+                )
             )
-        )
+        }
     }
 
     val shadowMod = if (isTv) Modifier else Modifier.shadow(elevation = 8.dp, shape = shape, clip = false)
@@ -472,8 +552,8 @@ fun GlassPanel(
 }
 
 /**
- * Interactive Cyber-Orbital Liquid Glass card supporting Mobile Touch + Android TV D-Pad Focus
- * with Neon Violet (`#A855F7`) + Sky Blue (`#38BDF8`) orbital focus ring & zero heavy GPU shadow on TV.
+ * Interactive Cyber-Orbital Liquid Glass card supporting Mobile Touch + Android TV D-Pad Focus:
+ * - On Android TV (`isTv`): `scale = 1.0f` strictly fixed, zero GPU shadow/blur, and constant `2.dp` solid bright neon border (`ZuekoCyan`).
  */
 @Composable
 fun GlassFocusableCard(
@@ -491,7 +571,7 @@ fun GlassFocusableCard(
         Modifier
     } else {
         val scale by animateFloatAsState(
-            targetValue = if (isFocused) focusScale else 1f,
+            targetValue = GpuTvRenderPolicy.resolveFocusScale(isTv = false, isFocused = isFocused, mobileFocusScale = focusScale),
             animationSpec = spring(
                 dampingRatio = Spring.DampingRatioNoBouncy,
                 stiffness = Spring.StiffnessMediumLow
@@ -504,41 +584,57 @@ fun GlassFocusableCard(
     val accent = LocalDynamicAccentColor.current
     val latestOnFocused by rememberUpdatedState(onFocused)
 
-    val bgBrush = remember(isFocused, selected, baseOpacity, accent) {
-        when {
-            isFocused -> Brush.linearGradient(
-                listOf(
-                    lerp(ZuekoCyberGlassElevated, ZuekoSky, 0.24f).copy(alpha = 0.95f),
-                    lerp(ZuekoCyberGlass, ZuekoViolet, 0.28f).copy(alpha = 0.94f)
+    val bgBrush = remember(isFocused, selected, baseOpacity, accent, isTv) {
+        if (isTv) {
+            when {
+                isFocused -> SolidColor(Color(0xEE11223E))
+                selected -> SolidColor(Color(0xD8171534))
+                else -> SolidColor(Color(0xCC0A0D18))
+            }
+        } else {
+            when {
+                isFocused -> Brush.linearGradient(
+                    listOf(
+                        lerp(ZuekoCyberGlassElevated, ZuekoSky, 0.24f).copy(alpha = 0.95f),
+                        lerp(ZuekoCyberGlass, ZuekoViolet, 0.28f).copy(alpha = 0.94f)
+                    )
                 )
-            )
-            selected -> Brush.linearGradient(
-                listOf(
-                    ZuekoViolet.copy(alpha = 0.30f),
-                    ZuekoSky.copy(alpha = 0.26f)
+                selected -> Brush.linearGradient(
+                    listOf(
+                        ZuekoViolet.copy(alpha = 0.30f),
+                        ZuekoSky.copy(alpha = 0.26f)
+                    )
                 )
-            )
-            else -> Brush.linearGradient(
-                listOf(
-                    ZuekoCyberGlassElevated.copy(alpha = (baseOpacity + 0.05f).coerceAtMost(0.92f)),
-                    Color(0xCC0A0D18).copy(alpha = baseOpacity)
+                else -> Brush.linearGradient(
+                    listOf(
+                        ZuekoCyberGlassElevated.copy(alpha = (baseOpacity + 0.05f).coerceAtMost(0.92f)),
+                        Color(0xCC0A0D18).copy(alpha = baseOpacity)
+                    )
                 )
-            )
+            }
         }
     }
 
-    // Constant integer 2.dp border width across unfocused, selected, and focused states (zero layout/sub-pixel shift)
-    val borderBrush = remember(isFocused, selected, accent) {
-        when {
-            isFocused -> Brush.linearGradient(listOf(ZuekoSky, Color.White, ZuekoViolet, ZuekoSky))
-            selected -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.95f), ZuekoSky.copy(alpha = 0.95f)))
-            else -> Brush.linearGradient(
-                listOf(
-                    ZuekoViolet.copy(alpha = 0.28f),
-                    ZuekoSky.copy(alpha = 0.24f),
-                    Color.White.copy(alpha = 0.10f)
+    // Constant integer 2.dp border width across unfocused, selected, and focused states (solid bright neon on TV)
+    val borderBrush = remember(isFocused, selected, accent, isTv) {
+        if (isTv) {
+            when {
+                isFocused -> SolidColor(ZuekoCyan)
+                selected -> SolidColor(ZuekoSky)
+                else -> SolidColor(ZuekoViolet.copy(alpha = 0.32f))
+            }
+        } else {
+            when {
+                isFocused -> Brush.linearGradient(listOf(ZuekoSky, Color.White, ZuekoViolet, ZuekoSky))
+                selected -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.95f), ZuekoSky.copy(alpha = 0.95f)))
+                else -> Brush.linearGradient(
+                    listOf(
+                        ZuekoViolet.copy(alpha = 0.28f),
+                        ZuekoSky.copy(alpha = 0.24f),
+                        Color.White.copy(alpha = 0.10f)
+                    )
                 )
-            )
+            }
         }
     }
 
@@ -562,7 +658,7 @@ fun GlassFocusableCard(
             .then(shadowMod)
             .clip(shape)
             .background(bgBrush)
-            .border(width = 2.dp, brush = borderBrush, shape = shape)
+            .border(width = GpuTvRenderPolicy.TV_FIXED_BORDER_DP.dp, brush = borderBrush, shape = shape)
             .onFocusChanged { state ->
                 val nowFocused = state.isFocused
                 if (nowFocused && !isFocused) {
@@ -592,6 +688,7 @@ fun GlassButton(
 ) {
     val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
     var isFocused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
     val scaleMod = if (isTv) {
         Modifier
     } else {
@@ -603,27 +700,45 @@ fun GlassButton(
         Modifier.scale(scale)
     }
     val shape = RoundedCornerShape(14.dp)
-    val baseOpacity = if (isTv) 0.82f else (LocalGlassOpacity.current + 0.42f).coerceIn(0.48f, 0.92f)
+    val baseOpacity = if (isTv) 0.84f else (LocalGlassOpacity.current + 0.42f).coerceIn(0.48f, 0.92f)
     val dynAccent = LocalDynamicAccentColor.current
 
-    val bgBrush = when {
-        !enabled -> Brush.linearGradient(listOf(Color(0x440A0D18), Color(0x440A0D18)))
-        isFocused -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.95f), ZuekoViolet.copy(alpha = 0.95f)))
-        accent -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.86f), ZuekoSky.copy(alpha = 0.84f)))
-        else -> Brush.linearGradient(
-            listOf(
-                ZuekoCyberGlassElevated.copy(alpha = baseOpacity),
-                Color(0xCC0A0D18).copy(alpha = baseOpacity)
+    val bgBrush = if (isTv) {
+        when {
+            !enabled -> SolidColor(Color(0x440A0D18))
+            isFocused -> SolidColor(Color(0xF212385E))
+            accent -> SolidColor(Color(0xE0361A64))
+            else -> SolidColor(Color(0xD60B1020))
+        }
+    } else {
+        when {
+            !enabled -> Brush.linearGradient(listOf(Color(0x440A0D18), Color(0x440A0D18)))
+            isFocused -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.95f), ZuekoViolet.copy(alpha = 0.95f)))
+            accent -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.86f), ZuekoSky.copy(alpha = 0.84f)))
+            else -> Brush.linearGradient(
+                listOf(
+                    ZuekoCyberGlassElevated.copy(alpha = baseOpacity),
+                    Color(0xCC0A0D18).copy(alpha = baseOpacity)
+                )
             )
-        )
+        }
     }
 
-    // Constant integer 2.dp border across all states so button width/height never oscillates on focus
-    val borderStroke = when {
-        !enabled -> BorderStroke(2.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.10f))))
-        isFocused -> BorderStroke(2.dp, Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White)))
-        accent -> BorderStroke(2.dp, Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.85f), ZuekoViolet.copy(alpha = 0.85f))))
-        else -> BorderStroke(2.dp, Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.34f), ZuekoSky.copy(alpha = 0.34f))))
+    // Constant integer 2.dp border across all states (solid bright neon on Android TV)
+    val borderBrush = if (isTv) {
+        when {
+            !enabled -> SolidColor(Color.White.copy(alpha = 0.14f))
+            isFocused -> SolidColor(ZuekoCyan)
+            accent -> SolidColor(ZuekoSky.copy(alpha = 0.85f))
+            else -> SolidColor(ZuekoViolet.copy(alpha = 0.36f))
+        }
+    } else {
+        when {
+            !enabled -> Brush.linearGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.10f)))
+            isFocused -> Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
+            accent -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.85f), ZuekoViolet.copy(alpha = 0.85f)))
+            else -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.34f), ZuekoSky.copy(alpha = 0.34f)))
+        }
     }
 
     val shadowMod = if (isTv) {
@@ -638,48 +753,47 @@ fun GlassButton(
         )
     }
 
-    Surface(
-        onClick = { if (enabled) onClick() },
-        enabled = enabled,
-        shape = shape,
-        color = Color.Transparent,
-        border = borderStroke,
+    Row(
         modifier = modifier
             .zIndex(if (isFocused && enabled) 1f else 0f)
             .then(scaleMod)
             .then(shadowMod)
-            .onFocusChanged { isFocused = it.isFocused || it.hasFocus }
-    ) {
-        Row(
-            modifier = Modifier
-                .background(bgBrush)
-                .padding(contentPadding),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.Center
-        ) {
-            if (icon != null) {
-                Icon(
-                    imageVector = icon,
-                    contentDescription = null,
-                    tint = if (enabled) ZuekoTextPrimary else ZuekoTextSecondary.copy(alpha = 0.5f),
-                    modifier = Modifier.size(if (isTv) 16.dp else 18.dp)
-                )
-                Spacer(Modifier.width(6.dp))
-            }
-            Text(
-                text = text,
-                color = if (enabled) ZuekoTextPrimary else ZuekoTextSecondary.copy(alpha = 0.5f),
-                fontWeight = FontWeight.SemiBold, // Constant weight normal & focused
-                fontSize = if (isTv) 12.5.sp else 14.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            .clip(shape)
+            .background(bgBrush)
+            .border(width = GpuTvRenderPolicy.TV_FIXED_BORDER_DP.dp, brush = borderBrush, shape = shape)
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(
+                enabled = enabled,
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = { if (enabled) onClick() }
             )
+            .padding(contentPadding),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.Center
+    ) {
+        if (icon != null) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (enabled) ZuekoTextPrimary else ZuekoTextSecondary.copy(alpha = 0.5f),
+                modifier = Modifier.size(if (isTv) 16.dp else 18.dp)
+            )
+            Spacer(Modifier.width(6.dp))
         }
+        Text(
+            text = text,
+            color = if (enabled) ZuekoTextPrimary else ZuekoTextSecondary.copy(alpha = 0.5f),
+            fontWeight = FontWeight.SemiBold, // Constant weight normal & focused
+            fontSize = if (isTv) 12.5.sp else 14.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
+        )
     }
 }
 
 /**
- * Compact Cyber-Orbital icon button with constant integer 2.dp neon ring border on D-Pad focus.
+ * Compact Cyber-Orbital icon button with constant integer 2.dp solid neon ring border on D-Pad focus & 1.0f static scale on TV.
  */
 @Composable
 fun GlassIconButton(
@@ -713,15 +827,19 @@ fun GlassIconButton(
             .then(scaleMod)
             .clip(CircleShape)
             .background(
-                if (isFocused) {
+                if (isTv) {
+                    if (isFocused) SolidColor(Color(0xEA123458)) else SolidColor(Color(0xCC0C1120))
+                } else if (isFocused) {
                     Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.45f), ZuekoSky.copy(alpha = 0.45f)))
                 } else {
                     Brush.linearGradient(listOf(ZuekoCyberGlassElevated.copy(alpha = 0.72f), ZuekoCyberGlass.copy(alpha = 0.72f)))
                 }
             )
             .border(
-                width = 2.dp,
-                brush = if (isFocused) {
+                width = GpuTvRenderPolicy.TV_FIXED_BORDER_DP.dp,
+                brush = if (isTv) {
+                    if (isFocused) SolidColor(ZuekoCyan) else SolidColor(ZuekoSky.copy(alpha = 0.36f))
+                } else if (isFocused) {
                     Brush.linearGradient(listOf(ZuekoSky, Color.White, ZuekoViolet))
                 } else {
                     Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.35f), ZuekoSky.copy(alpha = 0.35f)))
@@ -753,6 +871,7 @@ fun GlassFilterChip(
     leadingTextBadge: String? = null
 ) {
     val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
+    val textShadow = rememberWallpaperReadableTextShadow()
     GlassFocusableCard(
         onClick = onClick,
         selected = selected,
@@ -783,7 +902,7 @@ fun GlassFilterChip(
                 color = if (selected || isFocused) Color.White else ZuekoTextPrimary,
                 maxLines = 1,
                 style = androidx.compose.material3.LocalTextStyle.current.copy(
-                    shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                    shadow = textShadow
                 )
             )
         }
@@ -997,7 +1116,14 @@ fun MediaArtwork(
 fun Modifier.optionalKeyPanelBlur(active: Boolean): Modifier {
     val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
     val enabled = LocalEnableRealBlur.current
-    return if (!isTv && active && enabled && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+    return if (
+        GpuTvRenderPolicy.shouldApplyRealtimeBlur(
+            isTv = isTv,
+            active = active,
+            enableRealBlur = enabled,
+            sdkInt = Build.VERSION.SDK_INT
+        )
+    ) {
         this.blur(16.dp)
     } else {
         this
@@ -1108,6 +1234,7 @@ fun TopStatusBar(
     modifier: Modifier = Modifier
 ) {
     val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
+    val textShadow = rememberWallpaperReadableTextShadow()
 
     val topTabs = remember {
         listOf(
@@ -1164,7 +1291,7 @@ fun TopStatusBar(
                                 onClick = { onNavigateTab(dest) },
                                 selected = isActive,
                                 shape = RoundedCornerShape(50),
-                                focusScale = 1.04f
+                                focusScale = 1.0f
                             ) { focused ->
                                 Text(
                                     text = tabLabel,
@@ -1172,7 +1299,7 @@ fun TopStatusBar(
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 10.5.sp,
                                     style = androidx.compose.material3.LocalTextStyle.current.copy(
-                                        shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                                        shadow = textShadow
                                     ),
                                     modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
                                 )
@@ -1195,7 +1322,7 @@ fun TopStatusBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = androidx.compose.material3.LocalTextStyle.current.copy(
-                                shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                                shadow = textShadow
                             )
                         )
                     }
@@ -1213,7 +1340,7 @@ fun TopStatusBar(
                 GlassFocusableCard(
                     onClick = onOpenZuekoAiSearch,
                     shape = RoundedCornerShape(50),
-                    focusScale = 1.03f
+                    focusScale = if (isTv) 1.0f else 1.03f
                 ) { isFocused ->
                     Row(
                         modifier = Modifier.padding(horizontal = if (isTv) 14.dp else 10.dp, vertical = 5.dp),
@@ -1234,7 +1361,7 @@ fun TopStatusBar(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = androidx.compose.material3.LocalTextStyle.current.copy(
-                                shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                                shadow = textShadow
                             )
                         )
                     }

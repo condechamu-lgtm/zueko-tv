@@ -610,7 +610,7 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                 .zIndex(1f)
                 .background(Color.Transparent)
                 .windowInsetsPadding(WindowInsets.systemBars)
-                .optionalKeyPanelBlur(hasActiveModal)
+                .then(if (isTv) Modifier else Modifier.optionalKeyPanelBlur(hasActiveModal))
         ) {
             TopStatusBar(
                 sectionLabel = topSectionLabel,
@@ -783,6 +783,21 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                     )
                 }
             }
+        }
+
+        // v1.4.6 Android TV: Replace real-time modal RenderEffect blur with flat Color.Black.copy(alpha = 0.65f) scrim
+        if (isTv && hasActiveModal && !showWallpaperStudio) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .zIndex(3f)
+                    .background(
+                        com.zuekotv.app.ui.components.GpuTvRenderPolicy.resolveTvModalBackdropScrimColor(
+                            isTv = true,
+                            modalActive = true
+                        )
+                    )
+            )
         }
 
         // v1.4.0 PRO (Image 3): Compact Floating "RULETA / Girar" Edge Tab anchored on middle-right edge

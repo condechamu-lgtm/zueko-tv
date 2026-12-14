@@ -73,6 +73,7 @@ fun ReportFocusPreview(item: VodCatalogCardItem?, isFocused: Boolean) {
 
 @Composable
 fun FocusPreviewStrip(host: FocusPreviewHost, modifier: Modifier = Modifier) {
+    val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
     val focused = host.focused
     var shown by remember { mutableStateOf<VodCatalogCardItem?>(null) }
     LaunchedEffect(focused?.effectiveId) {
@@ -82,52 +83,62 @@ fun FocusPreviewStrip(host: FocusPreviewHost, modifier: Modifier = Modifier) {
             shown = focused
         }
     }
-    AnimatedVisibility(
-        visible = shown != null,
-        enter = fadeIn() + slideInVertically { it / 2 },
-        exit = fadeOut() + slideOutVertically { it / 2 },
-        modifier = modifier
-    ) {
-        val item = shown ?: return@AnimatedVisibility
-        val shape = RoundedCornerShape(12.dp)
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xE6070B18), shape)
-                .border(1.dp, Color(0x6638BDF8), shape)
-                .padding(horizontal = 14.dp, vertical = 7.dp),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+    if (isTv) {
+        val item = shown ?: return
+        FocusPreviewStripCard(item = item, modifier = modifier)
+    } else {
+        AnimatedVisibility(
+            visible = shown != null,
+            enter = fadeIn() + slideInVertically { it / 2 },
+            exit = fadeOut() + slideOutVertically { it / 2 },
+            modifier = modifier
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                Text(
-                    text = item.title,
-                    color = Color.White,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 13.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                val meta = buildList {
-                    if (item.year.isNotBlank()) add(item.year)
-                    if (item.rating.isNotBlank()) add("★ ${item.rating}")
-                    if (item.runtime.isNotBlank()) add(item.runtime)
-                    if (item.genre.isNotBlank()) add(item.genre.split(',').take(2).joinToString(", ") { it.trim() })
-                }.joinToString("  •  ")
-                if (meta.isNotBlank()) {
-                    Text(text = meta, color = Color(0xFF38BDF8), fontSize = 11.sp, maxLines = 1, fontWeight = FontWeight.Bold)
-                }
+            val item = shown ?: return@AnimatedVisibility
+            FocusPreviewStripCard(item = item)
+        }
+    }
+}
+
+@Composable
+private fun FocusPreviewStripCard(item: VodCatalogCardItem, modifier: Modifier = Modifier) {
+    val shape = RoundedCornerShape(12.dp)
+    Column(
+        modifier = modifier
+            .fillMaxWidth()
+            .background(Color(0xE6070B18), shape)
+            .border(1.dp, Color(0x6638BDF8), shape)
+            .padding(horizontal = 14.dp, vertical = 7.dp),
+        verticalArrangement = Arrangement.spacedBy(2.dp)
+    ) {
+        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(
+                text = item.title,
+                color = Color.White,
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
+            )
+            val meta = buildList {
+                if (item.year.isNotBlank()) add(item.year)
+                if (item.rating.isNotBlank()) add("★ ${item.rating}")
+                if (item.runtime.isNotBlank()) add(item.runtime)
+                if (item.genre.isNotBlank()) add(item.genre.split(',').take(2).joinToString(", ") { it.trim() })
+            }.joinToString("  •  ")
+            if (meta.isNotBlank()) {
+                Text(text = meta, color = Color(0xFF38BDF8), fontSize = 11.sp, maxLines = 1, fontWeight = FontWeight.Bold)
             }
-            if (item.synopsis.isNotBlank()) {
-                Text(
-                    text = item.synopsis,
-                    color = Color(0xFFCBD5E1),
-                    fontSize = 10.5.sp,
-                    lineHeight = 13.sp,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
+        }
+        if (item.synopsis.isNotBlank()) {
+            Text(
+                text = item.synopsis,
+                color = Color(0xFFCBD5E1),
+                fontSize = 10.5.sp,
+                lineHeight = 13.sp,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

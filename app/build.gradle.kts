@@ -13,7 +13,7 @@ android {
         applicationId = "com.zuekotv.app"
         minSdk = 24
         targetSdk = 35
-        versionCode = 26
+        versionCode = 27
         versionName = "1.4.6"
 
         ndk {

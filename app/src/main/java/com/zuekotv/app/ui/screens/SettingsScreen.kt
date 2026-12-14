@@ -75,6 +75,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -2512,12 +2513,21 @@ private fun SettingsStableButton(
         )
     }
 
-    // Strictly identical 1.5.dp border width across normal, accent, disabled, and focused states
-    val borderBrush = when {
-        !enabled -> Brush.linearGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.10f)))
-        isFocused -> Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
-        accent -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.85f), ZuekoViolet.copy(alpha = 0.85f)))
-        else -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.36f), ZuekoSky.copy(alpha = 0.36f)))
+    // Strictly identical 2.dp border width across normal, accent, disabled, and focused states (solid bright neon on TV)
+    val borderBrush = if (isTv) {
+        when {
+            !enabled -> SolidColor(Color.White.copy(alpha = 0.14f))
+            isFocused -> SolidColor(ZuekoCyan)
+            accent -> SolidColor(ZuekoSky.copy(alpha = 0.85f))
+            else -> SolidColor(ZuekoViolet.copy(alpha = 0.36f))
+        }
+    } else {
+        when {
+            !enabled -> Brush.linearGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.10f)))
+            isFocused -> Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
+            accent -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.85f), ZuekoViolet.copy(alpha = 0.85f)))
+            else -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.36f), ZuekoSky.copy(alpha = 0.36f)))
+        }
     }
 
     Row(
@@ -2592,11 +2602,19 @@ private fun SettingsStableChip(
         )
     }
 
-    // Strictly identical 1.5.dp border width across normal, selected, and focused states
-    val borderBrush = when {
-        isFocused -> Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
-        selected -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.95f), ZuekoViolet.copy(alpha = 0.95f)))
-        else -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.32f), ZuekoSky.copy(alpha = 0.28f)))
+    // Strictly identical 2.dp border width across normal, selected, and focused states (solid bright neon on TV)
+    val borderBrush = if (isTv) {
+        when {
+            isFocused -> SolidColor(ZuekoCyan)
+            selected -> SolidColor(ZuekoSky)
+            else -> SolidColor(ZuekoViolet.copy(alpha = 0.32f))
+        }
+    } else {
+        when {
+            isFocused -> Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
+            selected -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.95f), ZuekoViolet.copy(alpha = 0.95f)))
+            else -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.32f), ZuekoSky.copy(alpha = 0.28f)))
+        }
     }
 
     Row(
@@ -2636,6 +2654,7 @@ private fun SettingsStableIconButton(
     buttonSize: Dp = 34.dp,
     iconSize: Dp = 16.dp
 ) {
+    val isTv = LocalIsTvDevice.current
     var isFocused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
 
@@ -2645,7 +2664,9 @@ private fun SettingsStableIconButton(
         Brush.linearGradient(listOf(ZuekoCyberGlassElevated.copy(alpha = 0.76f), ZuekoCyberGlass.copy(alpha = 0.76f)))
     }
 
-    val borderBrush = if (isFocused) {
+    val borderBrush = if (isTv) {
+        if (isFocused) SolidColor(ZuekoCyan) else SolidColor(ZuekoSky.copy(alpha = 0.36f))
+    } else if (isFocused) {
         Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet))
     } else {
         Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.36f), ZuekoSky.copy(alpha = 0.36f)))
@@ -2705,10 +2726,18 @@ private fun SettingsStableCard(
         )
     }
 
-    val borderBrush = when {
-        isFocused -> Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
-        selected -> Brush.linearGradient(listOf(ZuekoEmerald.copy(alpha = 0.90f), ZuekoSky.copy(alpha = 0.90f)))
-        else -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.30f), ZuekoSky.copy(alpha = 0.26f)))
+    val borderBrush = if (isTv) {
+        when {
+            isFocused -> SolidColor(ZuekoCyan)
+            selected -> SolidColor(ZuekoEmerald)
+            else -> SolidColor(ZuekoViolet.copy(alpha = 0.30f))
+        }
+    } else {
+        when {
+            isFocused -> Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
+            selected -> Brush.linearGradient(listOf(ZuekoEmerald.copy(alpha = 0.90f), ZuekoSky.copy(alpha = 0.90f)))
+            else -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.30f), ZuekoSky.copy(alpha = 0.26f)))
+        }
     }
 
     Box(
@@ -2794,6 +2823,7 @@ private fun SettingsStableSlider(
     stepsCount: Int = 25,
     formatValue: ((Float) -> String)? = null
 ) {
+    val isTv = LocalIsTvDevice.current
     var isFocused by remember { mutableStateOf(false) }
     var localValue by remember { mutableFloatStateOf(value.coerceIn(valueRange.start, valueRange.endInclusive)) }
     val latestOnValueChange by rememberUpdatedState(onValueChange)
@@ -2810,7 +2840,9 @@ private fun SettingsStableSlider(
     val stepDelta = (valueRange.endInclusive - valueRange.start) / stepsCount.coerceAtLeast(5).toFloat()
     val displayText = formatValue?.invoke(localValue) ?: valueText
 
-    val borderBrush = if (isFocused) {
+    val borderBrush = if (isTv) {
+        if (isFocused) SolidColor(ZuekoCyan) else SolidColor(ZuekoViolet.copy(alpha = 0.30f))
+    } else if (isFocused) {
         Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
     } else {
         Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.28f), ZuekoSky.copy(alpha = 0.28f)))

@@ -1000,7 +1000,7 @@ object TvVisualDensitySpec {
     const val TV_CATEGORY_HEADER_HEIGHT_DP = 17 // 13.sp single-line header
     const val TV_CATEGORY_HEADER_GAP_DP = 2
     const val TV_CATEGORY_ROW_SPACING_DP = 5
-    const val TV_FOCUS_SCALE = 1.06f
+    const val TV_FOCUS_SCALE = 1.0f
 
     fun availableHeightBelowTopBarDp(): Int = TV_VIEWPORT_HEIGHT_DP - TOP_STATUS_BAR_HEIGHT_DP // 488 dp
 
@@ -1045,7 +1045,7 @@ object TvVisualDensitySpec {
 
 /**
  * Ultra-slim `17.dp` D-Pad focusable inline action pill for Android TV row headers
- * ("Ver todo", "🔄 Otras opciones", "Gestionar Plan") so row headers never exceed `17.dp`.
+ * ("Ver todo", "🔄 Otras opciones", "Gestionar Plan") with constant `2.dp` solid neon focus border and `1.0f` static scale.
  */
 @Composable
 fun TvSlimInlineHeaderPill(
@@ -1055,7 +1055,9 @@ fun TvSlimInlineHeaderPill(
     selected: Boolean = false,
     accentColor: Color = ZuekoSky
 ) {
+    val isTv = LocalIsTvDevice.current
     var isFocused by remember { mutableStateOf(false) }
+    val interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
     val shape = RoundedCornerShape(50)
     Box(
         contentAlignment = Alignment.Center,
@@ -1063,23 +1065,31 @@ fun TvSlimInlineHeaderPill(
             .height(TvVisualDensitySpec.TV_CATEGORY_HEADER_HEIGHT_DP.dp)
             .clip(shape)
             .background(
-                when {
-                    isFocused -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.45f), ZuekoViolet.copy(alpha = 0.45f)))
-                    selected -> Brush.linearGradient(listOf(accentColor.copy(alpha = 0.28f), ZuekoViolet.copy(alpha = 0.24f)))
-                    else -> Brush.linearGradient(listOf(ZuekoCyberGlassElevated.copy(alpha = 0.78f), ZuekoCyberGlass.copy(alpha = 0.78f)))
+                if (isTv) {
+                    when {
+                        isFocused -> Color(0xEA123458)
+                        selected -> Color(0xD61A1638)
+                        else -> Color(0xCC0A0D18)
+                    }
+                } else {
+                    when {
+                        isFocused -> Color(0xEA123458)
+                        selected -> accentColor.copy(alpha = 0.28f)
+                        else -> ZuekoCyberGlassElevated.copy(alpha = 0.78f)
+                    }
                 }
             )
             .border(
-                width = 1.dp,
-                brush = if (isFocused) {
-                    Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet))
-                } else {
-                    Brush.linearGradient(listOf(accentColor.copy(alpha = 0.65f), ZuekoViolet.copy(alpha = 0.55f)))
-                },
+                width = 2.dp,
+                color = if (isFocused) ZuekoCyan else if (selected) accentColor else accentColor.copy(alpha = 0.45f),
                 shape = shape
             )
             .onFocusChanged { isFocused = it.isFocused }
-            .clickable(onClick = onClick)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
             .padding(horizontal = 8.dp)
     ) {
         Text(

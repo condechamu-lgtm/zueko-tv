@@ -10,6 +10,7 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,6 +58,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
@@ -588,12 +590,21 @@ private fun NeonSphereChannelRow(
                     key = { idx, ch -> "${ch.key}_$idx" }
                 ) { idx, ch ->
                     var isFocused by remember { mutableStateOf(false) }
+                    val interactionSource = remember { MutableInteractionSource() }
                     val isExpanded = isFocused || ch.key == activeFocusedKey
-                    val scale by animateFloatAsState(
-                        targetValue = if (isFocused) 1.18f else if (ch.key == activeFocusedKey) 1.07f else 1.0f,
-                        animationSpec = tween(durationMillis = 160),
-                        label = "neon_sphere_scale"
-                    )
+                    val scaleMod = if (isTv) {
+                        Modifier
+                    } else {
+                        val scale by animateFloatAsState(
+                            targetValue = if (isFocused) 1.18f else if (ch.key == activeFocusedKey) 1.07f else 1.0f,
+                            animationSpec = tween(durationMillis = 160),
+                            label = "neon_sphere_scale"
+                        )
+                        Modifier.graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                    }
                     val rimA = if (idx % 2 == 0) primaryNeon else secondaryNeon
                     val rimB = if (idx % 2 == 0) secondaryNeon else ZuekoViolet
 
@@ -603,10 +614,7 @@ private fun NeonSphereChannelRow(
                         modifier = Modifier
                             .width(baseSize + 20.dp)
                             .zIndex(if (isFocused) 20f else 1f)
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                            }
+                            .then(scaleMod)
                             .bindFocusMemoryItem(
                                 registry = focusRegistry,
                                 store = focusStore,
@@ -616,13 +624,16 @@ private fun NeonSphereChannelRow(
                                 itemIndex = idx
                             )
                             .onFocusChanged { st ->
-                                val f = st.isFocused || st.hasFocus
+                                val f = st.isFocused
                                 isFocused = f
                                 if (f) {
                                     onChannelFocused(ch)
                                 }
                             }
-                            .clickable {
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null
+                            ) {
                                 focusStore?.recordFocusedItem(screenKey, rowKey, ch.key, idx)
                                 onChannelFocused(ch)
                                 onChannelClicked(ch)
@@ -632,27 +643,36 @@ private fun NeonSphereChannelRow(
                             contentAlignment = Alignment.Center,
                             modifier = Modifier.size(baseSize + 14.dp)
                         ) {
-                            // Outer double HUD neon ring when focused/expanded
+                            // Outer HUD neon ring (constant 2.dp stroke on Android TV — zero thickness oscillation)
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val r = size.minDimension * 0.48f
-                                drawCircle(
-                                    brush = Brush.sweepGradient(
-                                        listOf(rimA, rimB, Color.White.copy(alpha = if (isExpanded) 0.9f else 0.3f), rimA)
-                                    ),
-                                    radius = r,
-                                    style = Stroke(width = if (isFocused) 3.4f else 1.5f)
-                                )
-                                if (isFocused) {
+                                val strokePx = if (isTv) 2.dp.toPx() else if (isFocused) 3.4f else 1.5f
+                                if (isTv) {
                                     drawCircle(
-                                        brush = Brush.radialGradient(
-                                            colors = listOf(rimA.copy(alpha = 0.28f), Color.Transparent)
-                                        ),
-                                        radius = r * 1.12f
+                                        color = if (isFocused) ZuekoCyan else rimA.copy(alpha = 0.42f),
+                                        radius = r,
+                                        style = Stroke(width = strokePx)
                                     )
+                                } else {
+                                    drawCircle(
+                                        brush = Brush.sweepGradient(
+                                            listOf(rimA, rimB, Color.White.copy(alpha = if (isExpanded) 0.9f else 0.3f), rimA)
+                                        ),
+                                        radius = r,
+                                        style = Stroke(width = strokePx)
+                                    )
+                                    if (isFocused) {
+                                        drawCircle(
+                                            brush = Brush.radialGradient(
+                                                colors = listOf(rimA.copy(alpha = 0.28f), Color.Transparent)
+                                            ),
+                                            radius = r * 1.12f
+                                        )
+                                    }
                                 }
                             }
 
-                            // Inner circular glass channel sphere
+                            // Inner circular glass channel sphere (constant 2.dp solid neon border on Android TV)
                             Box(
                                 modifier = Modifier
                                     .size(baseSize - 4.dp)
@@ -663,8 +683,12 @@ private fun NeonSphereChannelRow(
                                         )
                                     )
                                     .border(
-                                        width = if (isFocused) 2.2.dp else 1.2.dp,
-                                        brush = Brush.linearGradient(listOf(rimA, rimB)),
+                                        width = 2.dp,
+                                        brush = if (isTv) {
+                                            SolidColor(if (isFocused) ZuekoCyan else rimA.copy(alpha = 0.58f))
+                                        } else {
+                                            Brush.linearGradient(listOf(rimA, rimB))
+                                        },
                                         shape = CircleShape
                                     ),
                                 contentAlignment = Alignment.Center
@@ -1394,12 +1418,21 @@ private fun M3uUserFolderNeonSpheresRow(
                     key = { idx, entry -> "${entry.key}_$idx" }
                 ) { idx, entry ->
                     var isFocused by remember { mutableStateOf(false) }
+                    val interactionSource = remember { MutableInteractionSource() }
                     val isExpanded = isFocused || entry.key == activeFocusedKey
-                    val scale by animateFloatAsState(
-                        targetValue = if (isFocused) 1.18f else if (entry.key == activeFocusedKey) 1.07f else 1.0f,
-                        animationSpec = tween(durationMillis = 150),
-                        label = "m3u_user_sphere_scale"
-                    )
+                    val scaleMod = if (isTv) {
+                        Modifier
+                    } else {
+                        val scale by animateFloatAsState(
+                            targetValue = if (isFocused) 1.18f else if (entry.key == activeFocusedKey) 1.07f else 1.0f,
+                            animationSpec = tween(durationMillis = 150),
+                            label = "m3u_user_sphere_scale"
+                        )
+                        Modifier.graphicsLayer {
+                            scaleX = scale
+                            scaleY = scale
+                        }
+                    }
                     val rimA = if (idx % 2 == 0) primaryNeon else secondaryNeon
                     val rimB = if (idx % 2 == 0) secondaryNeon else ZuekoViolet
                     val bringIntoViewRequester = remember { BringIntoViewRequester() }
@@ -1412,10 +1445,7 @@ private fun M3uUserFolderNeonSpheresRow(
                             .width(baseSize + 22.dp)
                             .bringIntoViewRequester(bringIntoViewRequester)
                             .zIndex(if (isFocused) 20f else 1f)
-                            .graphicsLayer {
-                                scaleX = scale
-                                scaleY = scale
-                            }
+                            .then(scaleMod)
                             .bindFocusMemoryItem(
                                 registry = focusRegistry,
                                 store = focusStore,
@@ -1425,7 +1455,7 @@ private fun M3uUserFolderNeonSpheresRow(
                                 itemIndex = idx
                             )
                             .onFocusChanged { st ->
-                                val f = st.isFocused || st.hasFocus
+                                val f = st.isFocused
                                 val was = isFocused
                                 isFocused = f
                                 if (f) {
@@ -1435,7 +1465,10 @@ private fun M3uUserFolderNeonSpheresRow(
                                     }
                                 }
                             }
-                            .clickable {
+                            .clickable(
+                                interactionSource = interactionSource,
+                                indication = null
+                            ) {
                                 focusStore?.recordFocusedItem(screenKey, rowKey, entry.key, idx)
                                 onEntryFocused(entry)
                                 onEntryClicked(entry)
@@ -1447,20 +1480,29 @@ private fun M3uUserFolderNeonSpheresRow(
                         ) {
                             Canvas(modifier = Modifier.fillMaxSize()) {
                                 val r = size.minDimension * 0.48f
-                                drawCircle(
-                                    brush = Brush.sweepGradient(
-                                        listOf(rimA, rimB, Color.White.copy(alpha = if (isExpanded) 0.92f else 0.3f), rimA)
-                                    ),
-                                    radius = r,
-                                    style = Stroke(width = if (isFocused) 3.4f else 1.5f)
-                                )
-                                if (isFocused) {
+                                val strokePx = if (isTv) 2.dp.toPx() else if (isFocused) 3.4f else 1.5f
+                                if (isTv) {
                                     drawCircle(
-                                        brush = Brush.radialGradient(
-                                            colors = listOf(rimA.copy(alpha = 0.30f), Color.Transparent)
-                                        ),
-                                        radius = r * 1.12f
+                                        color = if (isFocused) ZuekoCyan else rimA.copy(alpha = 0.42f),
+                                        radius = r,
+                                        style = Stroke(width = strokePx)
                                     )
+                                } else {
+                                    drawCircle(
+                                        brush = Brush.sweepGradient(
+                                            listOf(rimA, rimB, Color.White.copy(alpha = if (isExpanded) 0.92f else 0.3f), rimA)
+                                        ),
+                                        radius = r,
+                                        style = Stroke(width = strokePx)
+                                    )
+                                    if (isFocused) {
+                                        drawCircle(
+                                            brush = Brush.radialGradient(
+                                                colors = listOf(rimA.copy(alpha = 0.30f), Color.Transparent)
+                                            ),
+                                            radius = r * 1.12f
+                                        )
+                                    }
                                 }
                             }
 
@@ -1474,8 +1516,12 @@ private fun M3uUserFolderNeonSpheresRow(
                                         )
                                     )
                                     .border(
-                                        width = if (isFocused) 2.2.dp else 1.2.dp,
-                                        brush = Brush.linearGradient(listOf(rimA, rimB)),
+                                        width = 2.dp,
+                                        brush = if (isTv) {
+                                            SolidColor(if (isFocused) ZuekoCyan else rimA.copy(alpha = 0.58f))
+                                        } else {
+                                            Brush.linearGradient(listOf(rimA, rimB))
+                                        },
                                         shape = CircleShape
                                     ),
                                 contentAlignment = Alignment.Center

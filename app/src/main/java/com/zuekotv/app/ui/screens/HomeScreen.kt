@@ -1525,7 +1525,7 @@ fun HomeScreen(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 style = androidx.compose.material3.LocalTextStyle.current.copy(
-                                    shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                                    shadow = com.zuekotv.app.ui.theme.rememberWallpaperReadableTextShadow()
                                 )
                             )
                         }

@@ -19,6 +19,7 @@ import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -71,6 +72,7 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -448,14 +450,18 @@ fun InfiniteOrbitalPlanetCarousel(
                             .size(basePlanetSizeDp)
                             .clip(CircleShape)
                             .border(
-                                width = if (depth.isFront && orbitFocused) 3.dp else 1.8.dp,
-                                brush = Brush.linearGradient(
-                                    listOf(
-                                        if (depth.isFront && orbitFocused) Color.White else accentRing,
-                                        accentRing.copy(alpha = 0.7f),
-                                        ZuekoViolet
+                                width = if (isTv) 2.dp else if (depth.isFront && orbitFocused) 3.dp else 1.8.dp,
+                                brush = if (isTv) {
+                                    SolidColor(if (depth.isFront && orbitFocused) ZuekoCyan else accentRing)
+                                } else {
+                                    Brush.linearGradient(
+                                        listOf(
+                                            if (depth.isFront && orbitFocused) Color.White else accentRing,
+                                            accentRing.copy(alpha = 0.7f),
+                                            ZuekoViolet
+                                        )
                                     )
-                                ),
+                                },
                                 shape = CircleShape
                             )
                     ) {
@@ -494,7 +500,7 @@ fun InfiniteOrbitalPlanetCarousel(
                     overflow = TextOverflow.Ellipsis,
                     textAlign = TextAlign.Center,
                     style = androidx.compose.material3.LocalTextStyle.current.copy(
-                        shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                        shadow = com.zuekotv.app.ui.theme.rememberWallpaperReadableTextShadow()
                     ),
                     modifier = Modifier.width(138.dp)
                 )
@@ -547,7 +553,7 @@ fun InfiniteOrbitalPlanetCarousel(
                 fontSize = 10.sp,
                 fontWeight = FontWeight.Bold,
                 style = androidx.compose.material3.LocalTextStyle.current.copy(
-                    shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                    shadow = com.zuekotv.app.ui.theme.rememberWallpaperReadableTextShadow()
                 )
             )
         }
@@ -603,6 +609,7 @@ fun FluidWaveCatalogCard(
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
     val scaleMod = if (isTv) {
         Modifier
     } else {
@@ -637,14 +644,22 @@ fun FluidWaveCatalogCard(
             .background(Color(0xFF0B1022))
             .border(
                 width = 2.dp,
-                brush = Brush.linearGradient(
-                    colors = if (focused) listOf(Color.White, neonA, neonB)
-                    else listOf(neonA.copy(alpha = 0.72f), neonB.copy(alpha = 0.50f))
-                ),
+                brush = if (isTv) {
+                    SolidColor(if (focused) ZuekoCyan else neonA.copy(alpha = 0.65f))
+                } else {
+                    Brush.linearGradient(
+                        colors = if (focused) listOf(Color.White, neonA, neonB)
+                        else listOf(neonA.copy(alpha = 0.72f), neonB.copy(alpha = 0.50f))
+                    )
+                },
                 shape = FluidWaveCardShape
             )
-            // Single clickable focus target (no redundant .focusable() before .clickable, preventing TV row jitter)
-            .clickable(onClick = onClick)
+            // Single clickable focus target with indication = null (no redundant .focusable() or Material ripple on TV)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
     ) {
         if (card.title.isNotBlank()) {
             MediaArtwork(
@@ -737,6 +752,7 @@ fun FluidWaveCatalogRow(
 ) {
     val focusStore = com.zuekotv.app.ui.navigation.LocalNavigationFocusMemory.current
     val focusRegistry = com.zuekotv.app.ui.navigation.LocalScreenFocusRegistry.current
+    val textShadow = com.zuekotv.app.ui.theme.rememberWallpaperReadableTextShadow()
     val screenKey = focusRegistry?.screenKey.orEmpty()
     val rowListState = com.zuekotv.app.ui.navigation.rememberPersistedLazyListState(
         listKey = "wave_h_${screenKey}_$rowKey",
@@ -789,7 +805,7 @@ fun FluidWaveCatalogRow(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = androidx.compose.material3.LocalTextStyle.current.copy(
-                        shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
+                        shadow = textShadow
                     )
                 )
             }
@@ -1301,51 +1317,75 @@ fun FloatingRouletteEdgeTab(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isTv = LocalIsTvDevice.current
     var focused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
     val tabShape = RoundedCornerShape(topStart = 28.dp, bottomStart = 28.dp)
-    val infiniteTransition = rememberInfiniteTransition(label = "roulette_edge_idle_spin")
-    val idleAngleState = infiniteTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 24_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "roulette_edge_wheel_angle"
-    )
+    val idleAngle = if (isTv) {
+        0f
+    } else {
+        val infiniteTransition = rememberInfiniteTransition(label = "roulette_edge_idle_spin")
+        val idleAngleState = infiniteTransition.animateFloat(
+            initialValue = 0f,
+            targetValue = 360f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 24_000, easing = LinearEasing),
+                repeatMode = RepeatMode.Restart
+            ),
+            label = "roulette_edge_wheel_angle"
+        )
+        idleAngleState.value
+    }
 
     Box(
         modifier = modifier
             .onFocusChanged { focused = it.isFocused }
-            .graphicsLayer {
-                val s = if (focused) 1.06f else 1.0f
-                scaleX = s
-                scaleY = s
-            }
-            .focusable()
-            .clickable(onClick = onClick),
+            .then(
+                if (isTv) {
+                    Modifier
+                } else {
+                    Modifier.graphicsLayer {
+                        val s = if (focused) 1.06f else 1.0f
+                        scaleX = s
+                        scaleY = s
+                    }
+                }
+            )
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.CenterStart
     ) {
-        // Horizontal Dark Crystal Pill with Neon Purple / Cyan Border
+        // Horizontal Dark Crystal Pill with Neon Purple / Cyan Border (constant 2.dp solid neon on TV)
         Box(
             modifier = Modifier
                 .padding(start = 18.dp)
                 .clip(tabShape)
                 .background(
-                    Brush.horizontalGradient(
-                        colors = if (focused) {
-                            listOf(Color(0xEB18133E), Color(0xEB0C1E38))
-                        } else {
-                            listOf(Color(0xD60C1126), Color(0xDF130E2E))
-                        }
-                    )
+                    if (isTv) {
+                        SolidColor(if (focused) Color(0xF0142544) else Color(0xDC0C1126))
+                    } else {
+                        Brush.horizontalGradient(
+                            colors = if (focused) {
+                                listOf(Color(0xEB18133E), Color(0xEB0C1E38))
+                            } else {
+                                listOf(Color(0xD60C1126), Color(0xDF130E2E))
+                            }
+                        )
+                    }
                 )
                 .border(
-                    width = if (focused) 2.dp else 1.3.dp,
-                    brush = Brush.horizontalGradient(
-                        if (focused) listOf(ZuekoCyan, ZuekoSky, ZuekoViolet)
-                        else listOf(ZuekoViolet, ZuekoCyan)
-                    ),
+                    width = 2.dp,
+                    brush = if (isTv) {
+                        SolidColor(if (focused) ZuekoCyan else ZuekoViolet.copy(alpha = 0.72f))
+                    } else {
+                        Brush.horizontalGradient(
+                            if (focused) listOf(ZuekoCyan, ZuekoSky, ZuekoViolet)
+                            else listOf(ZuekoViolet, ZuekoCyan)
+                        )
+                    },
                     shape = tabShape
                 )
                 .padding(start = 42.dp, end = 14.dp, top = 7.dp, bottom = 7.dp),
@@ -1373,16 +1413,22 @@ fun FloatingRouletteEdgeTab(
             }
         }
 
-        // Protruding Left Wheel Asset (`ic_ruleta_wheel.webp`) with smooth GPU-only rotation
+        // Protruding Left Wheel Asset (`ic_ruleta_wheel.webp`) — static 0f idle on Android TV (zero background 60 FPS loop)
         Image(
             painter = painterResource(id = R.drawable.ic_ruleta_wheel),
             contentDescription = "Ruleta Orbital",
             contentScale = ContentScale.Fit,
             modifier = Modifier
                 .size(56.dp)
-                .graphicsLayer {
-                    rotationZ = idleAngleState.value
-                }
+                .then(
+                    if (isTv) {
+                        Modifier
+                    } else {
+                        Modifier.graphicsLayer {
+                            rotationZ = idleAngle
+                        }
+                    }
+                )
         )
     }
 }
@@ -1600,6 +1646,8 @@ fun ContextualOrbitalRouletteModal(
                     // Left: Large `ic_ruleta_wheel.webp` spinning cleanly + fixed "RULETA ORBITAL" and "GIRAR" buttons underneath
                     var orbitBtnFocused by remember { mutableStateOf(false) }
                     var spinBtnFocused by remember { mutableStateOf(false) }
+                    val orbitBtnInteraction = remember { MutableInteractionSource() }
+                    val spinBtnInteraction = remember { MutableInteractionSource() }
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
@@ -1614,33 +1662,52 @@ fun ContextualOrbitalRouletteModal(
                                 .graphicsLayer {
                                     rotationZ = wheelRotation
                                 }
-                                .clickable { triggerSpin() }
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null
+                                ) { triggerSpin() }
                         )
 
-                        // Fixed "RULETA ORBITAL" Neon Pill Button (never spins upside-down)
+                        // Fixed "RULETA ORBITAL" Neon Pill Button (never spins upside-down; 1.0f static scale & 2.dp solid neon on TV)
                         Box(
                             modifier = Modifier
                                 .onFocusChanged { orbitBtnFocused = it.isFocused }
-                                .graphicsLayer {
-                                    val s = if (orbitBtnFocused) 1.05f else 1.0f
-                                    scaleX = s
-                                    scaleY = s
-                                }
+                                .then(
+                                    if (isTv) {
+                                        Modifier
+                                    } else {
+                                        Modifier.graphicsLayer {
+                                            val s = if (orbitBtnFocused) 1.05f else 1.0f
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                    }
+                                )
                                 .clip(RoundedCornerShape(50))
                                 .background(
-                                    Brush.horizontalGradient(
-                                        listOf(Color(0xEB0E273F), Color(0xEB22143D))
-                                    )
+                                    if (isTv) {
+                                        SolidColor(if (orbitBtnFocused) Color(0xF0122E4D) else Color(0xEB0E2038))
+                                    } else {
+                                        Brush.horizontalGradient(
+                                            listOf(Color(0xEB0E273F), Color(0xEB22143D))
+                                        )
+                                    }
                                 )
                                 .border(
-                                    width = if (orbitBtnFocused) 2.dp else 1.5.dp,
-                                    brush = Brush.horizontalGradient(
-                                        listOf(ZuekoCyan, Color(0xFFE879F9))
-                                    ),
+                                    width = 2.dp,
+                                    brush = if (isTv) {
+                                        SolidColor(if (orbitBtnFocused) ZuekoCyan else ZuekoViolet.copy(alpha = 0.65f))
+                                    } else {
+                                        Brush.horizontalGradient(
+                                            listOf(ZuekoCyan, Color(0xFFE879F9))
+                                        )
+                                    },
                                     shape = RoundedCornerShape(50)
                                 )
-                                .focusable()
-                                .clickable { triggerSpin() }
+                                .clickable(
+                                    interactionSource = orbitBtnInteraction,
+                                    indication = null
+                                ) { triggerSpin() }
                                 .padding(horizontal = 18.dp, vertical = 5.dp),
                             contentAlignment = Alignment.Center
                         ) {
@@ -1654,7 +1721,7 @@ fun ContextualOrbitalRouletteModal(
                             )
                         }
 
-                        // Fixed "GIRAR" Lower Button directly below RULETA ORBITAL
+                        // Fixed "GIRAR" Lower Button directly below RULETA ORBITAL (1.0f static scale & 2.dp solid neon on TV)
                         val girarShape = RoundedCornerShape(
                             topStart = 6.dp,
                             topEnd = 6.dp,
@@ -1664,25 +1731,41 @@ fun ContextualOrbitalRouletteModal(
                         Box(
                             modifier = Modifier
                                 .onFocusChanged { spinBtnFocused = it.isFocused }
-                                .graphicsLayer {
-                                    val s = if (spinBtnFocused) 1.06f else 1.0f
-                                    scaleX = s
-                                    scaleY = s
-                                }
+                                .then(
+                                    if (isTv) {
+                                        Modifier
+                                    } else {
+                                        Modifier.graphicsLayer {
+                                            val s = if (spinBtnFocused) 1.06f else 1.0f
+                                            scaleX = s
+                                            scaleY = s
+                                        }
+                                    }
+                                )
                                 .clip(girarShape)
                                 .background(
-                                    Brush.horizontalGradient(
-                                        if (spinBtnFocused) listOf(Color(0xF0153152), Color(0xF02B1650))
-                                        else listOf(Color(0xE60E213C), Color(0xE61F133A))
-                                    )
+                                    if (isTv) {
+                                        SolidColor(if (spinBtnFocused) Color(0xF0153152) else Color(0xE60E213C))
+                                    } else {
+                                        Brush.horizontalGradient(
+                                            if (spinBtnFocused) listOf(Color(0xF0153152), Color(0xF02B1650))
+                                            else listOf(Color(0xE60E213C), Color(0xE61F133A))
+                                        )
+                                    }
                                 )
                                 .border(
-                                    width = if (spinBtnFocused) 1.8.dp else 1.2.dp,
-                                    brush = Brush.horizontalGradient(listOf(ZuekoSky, ZuekoViolet)),
+                                    width = 2.dp,
+                                    brush = if (isTv) {
+                                        SolidColor(if (spinBtnFocused) ZuekoCyan else ZuekoSky.copy(alpha = 0.58f))
+                                    } else {
+                                        Brush.horizontalGradient(listOf(ZuekoSky, ZuekoViolet))
+                                    },
                                     shape = girarShape
                                 )
-                                .focusable()
-                                .clickable { triggerSpin() }
+                                .clickable(
+                                    interactionSource = spinBtnInteraction,
+                                    indication = null
+                                ) { triggerSpin() }
                                 .padding(horizontal = 22.dp, vertical = 5.dp),
                             contentAlignment = Alignment.Center
                         ) {

@@ -41,14 +41,20 @@ val LocalEnableRealBlur = compositionLocalOf { true }
 val LocalDynamicAccentColor = compositionLocalOf { ZuekoSky }
 
 /**
- * Lightweight local text drop-shadow so floating headers & chips stay crisp over bright 0%-veil wallpapers
- * without placing any dark overlay across the screen.
+ * Lightweight local text drop-shadow for mobile over bright 0%-veil wallpapers.
+ * On Android TV (`LocalIsTvDevice`), returns `null` via [rememberWallpaperReadableTextShadow] so zero
+ * `BlurMaskFilter` / `setShadowLayer` blur rasterization ever runs on TV GPUs.
  */
 val WallpaperReadableTextShadow = androidx.compose.ui.graphics.Shadow(
     color = Color(0xCC000000),
     offset = androidx.compose.ui.geometry.Offset(0f, 1.5f),
     blurRadius = 4.5f
 )
+
+@Composable
+fun rememberWallpaperReadableTextShadow(): androidx.compose.ui.graphics.Shadow? {
+    return if (LocalIsTvDevice.current) null else WallpaperReadableTextShadow
+}
 
 private val DarkPalette = darkColorScheme(
     primary = ZuekoSky,
@@ -185,7 +191,7 @@ fun ZuekoTheme(
     CompositionLocalProvider(
         LocalGlassOpacity provides glassOpacity,
         LocalIsTvDevice provides effectiveIsTv,
-        LocalEnableRealBlur provides enableRealBlur,
+        LocalEnableRealBlur provides (enableRealBlur && !effectiveIsTv),
         LocalDynamicAccentColor provides resolvedAccent
     ) {
         MaterialTheme(

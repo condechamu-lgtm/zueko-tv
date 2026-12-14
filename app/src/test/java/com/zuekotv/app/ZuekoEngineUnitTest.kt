@@ -1347,7 +1347,7 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(26, BuildConfig.VERSION_CODE)
+        assertEquals(27, BuildConfig.VERSION_CODE)
         assertEquals("1.4.6", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
@@ -1380,7 +1380,7 @@ class ZuekoEngineUnitTest {
         assertTrue(spec.TV_CARD_TOTAL_HEIGHT_DP <= 138)
         assertEquals(34, spec.TV_FILTER_BAR_HEIGHT_DP)
         assertEquals(13, spec.TV_CATEGORY_TITLE_SP)
-        assertEquals(1.06f, spec.TV_FOCUS_SCALE, 0.001f)
+        assertEquals(1.0f, spec.TV_FOCUS_SCALE, 0.001f)
 
         // 4. 3 complete grid rows = 3 * 121 + 2 * 8 = 379 dp <= 410 dp
         assertEquals(379, spec.heightOfThreeCompleteGridRowsDp())
@@ -3375,7 +3375,52 @@ class ZuekoEngineUnitTest {
         assertEquals("series_grp_dark", restoredSeries?.itemId)
         assertEquals(8, restoredSeries?.itemIndex)
     }
+
+    @Test
+    fun v146_deepAndroidTvGpuAntiVibrationPolicy_eliminatesBlurParticlesAndSubpixelScale_andLocks2dpSolidBorders() {
+        val policy = com.zuekotv.app.ui.components.GpuTvRenderPolicy
+
+        // 1. Real-time blur / RenderEffect is strictly disabled on Android TV even on Android 12+ (API 35)
+        assertFalse(policy.shouldApplyRealtimeBlur(isTv = true, active = true, enableRealBlur = true, sdkInt = 35))
+        assertTrue(policy.shouldApplyRealtimeBlur(isTv = false, active = true, enableRealBlur = true, sdkInt = 35))
+        assertFalse(policy.shouldApplyRealtimeBlur(isTv = false, active = false, enableRealBlur = true, sdkInt = 35))
+
+        // 2. Modal backdrop replacement on Android TV uses flat semi-transparent Color.Black.copy(alpha = 0.65f)
+        val tvScrim = policy.resolveTvModalBackdropScrimColor(isTv = true, modalActive = true)
+        assertEquals(0.65f, tvScrim.alpha, 0.001f)
+        assertEquals(0.0f, policy.resolveTvModalBackdropScrimColor(isTv = true, modalActive = false).alpha, 0.001f)
+
+        // Default 0% background blur adds 0% extra scrim (preserving 100% wallpaper brightness); >0% uses flat overlay up to 0.65f
+        assertEquals(0.0f, policy.resolveTvBackgroundBlurReplacementScrimAlpha(isTv = true, blurFraction = 0.0f), 0.001f)
+        assertEquals(0.65f, policy.resolveTvBackgroundBlurReplacementScrimAlpha(isTv = true, blurFraction = 1.0f), 0.001f)
+
+        // 3. Background Canvas / particle loops never run on Android TV or behind a static wallpaper
+        assertFalse(policy.shouldRunBackgroundAnimationOrParticles(isTv = true, hasStaticWallpaper = false))
+        assertFalse(policy.shouldRunBackgroundAnimationOrParticles(isTv = true, hasStaticWallpaper = true))
+        assertFalse(policy.shouldRunBackgroundAnimationOrParticles(isTv = false, hasStaticWallpaper = true))
+        assertTrue(policy.shouldRunBackgroundAnimationOrParticles(isTv = false, hasStaticWallpaper = false))
+
+        // 4. Focus scale on Android TV is strictly 1.0f (zero sub-pixel interpolation) + constant 2.dp integer border
+        assertEquals(1.0f, policy.resolveFocusScale(isTv = true, isFocused = true, mobileFocusScale = 1.06f), 0.0001f)
+        assertEquals(1.0f, policy.resolveFocusScale(isTv = true, isFocused = false, mobileFocusScale = 1.06f), 0.0001f)
+        assertEquals(1.04f, policy.resolveFocusScale(isTv = false, isFocused = true, mobileFocusScale = 1.04f), 0.0001f)
+        assertEquals(2, policy.resolveFocusBorderWidthDp(isTv = true, isFocused = false))
+        assertEquals(2, policy.resolveFocusBorderWidthDp(isTv = true, isFocused = true))
+
+        // 5. Verify MainActivity has zero dynamic display refresh-rate switching and Settings/M3U have zero animateItemPlacement
+        fun resolveSrc(rel: String): java.io.File {
+            return java.io.File("src/main/java/$rel").takeIf { it.exists() }
+                ?: java.io.File("app/src/main/java/$rel")
+        }
+        val mainActivitySrc = resolveSrc("com/zuekotv/app/MainActivity.kt").readText(Charsets.UTF_8)
+        val settingsSrc = resolveSrc("com/zuekotv/app/ui/screens/SettingsScreen.kt").readText(Charsets.UTF_8)
+        val m3uSpheresSrc = resolveSrc("com/zuekotv/app/ui/screens/M3uNeonSpheresHub.kt").readText(Charsets.UTF_8)
+
+        assertFalse(mainActivitySrc.contains("preferredDisplayModeId"))
+        assertFalse(mainActivitySrc.contains("preferredRefreshRate"))
+        assertFalse(settingsSrc.contains("animateItemPlacement"))
+        assertFalse(settingsSrc.contains("animateItem("))
+        assertFalse(m3uSpheresSrc.contains("animateItemPlacement"))
+        assertFalse(m3uSpheresSrc.contains("animateItem("))
+    }
 }
-
-
-

@@ -22,6 +22,7 @@ data class PlaylistSourceEntity(
     val lastSyncTimestamp: Long = 0L,
     val itemCount: Int = 0
 ) {
+    val playlistId: Long get() = id
     fun resolvedUserAgent(): String = userAgentPreset.resolve(customUserAgent)
 }
 
@@ -57,7 +58,9 @@ data class MediaItemEntity(
     val userAgent: String = UserAgentPreset.DEFAULT.agentString,
     val isFavorite: Boolean = false,
     val isDeadSignal: Boolean = false
-)
+) {
+    val playlistId: Long get() = sourceId
+}
 
 @Entity(tableName = "watch_progress")
 data class WatchProgressEntity(
@@ -178,7 +181,49 @@ data class SeriesGroupSummary(
     val episodeCount: Int,
     val sourceId: Long,
     val representativeKey: String
-)
+) {
+    val playlistId: Long get() = sourceId
+}
+
+data class PlaylistSourceContentCounts(
+    val playlistId: Long,
+    val liveCount: Int = 0,
+    val movieCount: Int = 0,
+    val seriesCount: Int = 0,
+    val folderCount: Int = 0
+) {
+    val totalActiveCount: Int
+        get() = liveCount + movieCount + seriesCount
+
+    fun formatCompactCounterEs(fallbackItemCount: Int = 0): String {
+        val parts = ArrayList<String>(3)
+        if (liveCount > 0 || (movieCount == 0 && seriesCount == 0 && fallbackItemCount == 0)) {
+            parts.add("$liveCount canales")
+        }
+        if (movieCount > 0 || (liveCount > 0 && seriesCount == 0 && parts.size == 1)) {
+            if (movieCount > 0) parts.add("$movieCount películas")
+        }
+        if (seriesCount > 0) {
+            parts.add("$seriesCount series")
+        }
+        if (parts.isEmpty() || (totalActiveCount == 0 && fallbackItemCount > 0)) {
+            return "$fallbackItemCount ítems"
+        }
+        return parts.joinToString(" · ")
+    }
+
+    fun formatShortChipSummary(fallbackItemCount: Int = 0): String {
+        val parts = ArrayList<String>(3)
+        if (liveCount > 0) parts.add("$liveCount TV")
+        if (movieCount > 0) parts.add("$movieCount Pelis")
+        if (seriesCount > 0) parts.add("$seriesCount Series")
+        return when {
+            parts.isNotEmpty() -> parts.joinToString(" · ")
+            fallbackItemCount > 0 -> "$fallbackItemCount"
+            else -> "0"
+        }
+    }
+}
 
 @Entity(tableName = "taste_history_events")
 data class TasteHistoryEventEntity(

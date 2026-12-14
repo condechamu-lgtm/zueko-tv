@@ -145,7 +145,7 @@ object M3uStreamingParser {
                             }
                             val finalCategory = pendingGroup.ifBlank { "General" }.trim()
                             val classification = classifyEntry(finalTitle, finalCategory, basePart)
-                            val key = stableKey(sourceId, basePart, finalTitle)
+                            val key = stableKey(sourceId, basePart, finalTitle, finalCategory)
 
                             buffer.add(
                                 MediaItemEntity(
@@ -301,9 +301,19 @@ object M3uStreamingParser {
         return map
     }
 
-    fun stableKey(sourceId: Long, url: String, title: String): String {
+    fun stableKey(
+        sourceId: Long,
+        url: String,
+        title: String,
+        groupTitle: String = ""
+    ): String {
         val md = MessageDigest.getInstance("MD5")
-        val digest = md.digest("$sourceId|$url|$title".toByteArray(Charsets.UTF_8))
+        val payload = if (groupTitle.isBlank() || groupTitle == "General") {
+            "$sourceId|$url|$title"
+        } else {
+            "$sourceId|$groupTitle|$url|$title"
+        }
+        val digest = md.digest(payload.toByteArray(Charsets.UTF_8))
         return "m3u_${sourceId}_" + digest.take(10).joinToString("") { "%02x".format(it) }
     }
 }

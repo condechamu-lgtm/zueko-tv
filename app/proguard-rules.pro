@@ -37,8 +37,9 @@
 -keep class com.zuekotv.app.util.** { *; }
 -keep class com.zuekotv.app.BuildConfig { *; }
 
-# 1B. v1.4.0 — TV Colombia + TV Latina + TV Premium multi-source IPTV engine & JSON snapshot cache
+# 1B. v1.4.0–v1.4.7 — TV Colombia + TV Latina + TV Premium multi-source IPTV & playlistId M3U isolation engine
 -keep class com.zuekotv.app.data.live.** { *; }
+-keep class com.zuekotv.app.data.m3u.** { *; }
 
 # 2. Room Database v7, @Entity, @Dao, Migrations & KSP Generated Implementations
 -keep class * extends androidx.room.RoomDatabase

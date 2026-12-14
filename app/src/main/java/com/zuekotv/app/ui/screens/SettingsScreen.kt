@@ -104,6 +104,7 @@ import coil.request.ImageRequest
 import com.zuekotv.app.BuildConfig
 import com.zuekotv.app.data.ai.GroqAiService
 import com.zuekotv.app.data.backup.BackupManager
+import com.zuekotv.app.data.local.PlaylistSourceContentCounts
 import com.zuekotv.app.data.local.PlaylistSourceEntity
 import com.zuekotv.app.data.local.VodAddonEntity
 import com.zuekotv.app.data.model.AddonDiagnosticResult
@@ -251,6 +252,7 @@ fun SettingsScreen(
     onToggleTurboTvMode: (Boolean) -> Unit = {},
     // M3U Sources Hub props
     m3uSources: List<PlaylistSourceEntity> = emptyList(),
+    playlistCountsMap: Map<Long, PlaylistSourceContentCounts> = emptyMap(),
     isSyncingM3u: Boolean = false,
     isCleaningM3uWithAi: Boolean = false,
     onAddM3uUrl: (name: String, url: String, epgUrl: String, ua: UserAgentPreset, customUa: String, autoHours: Int) -> Unit = { _, _, _, _, _, _ -> },
@@ -258,6 +260,8 @@ fun SettingsScreen(
     onSyncM3uSource: (PlaylistSourceEntity) -> Unit = {},
     onRenameM3uSource: (Long, String) -> Unit = { _, _ -> },
     onToggleEnableM3uSource: (PlaylistSourceEntity) -> Unit = {},
+    onSetM3uSourceEnabled: (PlaylistSourceEntity, Boolean) -> Unit = { src, _ -> onToggleEnableM3uSource(src) },
+    onEnableOnlyM3uSource: (PlaylistSourceEntity) -> Unit = {},
     onToggleLockM3uSource: (PlaylistSourceEntity) -> Unit = {},
     onDeleteM3uSource: (Long) -> Unit = {},
     onAutoCleanM3uWithAi: () -> Unit = {},
@@ -1115,19 +1119,23 @@ fun SettingsScreen(
                         }
                     }
                 } else {
+                    val activeListsCount = m3uSources.count { it.isEnabled }
                     items(
                         items = m3uSources,
                         key = { src -> "tab2_m3u_src_${src.id}" }
                     ) { src ->
                         SettingsM3uSourceCard(
                             source = src,
+                            counts = playlistCountsMap[src.id],
+                            isExclusiveOnly = src.isEnabled && activeListsCount == 1 && m3uSources.size > 1,
                             isSyncing = isSyncingM3u,
                             onSync = { onSyncM3uSource(src) },
                             onRename = {
                                 renameM3uText = src.name
                                 renamingM3uSource = src
                             },
-                            onToggleEnable = { onToggleEnableM3uSource(src) },
+                            onSetEnabled = { next -> onSetM3uSourceEnabled(src, next) },
+                            onEnableOnly = { onEnableOnlyM3uSource(src) },
                             onToggleLock = { onToggleLockM3uSource(src) },
                             onDelete = { onDeleteM3uSource(src.id) }
                         )
@@ -3185,10 +3193,13 @@ private fun BundledWallpaperThumbnail(
 @Composable
 private fun SettingsM3uSourceCard(
     source: PlaylistSourceEntity,
+    counts: PlaylistSourceContentCounts?,
+    isExclusiveOnly: Boolean,
     isSyncing: Boolean,
     onSync: () -> Unit,
     onRename: () -> Unit,
-    onToggleEnable: () -> Unit,
+    onSetEnabled: (Boolean) -> Unit,
+    onEnableOnly: () -> Unit,
     onToggleLock: () -> Unit,
     onDelete: () -> Unit
 ) {
@@ -3202,6 +3213,10 @@ private fun SettingsM3uSourceCard(
             "Pendiente de sincronizar"
         }
     }
+    val breakdownText = remember(counts, source.itemCount) {
+        counts?.formatCompactCounterEs(source.itemCount)
+            ?: "${source.itemCount.coerceAtLeast(0)} elementos"
+    }
 
     GlassPanel(
         modifier = Modifier.fillMaxWidth(),
@@ -3213,64 +3228,93 @@ private fun SettingsM3uSourceCard(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            // Focusable real-time Switch header (100% static TV height & solid border, zero vibration)
+            SettingsStableCard(
+                onClick = { onSetEnabled(!source.isEnabled) },
+                selected = source.isEnabled,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(64.dp)
             ) {
-                Text(
-                    text = source.name,
-                    color = if (source.isEnabled) Color.White else ZuekoTextMuted,
-                    fontWeight = FontWeight.ExtraBold,
-                    fontSize = 16.sp,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f, fill = false)
-                )
-                Box(
+                Row(
                     modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(
-                            if (source.isEnabled) ZuekoEmerald.copy(alpha = 0.18f)
-                            else Color.White.copy(alpha = 0.08f)
-                        )
-                        .border(
-                            1.dp,
-                            if (source.isEnabled) ZuekoEmerald.copy(alpha = 0.65f) else ZuekoTextMuted.copy(alpha = 0.4f),
-                            RoundedCornerShape(50)
-                        )
-                        .padding(horizontal = 8.dp, vertical = 2.dp)
+                        .fillMaxSize()
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Text(
-                        text = if (source.isEnabled) "● ACTIVA" else "OCULTA",
-                        color = if (source.isEnabled) ZuekoEmerald else ZuekoTextMuted,
-                        fontSize = 10.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        maxLines = 1
-                    )
-                }
-                if (source.isParentalLocked) {
-                    Text(
-                        text = "🔒 PIN",
-                        color = ZuekoAmber,
-                        fontSize = 11.sp,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                    Column(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 10.dp),
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = source.name,
+                                color = if (source.isEnabled) Color.White else ZuekoTextMuted,
+                                fontWeight = FontWeight.ExtraBold,
+                                fontSize = 15.5.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(
+                                        if (source.isEnabled) ZuekoEmerald.copy(alpha = 0.18f)
+                                        else Color.White.copy(alpha = 0.08f)
+                                    )
+                                    .border(
+                                        1.dp,
+                                        if (source.isEnabled) ZuekoEmerald.copy(alpha = 0.65f) else ZuekoTextMuted.copy(alpha = 0.4f),
+                                        RoundedCornerShape(50)
+                                    )
+                                    .padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = if (source.isEnabled) "● ACTIVA" else "APAGADA",
+                                    color = if (source.isEnabled) ZuekoEmerald else ZuekoTextMuted,
+                                    fontSize = 10.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    maxLines = 1
+                                )
+                            }
+                            if (source.isParentalLocked) {
+                                Text(
+                                    text = "🔒 PIN",
+                                    color = ZuekoAmber,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                        Text(
+                            text = "$breakdownText  •  Últ. actualización: $lastUpdateStr",
+                            color = if (source.isEnabled) ZuekoSky else ZuekoTextMuted,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    Switch(
+                        checked = source.isEnabled,
+                        onCheckedChange = null,
+                        modifier = Modifier.focusProperties { canFocus = false }
                     )
                 }
             }
 
             Text(
-                text = "${source.itemCount} canales / títulos activos  •  Últ. actualización: $lastUpdateStr",
-                color = if (source.isEnabled) ZuekoSky else ZuekoTextMuted,
-                fontSize = 12.sp,
-                fontWeight = FontWeight.SemiBold,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-
-            Text(
-                text = "UA: ${source.userAgentPreset.label}  •  ${source.url}",
+                text = "ID #${source.playlistId}  •  UA: ${source.userAgentPreset.label}  •  ${source.url}",
                 color = ZuekoTextMuted,
                 fontSize = 11.sp,
                 maxLines = 1,
@@ -3282,9 +3326,15 @@ private fun SettingsM3uSourceCard(
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 SettingsStableButton(
+                    text = if (isExclusiveOnly) "✓ Viendo solo esta" else "Ver solo esta",
+                    icon = ZuekoIcons.EyeVisible,
+                    accent = isExclusiveOnly,
+                    onClick = onEnableOnly
+                )
+                SettingsStableButton(
                     text = "Actualizar",
                     icon = Icons.Default.Refresh,
-                    accent = source.isEnabled,
+                    accent = source.isEnabled && !isExclusiveOnly,
                     enabled = !isSyncing,
                     onClick = onSync
                 )
@@ -3292,11 +3342,6 @@ private fun SettingsM3uSourceCard(
                     text = "Renombrar",
                     icon = ZuekoIcons.EditPencil,
                     onClick = onRename
-                )
-                SettingsStableButton(
-                    text = if (source.isEnabled) "Ocultar lista" else "Mostrar lista",
-                    icon = if (source.isEnabled) ZuekoIcons.EyeHidden else ZuekoIcons.EyeVisible,
-                    onClick = onToggleEnable
                 )
                 SettingsStableButton(
                     text = if (source.isParentalLocked) "Quitar PIN" else "Bloquear PIN",

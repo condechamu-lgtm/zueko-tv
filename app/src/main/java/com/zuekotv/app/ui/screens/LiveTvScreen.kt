@@ -42,6 +42,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -54,6 +56,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
@@ -75,9 +79,11 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.zuekotv.app.R
 import com.zuekotv.app.data.local.MediaItemEntity
+import com.zuekotv.app.data.local.PlaylistSourceContentCounts
 import com.zuekotv.app.data.local.PlaylistSourceEntity
 import com.zuekotv.app.data.local.SeriesGroupSummary
 import com.zuekotv.app.data.local.WatchProgressEntity
+import com.zuekotv.app.data.m3u.M3uPlaylistIsolationEngine
 import com.zuekotv.app.data.model.ChannelViewMode
 import com.zuekotv.app.data.model.M3uExclusiveSubFilter
 import com.zuekotv.app.data.model.MediaType
@@ -141,8 +147,13 @@ fun LiveTvScreen(
     m3uSubFilter: M3uExclusiveSubFilter = M3uExclusiveSubFilter.LIVE_TV,
     onSelectM3uSubFilter: (M3uExclusiveSubFilter) -> Unit = {},
     m3uSources: List<PlaylistSourceEntity> = emptyList(),
+    playlistCountsMap: Map<Long, PlaylistSourceContentCounts> = emptyMap(),
+    selectedPlaylistScopeId: Long = M3uPlaylistIsolationEngine.ALL_ACTIVE_PLAYLISTS_SCOPE,
+    onSelectPlaylistScope: (Long) -> Unit = {},
     isSyncingSources: Boolean = false,
     onToggleSourceEnabled: (PlaylistSourceEntity) -> Unit = {},
+    onSetSourceEnabled: (PlaylistSourceEntity, Boolean) -> Unit = { src, _ -> onToggleSourceEnabled(src) },
+    onEnableOnlySource: (PlaylistSourceEntity) -> Unit = {},
     onRefreshSource: (PlaylistSourceEntity) -> Unit = {},
     onDeleteSource: (PlaylistSourceEntity) -> Unit = {},
     m3uMovies: List<MediaItemEntity> = emptyList(),
@@ -165,17 +176,19 @@ fun LiveTvScreen(
     neonSpheresHubContent: (@Composable (searchQuery: String) -> Unit)? = null
 ) {
     val focusStore = LocalNavigationFocusMemory.current
-    var prevM3uSeriesName by remember { mutableStateOf(activeM3uSeriesGroup?.seriesName) }
-    LaunchedEffect(activeM3uSeriesGroup?.seriesName) {
-        val currentName = activeM3uSeriesGroup?.seriesName
-        if (!prevM3uSeriesName.isNullOrBlank() && currentName.isNullOrBlank() &&
+    var prevM3uSeriesKey by remember {
+        mutableStateOf(activeM3uSeriesGroup?.let { "${it.sourceId}:${it.seriesName}" })
+    }
+    LaunchedEffect(activeM3uSeriesGroup?.sourceId, activeM3uSeriesGroup?.seriesName) {
+        val currentKey = activeM3uSeriesGroup?.let { "${it.sourceId}:${it.seriesName}" }
+        if (!prevM3uSeriesKey.isNullOrBlank() && currentKey.isNullOrBlank() &&
             m3uSubFilter == M3uExclusiveSubFilter.SERIES_M3U
         ) {
             focusStore?.requestReturnFocusRestore(
                 NavigationScreenKeys.m3uAddedList(M3uExclusiveSubFilter.SERIES_M3U)
             )
         }
-        prevM3uSeriesName = currentName
+        prevM3uSeriesKey = currentKey
     }
 
     if (m3uSubFilter == M3uExclusiveSubFilter.SERIES_M3U && activeM3uSeriesGroup != null) {
@@ -213,6 +226,20 @@ fun LiveTvScreen(
         focusStore?.setStringState("m3u_search_query", m3uSearchQuery)
     }
 
+    val enabledSources = remember(m3uSources) {
+        m3uSources.filter { it.isEnabled }
+    }
+    val effectiveScopeId = remember(m3uSources, selectedPlaylistScopeId) {
+        M3uPlaylistIsolationEngine.resolveEffectivePlaylistScope(m3uSources, selectedPlaylistScopeId)
+    }
+    val activeScopedSource = remember(enabledSources, effectiveScopeId) {
+        if (enabledSources.size == 1) enabledSources.first()
+        else enabledSources.firstOrNull { it.id == effectiveScopeId }
+    }
+    val playlistNamesById = remember(m3uSources) {
+        m3uSources.associate { it.id to it.name }
+    }
+
     val hideDefaultPublicIptvRows = remember(m3uSubFilter, m3uSources.size, channels.size, viewingDeadFolder) {
         M3uFolderGroupingEngine.shouldHideDefaultPublicIptvRows(
             subFilter = m3uSubFilter,
@@ -222,18 +249,22 @@ fun LiveTvScreen(
         )
     }
 
-    val liveSphereEntries = remember(channels, epgMap) {
-        M3uFolderGroupingEngine.fromMediaItems(channels, epgMap)
+    val liveSphereEntries = remember(channels, epgMap, playlistNamesById) {
+        M3uFolderGroupingEngine.fromMediaItems(channels, epgMap, playlistNamesById)
     }
-    val movieSphereEntries = remember(m3uMovies) {
-        M3uFolderGroupingEngine.fromMediaItems(m3uMovies)
+    val movieSphereEntries = remember(m3uMovies, playlistNamesById) {
+        M3uFolderGroupingEngine.fromMediaItems(m3uMovies, emptyMap(), playlistNamesById)
     }
-    val seriesSphereEntries = remember(m3uSeriesGroups) {
-        M3uFolderGroupingEngine.fromSeriesGroups(m3uSeriesGroups)
+    val seriesSphereEntries = remember(m3uSeriesGroups, playlistNamesById) {
+        M3uFolderGroupingEngine.fromSeriesGroups(m3uSeriesGroups, playlistNamesById)
     }
-    val favoriteSphereEntries = remember(m3uFavorites, epgMap) {
-        M3uFolderGroupingEngine.fromMediaItems(m3uFavorites, epgMap)
+    val favoriteSphereEntries = remember(m3uFavorites, epgMap, playlistNamesById) {
+        M3uFolderGroupingEngine.fromMediaItems(m3uFavorites, epgMap, playlistNamesById)
     }
+
+    val openPlaylistManagerAction: (() -> Unit)? = if (m3uSources.isNotEmpty()) {
+        { showPlaylistManager = true }
+    } else null
 
     Column(
         modifier = Modifier
@@ -242,9 +273,24 @@ fun LiveTvScreen(
                 horizontal = 14.dp,
                 vertical = if (isTv) TvVisualDensitySpec.TV_FILTER_BAR_VERTICAL_PAD_DP.dp else 10.dp
             ),
-        verticalArrangement = Arrangement.spacedBy(if (isTv) 5.dp else 9.dp)
+        verticalArrangement = Arrangement.spacedBy(if (isTv) 5.dp else 8.dp)
     ) {
         if (isTv) {
+            // 0. Quick Active-Playlists D-Pad Chip Bar ABOVE the M3U Tabs on Android TV
+            if (m3uSources.isNotEmpty()) {
+                M3uActivePlaylistsQuickChipBar(
+                    m3uSources = m3uSources,
+                    enabledSources = enabledSources,
+                    playlistCountsMap = playlistCountsMap,
+                    effectiveScopeId = effectiveScopeId,
+                    m3uSubFilter = m3uSubFilter,
+                    showPlaylistManager = showPlaylistManager,
+                    onSelectPlaylistScope = onSelectPlaylistScope,
+                    onSelectM3uSubFilter = onSelectM3uSubFilter,
+                    onTogglePlaylistManager = { showPlaylistManager = !showPlaylistManager }
+                )
+            }
+
             // 1. Unified Single-Line 34.dp Filter & Quick-Actions Bar on Android TV (Esferas Neón Exclusivas)
             Row(
                 modifier = Modifier
@@ -357,6 +403,8 @@ fun LiveTvScreen(
                     Text(
                         text = when {
                             viewingDeadFolder -> "Listas M3U • Caídos ($deadChannelCount)"
+                            activeScopedSource != null && m3uSubFilter != M3uExclusiveSubFilter.TV_COLOMBIA ->
+                                "${activeScopedSource.name} • ${m3uSubFilter.label}"
                             else -> "Listas M3U • ${m3uSubFilter.label}"
                         },
                         fontSize = 20.sp,
@@ -371,7 +419,9 @@ fun LiveTvScreen(
                             viewingDeadFolder -> "Canales ocultos sin respuesta — toca Restaurar para reactivar"
                             !hideDefaultPublicIptvRows && neonSpheresHubContent != null ->
                                 "🇨🇴 TV Colombia + 🌎 TV Latina + ⭐ TV Premium (Auto-actualizable 12h)"
-                            else -> "${m3uSources.size} listas • ${channels.size} TV • ${m3uMovies.size} Películas • ${m3uSeriesGroups.size} Series"
+                            m3uSources.isNotEmpty() && enabledSources.isEmpty() ->
+                                "${m3uSources.size} listas guardadas (todas desactivadas)"
+                            else -> "${enabledSources.size}/${m3uSources.size} listas activas • ${channels.size} TV • ${m3uMovies.size} Películas • ${m3uSeriesGroups.size} Series"
                         },
                         fontSize = 11.5.sp,
                         color = if (isCheckingDeadChannels) ZuekoEmerald else ZuekoTextSecondary,
@@ -437,7 +487,7 @@ fun LiveTvScreen(
             }
         }
 
-        // 1B. Quick Expandable M3U Playlist Manager (Activate/Pause, Refresh, Delete + EPG badge)
+        // 1B. Quick Expandable M3U Playlist Manager — Switch Activar/Desactivar, "Ver solo esta", Per-Playlist Counter & Eliminar
         if (showPlaylistManager) {
             GlassPanel(
                 modifier = Modifier.fillMaxWidth(),
@@ -453,7 +503,7 @@ fun LiveTvScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Gestor rápido de Listas M3U (${m3uSources.size})",
+                            text = "Gestor de Listas M3U (${enabledSources.size} activa${if (enabledSources.size == 1) "" else "s"} de ${m3uSources.size})",
                             color = Color.White,
                             fontWeight = FontWeight.ExtraBold,
                             fontSize = 12.5.sp
@@ -478,66 +528,24 @@ fun LiveTvScreen(
                     } else {
                         LazyRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            modifier = Modifier.focusGroup()
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .zuekoFocusRestorer()
+                                .focusGroup()
                         ) {
                             items(m3uSources, key = { "src_mgr_${it.id}" }) { src ->
-                                GlassPanel(
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.width(if (isTv) 250.dp else 265.dp)
-                                ) {
-                                    Column(
-                                        modifier = Modifier.padding(9.dp),
-                                        verticalArrangement = Arrangement.spacedBy(5.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Text(
-                                                text = src.name,
-                                                color = Color.White,
-                                                fontWeight = FontWeight.Bold,
-                                                fontSize = 12.sp,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            Text(
-                                                text = if (src.isEnabled) "ACTIVA" else "PAUSADA",
-                                                color = if (src.isEnabled) ZuekoEmerald else ZuekoAmber,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                fontSize = 9.5.sp
-                                            )
-                                        }
-                                        Text(
-                                            text = "${src.itemCount} ítems${if (src.epgUrl.isNotBlank()) " • EPG XMLTV ✓" else ""}",
-                                            color = ZuekoSky,
-                                            fontSize = 10.sp,
-                                            maxLines = 1
-                                        )
-                                        Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                                            GlassFilterChip(
-                                                label = if (src.isEnabled) "Ocultar" else "Activar",
-                                                selected = src.isEnabled,
-                                                onClick = { onToggleSourceEnabled(src) }
-                                            )
-                                            GlassFilterChip(
-                                                label = "↻ Refrescar",
-                                                selected = false,
-                                                onClick = { onRefreshSource(src) }
-                                            )
-                                            GlassIconButton(
-                                                icon = Icons.Default.Delete,
-                                                contentDescription = "Borrar lista",
-                                                tint = ZuekoRose,
-                                                buttonSize = 26.dp,
-                                                iconSize = 14.dp,
-                                                onClick = { onDeleteSource(src) }
-                                            )
-                                        }
-                                    }
-                                }
+                                val counts = playlistCountsMap[src.id]
+                                val isExclusiveOnly = src.isEnabled && enabledSources.size == 1
+                                M3uPlaylistIsolationManagerCard(
+                                    source = src,
+                                    counts = counts,
+                                    isExclusiveOnly = isExclusiveOnly,
+                                    totalSavedLists = m3uSources.size,
+                                    onSetEnabled = { next -> onSetSourceEnabled(src, next) },
+                                    onEnableOnly = { onEnableOnlySource(src) },
+                                    onRefresh = { onRefreshSource(src) },
+                                    onDelete = { onDeleteSource(src) }
+                                )
                             }
                         }
                     }
@@ -585,8 +593,22 @@ fun LiveTvScreen(
             }
         }
 
-        // 2. Single-Line Exclusive M3U Sub-Filters on Mobile (on TV already merged into Row 1)
+        // 2. Quick Active-Playlists Chip Bar + Single-Line Exclusive M3U Sub-Filters on Mobile
         if (!isTv) {
+            if (m3uSources.isNotEmpty()) {
+                M3uActivePlaylistsQuickChipBar(
+                    m3uSources = m3uSources,
+                    enabledSources = enabledSources,
+                    playlistCountsMap = playlistCountsMap,
+                    effectiveScopeId = effectiveScopeId,
+                    m3uSubFilter = m3uSubFilter,
+                    showPlaylistManager = showPlaylistManager,
+                    onSelectPlaylistScope = onSelectPlaylistScope,
+                    onSelectM3uSubFilter = onSelectM3uSubFilter,
+                    onTogglePlaylistManager = { showPlaylistManager = !showPlaylistManager }
+                )
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -622,7 +644,10 @@ fun LiveTvScreen(
             }
         }
 
-        // 3. Exclusive M3U Content Body — 100% Esferas Neón (ZERO rectangular grids, strict separation of user lists vs default rows)
+        val allDisabledHint = m3uSources.isNotEmpty() && enabledSources.isEmpty()
+        val scopedNameSuffix = activeScopedSource?.let { " en '${it.name}'" }.orEmpty()
+
+        // 3. Exclusive M3U Content Body — 100% Esferas Neón (ZERO rectangular grids, strict isolation by playlistId)
         when (m3uSubFilter) {
             M3uExclusiveSubFilter.TV_COLOMBIA -> {
                 if (neonSpheresHubContent != null) {
@@ -633,12 +658,19 @@ fun LiveTvScreen(
             }
 
             M3uExclusiveSubFilter.MOVIES_M3U -> {
+                val baseKey = NavigationScreenKeys.m3uAddedList(M3uExclusiveSubFilter.MOVIES_M3U)
                 M3uAddedListNeonSpheresView(
                     entries = movieSphereEntries,
                     searchQuery = m3uSearchQuery,
-                    emptyMessage = "No hay películas VOD en tus listas M3U agregadas. Pulsa 'Añadir Lista M3U' para cargar tu lista.",
-                    tabStorageKey = NavigationScreenKeys.m3uAddedList(M3uExclusiveSubFilter.MOVIES_M3U),
+                    emptyMessage = if (allDisabledHint) {
+                        "Todas tus listas M3U están desactivadas. Pulsa 'Activar Listas' para encender la lista que quieras ver."
+                    } else {
+                        "No hay películas VOD$scopedNameSuffix. Activa otra lista o pulsa 'Añadir Lista M3U'."
+                    },
+                    tabStorageKey = baseKey,
+                    folderMemoryScopeKey = "${baseKey}_pl_$effectiveScopeId",
                     onAddM3uList = onOpenAddM3uDialog,
+                    onOpenPlaylistManager = openPlaylistManagerAction,
                     onPrimaryAction = { entry ->
                         val movie = entry.mediaItem ?: return@M3uAddedListNeonSpheresView
                         if (movie.streamUrl.isNotBlank()) {
@@ -653,12 +685,19 @@ fun LiveTvScreen(
             }
 
             M3uExclusiveSubFilter.SERIES_M3U -> {
+                val baseKey = NavigationScreenKeys.m3uAddedList(M3uExclusiveSubFilter.SERIES_M3U)
                 M3uAddedListNeonSpheresView(
                     entries = seriesSphereEntries,
                     searchQuery = m3uSearchQuery,
-                    emptyMessage = "No hay series en tus listas M3U agregadas. Pulsa 'Añadir Lista M3U' para cargar tu lista.",
-                    tabStorageKey = NavigationScreenKeys.m3uAddedList(M3uExclusiveSubFilter.SERIES_M3U),
+                    emptyMessage = if (allDisabledHint) {
+                        "Todas tus listas M3U están desactivadas. Pulsa 'Activar Listas' para encender la lista que quieras ver."
+                    } else {
+                        "No hay series$scopedNameSuffix. Activa otra lista o pulsa 'Añadir Lista M3U'."
+                    },
+                    tabStorageKey = baseKey,
+                    folderMemoryScopeKey = "${baseKey}_pl_$effectiveScopeId",
                     onAddM3uList = onOpenAddM3uDialog,
+                    onOpenPlaylistManager = openPlaylistManagerAction,
                     onPrimaryAction = { entry ->
                         entry.seriesGroup?.let { grp -> onOpenM3uSeriesGroup(grp) }
                     }
@@ -666,11 +705,18 @@ fun LiveTvScreen(
             }
 
             M3uExclusiveSubFilter.FAVORITES_M3U -> {
+                val baseKey = NavigationScreenKeys.m3uAddedList(M3uExclusiveSubFilter.FAVORITES_M3U)
                 M3uAddedListNeonSpheresView(
                     entries = favoriteSphereEntries,
                     searchQuery = m3uSearchQuery,
-                    emptyMessage = "Aún no tienes canales ni películas M3U marcados como favoritos.",
-                    tabStorageKey = NavigationScreenKeys.m3uAddedList(M3uExclusiveSubFilter.FAVORITES_M3U),
+                    emptyMessage = if (allDisabledHint) {
+                        "Tus listas M3U están desactivadas. Activa una lista para ver sus favoritos."
+                    } else {
+                        "Aún no tienes canales ni películas M3U marcados como favoritos$scopedNameSuffix."
+                    },
+                    tabStorageKey = baseKey,
+                    folderMemoryScopeKey = "${baseKey}_pl_$effectiveScopeId",
+                    onOpenPlaylistManager = openPlaylistManagerAction,
                     onPrimaryAction = { entry ->
                         val item = entry.mediaItem ?: return@M3uAddedListNeonSpheresView
                         if (item.streamUrl.isNotBlank()) onPlayChannel(item) else onOpenM3uMovieDetail(item)
@@ -686,20 +732,23 @@ fun LiveTvScreen(
                 if (!hideDefaultPublicIptvRows && neonSpheresHubContent != null) {
                     neonSpheresHubContent(m3uSearchQuery)
                 } else {
+                    val baseKey = NavigationScreenKeys.m3uAddedList(
+                        M3uExclusiveSubFilter.LIVE_TV,
+                        viewingDeadFolder
+                    )
                     M3uAddedListNeonSpheresView(
                         entries = liveSphereEntries,
                         searchQuery = m3uSearchQuery,
-                        emptyMessage = if (viewingDeadFolder) {
-                            "No tienes canales marcados como caídos."
-                        } else {
-                            "Tu lista M3U activa no contiene canales de TV en Vivo (revisa Películas M3U o Series M3U, o añade otra lista M3U)."
+                        emptyMessage = when {
+                            viewingDeadFolder -> "No tienes canales marcados como caídos$scopedNameSuffix."
+                            allDisabledHint -> "Todas tus listas M3U están desactivadas. Pulsa 'Activar Listas' para encender la lista que quieras ver."
+                            else -> "La lista activa$scopedNameSuffix no contiene canales de TV en Vivo (revisa Películas M3U o Series M3U, o cambia de lista arriba)."
                         },
                         inDeadFolder = viewingDeadFolder,
-                        tabStorageKey = NavigationScreenKeys.m3uAddedList(
-                            M3uExclusiveSubFilter.LIVE_TV,
-                            viewingDeadFolder
-                        ),
+                        tabStorageKey = baseKey,
+                        folderMemoryScopeKey = "${baseKey}_pl_$effectiveScopeId",
                         onAddM3uList = onOpenAddM3uDialog,
+                        onOpenPlaylistManager = openPlaylistManagerAction,
                         onPrimaryAction = { entry ->
                             entry.mediaItem?.let { ch -> onPlayChannel(ch) }
                         },
@@ -707,6 +756,222 @@ fun LiveTvScreen(
                         onToggleDeadSignal = { ch -> onSetDeadSignal(ch.streamKey, !viewingDeadFolder) }
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun M3uActivePlaylistsQuickChipBar(
+    m3uSources: List<PlaylistSourceEntity>,
+    enabledSources: List<PlaylistSourceEntity>,
+    playlistCountsMap: Map<Long, PlaylistSourceContentCounts>,
+    effectiveScopeId: Long,
+    m3uSubFilter: M3uExclusiveSubFilter,
+    showPlaylistManager: Boolean,
+    onSelectPlaylistScope: (Long) -> Unit,
+    onSelectM3uSubFilter: (M3uExclusiveSubFilter) -> Unit,
+    onTogglePlaylistManager: () -> Unit
+) {
+    val isTv = LocalIsTvDevice.current
+    val focusStore = LocalNavigationFocusMemory.current
+    val activeListsRowState = rememberPersistedLazyListState("m3u_active_playlists_bar_h", focusStore)
+    val disabledCount = (m3uSources.size - enabledSources.size).coerceAtLeast(0)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(if (isTv) 32.dp else 36.dp)
+            .focusGroup(),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text(
+            text = "LISTAS ACTIVAS:",
+            color = ZuekoSky,
+            fontSize = if (isTv) 10.sp else 10.5.sp,
+            fontWeight = FontWeight.ExtraBold,
+            maxLines = 1
+        )
+        LazyRow(
+            state = activeListsRowState,
+            modifier = Modifier
+                .weight(1f)
+                .zuekoFocusRestorer()
+                .focusGroup(),
+            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            if (enabledSources.isEmpty()) {
+                item(key = "active_pl_none") {
+                    GlassFilterChip(
+                        label = "⏸ Ninguna lista activa (${m3uSources.size} guardadas) — Activar",
+                        selected = showPlaylistManager,
+                        onClick = onTogglePlaylistManager
+                    )
+                }
+            } else {
+                items(enabledSources, key = { "active_pl_chip_${it.id}" }) { src ->
+                    val counts = playlistCountsMap[src.id]
+                    val shortSummary = counts?.formatShortChipSummary(src.itemCount) ?: "${src.itemCount}"
+                    val isSelected = enabledSources.size == 1 || effectiveScopeId == src.id
+                    GlassFilterChip(
+                        label = "${src.name} ($shortSummary)",
+                        leadingTextBadge = if (isSelected) "🟢" else "📡",
+                        selected = isSelected,
+                        onClick = {
+                            if (m3uSubFilter == M3uExclusiveSubFilter.TV_COLOMBIA) {
+                                onSelectM3uSubFilter(M3uExclusiveSubFilter.LIVE_TV)
+                            }
+                            if (enabledSources.size == 1) {
+                                onTogglePlaylistManager()
+                            } else {
+                                onSelectPlaylistScope(src.id)
+                            }
+                        }
+                    )
+                }
+
+                if (enabledSources.size >= 2) {
+                    item(key = "active_pl_all_combined") {
+                        GlassFilterChip(
+                            label = "Todas activas (${enabledSources.size})",
+                            leadingTextBadge = "📚",
+                            selected = effectiveScopeId == M3uPlaylistIsolationEngine.ALL_ACTIVE_PLAYLISTS_SCOPE,
+                            onClick = {
+                                if (m3uSubFilter == M3uExclusiveSubFilter.TV_COLOMBIA) {
+                                    onSelectM3uSubFilter(M3uExclusiveSubFilter.LIVE_TV)
+                                }
+                                onSelectPlaylistScope(M3uPlaylistIsolationEngine.ALL_ACTIVE_PLAYLISTS_SCOPE)
+                            }
+                        )
+                    }
+                }
+
+                if (disabledCount > 0) {
+                    item(key = "active_pl_disabled_hint") {
+                        GlassFilterChip(
+                            label = "+$disabledCount apagada${if (disabledCount == 1) "" else "s"}",
+                            selected = showPlaylistManager,
+                            onClick = onTogglePlaylistManager
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun M3uPlaylistIsolationManagerCard(
+    source: PlaylistSourceEntity,
+    counts: PlaylistSourceContentCounts?,
+    isExclusiveOnly: Boolean,
+    totalSavedLists: Int,
+    onSetEnabled: (Boolean) -> Unit,
+    onEnableOnly: () -> Unit,
+    onRefresh: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val isTv = LocalIsTvDevice.current
+    val counterLabel = remember(counts, source.itemCount) {
+        counts?.formatCompactCounterEs(source.itemCount)
+            ?: "${source.itemCount.coerceAtLeast(0)} elementos"
+    }
+
+    GlassPanel(
+        shape = RoundedCornerShape(12.dp),
+        extraOpacityBoost = if (source.isEnabled) 0.10f else 0.0f,
+        modifier = Modifier.width(if (isTv) 292.dp else 306.dp)
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            // Focusable Switch Header (D-Pad + Touch, fixed height & constant border on TV)
+            GlassFocusableCard(
+                onClick = { onSetEnabled(!source.isEnabled) },
+                selected = source.isEnabled,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(38.dp)
+            ) { _ ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(horizontal = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = source.name,
+                        color = if (source.isEnabled) Color.White else ZuekoTextMuted,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 6.dp)
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = if (source.isEnabled) "ACTIVA" else "OFF",
+                            color = if (source.isEnabled) ZuekoEmerald else ZuekoTextMuted,
+                            fontWeight = FontWeight.ExtraBold,
+                            fontSize = 9.5.sp,
+                            maxLines = 1
+                        )
+                        Switch(
+                            checked = source.isEnabled,
+                            onCheckedChange = null,
+                            colors = SwitchDefaults.colors(
+                                checkedThumbColor = Color.White,
+                                checkedTrackColor = ZuekoEmerald,
+                                uncheckedThumbColor = ZuekoTextMuted,
+                                uncheckedTrackColor = Color.White.copy(alpha = 0.12f)
+                            ),
+                            modifier = Modifier
+                                .scale(0.68f)
+                                .focusProperties { canFocus = false }
+                        )
+                    }
+                }
+            }
+
+            Text(
+                text = counterLabel + if (source.epgUrl.isNotBlank()) " · EPG ✓" else "",
+                color = if (source.isEnabled) ZuekoSky else ZuekoTextMuted,
+                fontSize = 10.5.sp,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                GlassFilterChip(
+                    label = if (isExclusiveOnly && totalSavedLists > 1) "✓ Solo esta" else "Ver solo esta",
+                    selected = isExclusiveOnly && totalSavedLists > 1,
+                    onClick = onEnableOnly
+                )
+                GlassFilterChip(
+                    label = "↻",
+                    selected = false,
+                    onClick = onRefresh
+                )
+                GlassFilterChip(
+                    label = "Eliminar",
+                    selected = false,
+                    onClick = onDelete
+                )
             }
         }
     }

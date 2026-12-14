@@ -31,6 +31,23 @@ interface ZuekoDao {
     @Query("UPDATE playlist_sources SET isEnabled = :enabled WHERE id = :sourceId")
     suspend fun setSourceEnabled(sourceId: Long, enabled: Boolean)
 
+    @Query("UPDATE playlist_sources SET isEnabled = CASE WHEN id = :playlistId THEN 1 ELSE 0 END")
+    suspend fun enableOnlyPlaylistSource(playlistId: Long)
+
+    @Query(
+        """
+        SELECT
+            sourceId AS playlistId,
+            COALESCE(SUM(CASE WHEN mediaType = 'LIVE' AND isDeadSignal = 0 THEN 1 ELSE 0 END), 0) AS liveCount,
+            COALESCE(SUM(CASE WHEN mediaType = 'MOVIE' AND isDeadSignal = 0 THEN 1 ELSE 0 END), 0) AS movieCount,
+            COUNT(DISTINCT CASE WHEN mediaType = 'SERIES' AND isDeadSignal = 0 THEN (CASE WHEN seriesName != '' THEN seriesName ELSE cleanTitle END) END) AS seriesCount,
+            COUNT(DISTINCT CASE WHEN isDeadSignal = 0 AND category != '' THEN category END) AS folderCount
+        FROM media_items
+        GROUP BY sourceId
+        """
+    )
+    fun observePlaylistContentCounts(): Flow<List<PlaylistSourceContentCounts>>
+
     @Query("DELETE FROM playlist_sources WHERE id = :sourceId")
     suspend fun deleteSourceById(sourceId: Long)
 
@@ -164,6 +181,19 @@ interface ZuekoDao {
 
     @Query(
         """
+        SELECT * FROM media_items
+        WHERE mediaType = 'LIVE'
+            AND isDeadSignal = 0
+            AND sourceId = :playlistId
+            AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
+        ORDER BY isFavorite DESC, rowid ASC
+        LIMIT 15000
+        """
+    )
+    fun observeLiveChannelsForPlaylist(playlistId: Long): Flow<List<MediaItemEntity>>
+
+    @Query(
+        """
         SELECT COUNT(*) FROM media_items
         WHERE mediaType = 'LIVE'
             AND isDeadSignal = 1
@@ -189,7 +219,7 @@ interface ZuekoDao {
     )
     fun observeMovies(category: String): Flow<List<MediaItemEntity>>
 
-    // --- Series Grouped ---
+    // --- Series Grouped (Strictly Isolated per `sourceId` / `playlistId` so two playlists NEVER merge series) ---
     @Query(
         """
         SELECT
@@ -200,14 +230,14 @@ interface ZuekoDao {
             MAX(rating) AS rating,
             MAX(synopsis) AS synopsis,
             COUNT(*) AS episodeCount,
-            MAX(sourceId) AS sourceId,
+            sourceId AS sourceId,
             MIN(streamKey) AS representativeKey
         FROM media_items
         WHERE mediaType = 'SERIES'
             AND isDeadSignal = 0
             AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
             AND (:category = '' OR category = :category OR genre LIKE '%' || :category || '%')
-        GROUP BY CASE WHEN seriesName != '' THEN seriesName ELSE cleanTitle END
+        GROUP BY sourceId, CASE WHEN seriesName != '' THEN seriesName ELSE cleanTitle END
         ORDER BY MIN(rowid) ASC
         LIMIT 15000
         """
@@ -224,6 +254,18 @@ interface ZuekoDao {
         """
     )
     fun observeEpisodesForSeries(seriesName: String): Flow<List<MediaItemEntity>>
+
+    @Query(
+        """
+        SELECT * FROM media_items
+        WHERE mediaType = 'SERIES'
+            AND sourceId = :playlistId
+            AND sourceId IN (SELECT id FROM playlist_sources WHERE isEnabled = 1)
+            AND (seriesName = :seriesName OR cleanTitle = :seriesName)
+        ORDER BY seasonNumber ASC, episodeNumber ASC, title ASC
+        """
+    )
+    fun observeEpisodesForSeriesInPlaylist(playlistId: Long, seriesName: String): Flow<List<MediaItemEntity>>
 
     // --- Categories ---
     @Query(

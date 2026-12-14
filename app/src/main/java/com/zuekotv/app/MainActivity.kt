@@ -1440,6 +1440,8 @@ private fun LiveTvDestinationPane(viewModel: MainViewModel) {
     )
     val m3uSubFilter by viewModel.m3uExclusiveSubFilter.collectAsStateWithLifecycle()
     val sources by viewModel.sources.collectAsStateWithLifecycle()
+    val playlistCountsMap by viewModel.playlistCountsMap.collectAsStateWithLifecycle()
+    val selectedPlaylistScopeId by viewModel.selectedM3uPlaylistScopeId.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val liveSmartFolders by viewModel.liveSmartFolderSummaries.collectAsStateWithLifecycle()
     val selectedLiveSmartFolder by viewModel.selectedLiveSmartFolder.collectAsStateWithLifecycle()
@@ -1521,8 +1523,13 @@ private fun LiveTvDestinationPane(viewModel: MainViewModel) {
         m3uSubFilter = m3uSubFilter,
         onSelectM3uSubFilter = { viewModel.selectM3uExclusiveSubFilter(it) },
         m3uSources = sources,
+        playlistCountsMap = playlistCountsMap,
+        selectedPlaylistScopeId = selectedPlaylistScopeId,
+        onSelectPlaylistScope = { viewModel.selectM3uPlaylistScope(it) },
         isSyncingSources = isSyncing,
         onToggleSourceEnabled = { viewModel.toggleSourceEnabled(it) },
+        onSetSourceEnabled = { src, enabled -> viewModel.setSourceEnabled(src, enabled) },
+        onEnableOnlySource = { viewModel.enableOnlyM3uSource(it) },
         onRefreshSource = { viewModel.syncSingleSource(it) },
         onDeleteSource = { viewModel.deleteSource(it.id) },
         m3uMovies = m3uMovies,
@@ -1809,6 +1816,7 @@ private fun SettingsDestinationPane(viewModel: MainViewModel) {
     val doctorReport by viewModel.doctorReport.collectAsStateWithLifecycle()
     val isRunningDoctorAi by viewModel.isRunningDoctorAi.collectAsStateWithLifecycle()
     val sources by viewModel.sources.collectAsStateWithLifecycle()
+    val playlistCountsMap by viewModel.playlistCountsMap.collectAsStateWithLifecycle()
     val isSyncing by viewModel.isSyncing.collectAsStateWithLifecycle()
     val isCleaningM3uWithAi by viewModel.isCleaningM3uWithAi.collectAsStateWithLifecycle()
     val atmosphereCatalog by viewModel.atmosphereCatalog.collectAsStateWithLifecycle()
@@ -1835,6 +1843,7 @@ private fun SettingsDestinationPane(viewModel: MainViewModel) {
         onFreeRamAndCacheNow = { viewModel.freeRamAndAllCachesNow() },
         onToggleTurboTvMode = { viewModel.setTurboTvModeEnabled(it) },
         m3uSources = sources,
+        playlistCountsMap = playlistCountsMap,
         isSyncingM3u = isSyncing,
         isCleaningM3uWithAi = isCleaningM3uWithAi,
         onAddM3uUrl = { n, u, epg, ua, cua, hrs -> viewModel.addM3uUrl(n, u, epg, ua, cua, hrs) },
@@ -1842,6 +1851,8 @@ private fun SettingsDestinationPane(viewModel: MainViewModel) {
         onSyncM3uSource = { viewModel.syncSingleSource(it) },
         onRenameM3uSource = { id, newName -> viewModel.renameM3uSource(id, newName) },
         onToggleEnableM3uSource = { viewModel.toggleSourceEnabled(it) },
+        onSetM3uSourceEnabled = { src, enabled -> viewModel.setSourceEnabled(src, enabled) },
+        onEnableOnlyM3uSource = { viewModel.enableOnlyM3uSource(it) },
         onToggleLockM3uSource = { src ->
             viewModel.requireParentalUnlock { viewModel.toggleSourceParentalLock(src) }
         },

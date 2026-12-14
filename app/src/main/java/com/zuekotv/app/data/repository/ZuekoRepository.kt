@@ -68,6 +68,7 @@ class ZuekoRepository(private val context: Context) {
 
     // --- Reactive Flows ---
     val sourcesFlow: Flow<List<PlaylistSourceEntity>> = dao.observeSources()
+    val playlistContentCountsFlow = dao.observePlaylistContentCounts()
     val activeMediaItemsFlow: Flow<List<MediaItemEntity>> = dao.observeAllActiveMediaItems()
     val vodAddonsFlow: Flow<List<VodAddonEntity>> = dao.observeVodAddons()
     val vodWatchlistFlow: Flow<List<VodWatchlistEntity>> = dao.observeVodWatchlist()
@@ -84,6 +85,9 @@ class ZuekoRepository(private val context: Context) {
     fun observeLiveChannels(category: String, showDeadOnly: Boolean): Flow<List<MediaItemEntity>> =
         dao.observeLiveChannels(category, showDeadOnly)
 
+    fun observeLiveChannelsForPlaylist(playlistId: Long): Flow<List<MediaItemEntity>> =
+        dao.observeLiveChannelsForPlaylist(playlistId)
+
     fun observeMovies(category: String): Flow<List<MediaItemEntity>> =
         dao.observeMovies(category)
 
@@ -92,6 +96,9 @@ class ZuekoRepository(private val context: Context) {
 
     fun observeEpisodesForSeries(seriesName: String): Flow<List<MediaItemEntity>> =
         dao.observeEpisodesForSeries(seriesName)
+
+    fun observeEpisodesForSeriesInPlaylist(playlistId: Long, seriesName: String): Flow<List<MediaItemEntity>> =
+        dao.observeEpisodesForSeriesInPlaylist(playlistId, seriesName)
 
     fun observeDistinctCategories(mediaType: MediaType): Flow<List<String>> =
         dao.observeDistinctCategories(mediaType)
@@ -113,8 +120,14 @@ class ZuekoRepository(private val context: Context) {
         isParentalLocked: Boolean = false
     ): Result<Int> = withContext(Dispatchers.IO) {
         runCatching {
+            val existingNames = dao.getAllSources().map { it.name }
+            val distinctName = com.zuekotv.app.data.m3u.M3uPlaylistIsolationEngine.resolveDistinctCustomPlaylistName(
+                requestedName = name,
+                urlOrPath = url,
+                existingNames = existingNames
+            )
             val source = PlaylistSourceEntity(
-                name = name.trim().ifBlank { "Lista M3U" },
+                name = distinctName,
                 type = SourceType.M3U_URL,
                 url = url.trim(),
                 epgUrl = epgUrl.trim(),
@@ -154,8 +167,14 @@ class ZuekoRepository(private val context: Context) {
             val localFile = File(dir, "local_${System.currentTimeMillis()}.m3u8")
             localFile.writeText(rawContent, Charsets.UTF_8)
 
+            val existingNames = dao.getAllSources().map { it.name }
+            val distinctName = com.zuekotv.app.data.m3u.M3uPlaylistIsolationEngine.resolveDistinctCustomPlaylistName(
+                requestedName = name,
+                urlOrPath = localFile.name,
+                existingNames = existingNames
+            )
             val source = PlaylistSourceEntity(
-                name = name.trim().ifBlank { "Archivo M3U Local" },
+                name = distinctName,
                 type = SourceType.M3U_FILE,
                 url = localFile.absolutePath,
                 userAgentPreset = uaPreset,
@@ -299,10 +318,20 @@ class ZuekoRepository(private val context: Context) {
         dao.setSourceEnabled(sourceId, enabled)
     }
 
+    suspend fun enableOnlySource(playlistId: Long) = withContext(Dispatchers.IO) {
+        dao.enableOnlyPlaylistSource(playlistId)
+    }
+
     suspend fun renameSource(sourceId: Long, newName: String) = withContext(Dispatchers.IO) {
         val clean = newName.trim()
         if (clean.isNotBlank()) {
-            dao.renamePlaylistSource(sourceId, clean)
+            val otherNames = dao.getAllSources().filter { it.id != sourceId }.map { it.name }
+            val distinct = com.zuekotv.app.data.m3u.M3uPlaylistIsolationEngine.resolveDistinctCustomPlaylistName(
+                requestedName = clean,
+                urlOrPath = "",
+                existingNames = otherNames
+            )
+            dao.renamePlaylistSource(sourceId, distinct)
         }
     }
 

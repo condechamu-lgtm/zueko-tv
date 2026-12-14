@@ -780,13 +780,24 @@ data class M3uNeonSphereEntry(
     val subtitleText: String,
     val isFavorite: Boolean = false,
     val mediaItem: MediaItemEntity? = null,
-    val seriesGroup: SeriesGroupSummary? = null
+    val seriesGroup: SeriesGroupSummary? = null,
+    val playlistId: Long = mediaItem?.sourceId ?: seriesGroup?.sourceId ?: 0L,
+    val playlistName: String = "",
+    val rawGroupTitle: String = folderName,
+    val folderToken: String = com.zuekotv.app.data.m3u.M3uPlaylistIsolationEngine.buildIsolatedFolderToken(
+        playlistId = mediaItem?.sourceId ?: seriesGroup?.sourceId ?: 0L,
+        rawGroupTitle = folderName
+    )
 )
 
 data class M3uNeonFolderRow(
     val folderName: String,
     val items: List<M3uNeonSphereEntry>,
-    val paletteIndex: Int
+    val paletteIndex: Int,
+    val playlistId: Long = items.firstOrNull()?.playlistId ?: 0L,
+    val rawGroupTitle: String = items.firstOrNull()?.rawGroupTitle ?: folderName,
+    val folderToken: String = items.firstOrNull()?.folderToken
+        ?: com.zuekotv.app.data.m3u.M3uPlaylistIsolationEngine.buildIsolatedFolderToken(0L, folderName)
 )
 
 object M3uFolderGroupingEngine {
@@ -813,14 +824,44 @@ object M3uFolderGroupingEngine {
         }
     }
 
+    private fun resolveUniquePlaylistPrefixMap(
+        distinctIds: Set<Long>,
+        playlistNamesById: Map<Long, String>
+    ): Map<Long, String> {
+        if (distinctIds.size <= 1) {
+            return distinctIds.associateWith { id -> playlistNamesById[id]?.trim().orEmpty() }
+        }
+        val rawNames = distinctIds.associateWith { id ->
+            playlistNamesById[id]?.trim()?.takeIf { it.isNotBlank() } ?: "Lista #$id"
+        }
+        val countsByLower = rawNames.values.groupingBy { it.lowercase() }.eachCount()
+        return rawNames.mapValues { (id, label) ->
+            if ((countsByLower[label.lowercase()] ?: 0) > 1) "$label (#$id)" else label
+        }
+    }
+
     fun fromMediaItems(
         items: List<MediaItemEntity>,
-        epgMap: Map<String, ChannelEpgNowNext> = emptyMap()
+        epgMap: Map<String, ChannelEpgNowNext> = emptyMap(),
+        playlistNamesById: Map<Long, String> = emptyMap()
     ): List<M3uNeonSphereEntry> {
+        val distinctIds = items.asSequence().map { it.sourceId }.toSet()
+        val multiPlaylistView = distinctIds.size > 1
+        val prefixById = resolveUniquePlaylistPrefixMap(distinctIds, playlistNamesById)
         val out = ArrayList<M3uNeonSphereEntry>(items.size)
         for (item in items) {
             val clean = item.cleanTitle.ifBlank { item.title }
-            val folder = preserveFolderName(item.category)
+            val rawGroup = preserveFolderName(item.category)
+            val plName = prefixById[item.sourceId].orEmpty()
+            val folderDisplay = com.zuekotv.app.data.m3u.M3uPlaylistIsolationEngine.formatIsolatedFolderDisplayTitle(
+                rawGroupTitle = rawGroup,
+                playlistName = plName,
+                multiPlaylistView = multiPlaylistView
+            )
+            val folderToken = com.zuekotv.app.data.m3u.M3uPlaylistIsolationEngine.buildIsolatedFolderToken(
+                playlistId = item.sourceId,
+                rawGroupTitle = rawGroup
+            )
             val badge = when (item.mediaType) {
                 MediaType.LIVE -> "EN VIVO"
                 MediaType.MOVIE -> item.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
@@ -832,56 +873,80 @@ object M3uFolderGroupingEngine {
                 MediaType.LIVE -> {
                     val epgKey = item.epgChannelId.ifBlank { clean }.lowercase()
                     val epgProg = (epgMap[epgKey] ?: epgMap[item.title.lowercase()])?.current?.title
-                    epgProg?.takeIf { it.isNotBlank() } ?: folder
+                    epgProg?.takeIf { it.isNotBlank() } ?: folderDisplay
                 }
                 else -> listOfNotNull(
-                    folder,
+                    folderDisplay,
                     item.year.takeIf { it.isNotBlank() },
-                    item.genre.takeIf { it.isNotBlank() && !it.equals(folder, ignoreCase = true) }
+                    item.genre.takeIf { it.isNotBlank() && !it.equals(rawGroup, ignoreCase = true) }
                 ).joinToString(" • ")
             }
             out.add(
                 M3uNeonSphereEntry(
                     key = item.streamKey,
                     title = clean,
-                    folderName = folder,
+                    folderName = folderDisplay,
                     artworkUrl = item.logoUrl,
                     badgeText = badge,
                     subtitleText = sub,
                     isFavorite = item.isFavorite,
                     mediaItem = item,
-                    seriesGroup = null
+                    seriesGroup = null,
+                    playlistId = item.sourceId,
+                    playlistName = plName,
+                    rawGroupTitle = rawGroup,
+                    folderToken = folderToken
                 )
             )
         }
         return out
     }
 
-    fun fromSeriesGroups(groups: List<SeriesGroupSummary>): List<M3uNeonSphereEntry> {
+    fun fromSeriesGroups(
+        groups: List<SeriesGroupSummary>,
+        playlistNamesById: Map<Long, String> = emptyMap()
+    ): List<M3uNeonSphereEntry> {
+        val distinctIds = groups.asSequence().map { it.sourceId }.toSet()
+        val multiPlaylistView = distinctIds.size > 1
+        val prefixById = resolveUniquePlaylistPrefixMap(distinctIds, playlistNamesById)
         val out = ArrayList<M3uNeonSphereEntry>(groups.size)
         for (grp in groups) {
-            val folder = preserveFolderName(grp.category)
+            val rawGroup = preserveFolderName(grp.category)
+            val plName = prefixById[grp.sourceId].orEmpty()
+            val folderDisplay = com.zuekotv.app.data.m3u.M3uPlaylistIsolationEngine.formatIsolatedFolderDisplayTitle(
+                rawGroupTitle = rawGroup,
+                playlistName = plName,
+                multiPlaylistView = multiPlaylistView
+            )
+            val folderToken = com.zuekotv.app.data.m3u.M3uPlaylistIsolationEngine.buildIsolatedFolderToken(
+                playlistId = grp.sourceId,
+                rawGroupTitle = rawGroup
+            )
             val badge = when {
                 grp.rating.isNotBlank() -> "★ ${grp.rating}"
                 grp.episodeCount > 1 -> "${grp.episodeCount} eps"
                 else -> "SERIE"
             }
             val sub = listOfNotNull(
-                folder,
+                folderDisplay,
                 "${grp.episodeCount} episodios",
-                grp.genre.takeIf { it.isNotBlank() && !it.equals(folder, ignoreCase = true) }
+                grp.genre.takeIf { it.isNotBlank() && !it.equals(rawGroup, ignoreCase = true) }
             ).joinToString(" • ")
             out.add(
                 M3uNeonSphereEntry(
-                    key = "series_${grp.representativeKey}_${grp.seriesName}",
+                    key = "series_${grp.sourceId}_${grp.representativeKey}_${grp.seriesName}",
                     title = grp.seriesName,
-                    folderName = folder,
+                    folderName = folderDisplay,
                     artworkUrl = grp.posterUrl,
                     badgeText = badge,
                     subtitleText = sub,
                     isFavorite = false,
                     mediaItem = null,
-                    seriesGroup = grp
+                    seriesGroup = grp,
+                    playlistId = grp.sourceId,
+                    playlistName = plName,
+                    rawGroupTitle = rawGroup,
+                    folderToken = folderToken
                 )
             )
         }
@@ -889,27 +954,28 @@ object M3uFolderGroupingEngine {
     }
 
     /**
-     * Generates dynamic horizontal Folder Chips starting with `"Todas"` followed by each exact
-     * `group-title` in natural playlist order with its item count.
+     * Generates dynamic horizontal Folder Chips starting with `"Todas"` followed by each isolated
+     * `(playlistId, group-title)` folder in natural playlist order with its item count.
      */
     fun buildDynamicFolderChips(entries: List<M3uNeonSphereEntry>): List<Pair<String, Int>> {
         if (entries.isEmpty()) return listOf(ALL_FOLDERS_CHIP to 0)
-        val counts = LinkedHashMap<String, Int>()
+        val countsByToken = LinkedHashMap<String, Pair<String, Int>>()
         for (entry in entries) {
             val folder = preserveFolderName(entry.folderName)
-            counts[folder] = (counts[folder] ?: 0) + 1
+            val prev = countsByToken[entry.folderToken]
+            countsByToken[entry.folderToken] = folder to ((prev?.second ?: 0) + 1)
         }
-        val chips = ArrayList<Pair<String, Int>>(counts.size + 1)
+        val chips = ArrayList<Pair<String, Int>>(countsByToken.size + 1)
         chips.add(ALL_FOLDERS_CHIP to entries.size)
-        for ((folder, count) in counts) {
-            chips.add(folder to count)
+        for ((_, pair) in countsByToken) {
+            chips.add(pair)
         }
         return chips
     }
 
     /**
      * Filters by search query and active `group-title` chip, returning horizontal Neon Sphere rows
-     * grouped by exact `group-title` folder.
+     * strictly grouped by isolated `(playlistId, group-title)` `folderToken` so two playlists NEVER merge folders.
      */
     fun buildFolderRows(
         entries: List<M3uNeonSphereEntry>,
@@ -923,28 +989,33 @@ object M3uFolderGroupingEngine {
             entries.filter {
                 it.title.contains(q, ignoreCase = true) ||
                     it.folderName.contains(q, ignoreCase = true) ||
+                    it.rawGroupTitle.contains(q, ignoreCase = true) ||
                     it.subtitleText.contains(q, ignoreCase = true)
             }
         }
         val filtered = if (selectedFolder.isBlank() || selectedFolder == ALL_FOLDERS_CHIP) {
             searched
         } else {
-            searched.filter { it.folderName == selectedFolder }
+            searched.filter { it.folderName == selectedFolder || it.rawGroupTitle == selectedFolder }
         }
         if (filtered.isEmpty()) return emptyList()
 
         val grouped = LinkedHashMap<String, ArrayList<M3uNeonSphereEntry>>()
         for (entry in filtered) {
-            grouped.getOrPut(entry.folderName) { ArrayList() }.add(entry)
+            grouped.getOrPut(entry.folderToken) { ArrayList() }.add(entry)
         }
         val rows = ArrayList<M3uNeonFolderRow>(grouped.size)
         var idx = 0
-        for ((folder, list) in grouped) {
+        for ((token, list) in grouped) {
+            val sample = list.first()
             rows.add(
                 M3uNeonFolderRow(
-                    folderName = folder,
+                    folderName = sample.folderName,
                     items = list,
-                    paletteIndex = idx++
+                    paletteIndex = idx++,
+                    playlistId = sample.playlistId,
+                    rawGroupTitle = sample.rawGroupTitle,
+                    folderToken = token
                 )
             )
         }
@@ -969,11 +1040,13 @@ fun M3uAddedListNeonSpheresView(
     emptyMessage: String,
     inDeadFolder: Boolean = false,
     onAddM3uList: (() -> Unit)? = null,
+    onOpenPlaylistManager: (() -> Unit)? = null,
     onPrimaryAction: (M3uNeonSphereEntry) -> Unit,
     onViewDetails: ((MediaItemEntity) -> Unit)? = null,
     onToggleFavorite: ((MediaItemEntity) -> Unit)? = null,
     onToggleDeadSignal: ((MediaItemEntity) -> Unit)? = null,
     tabStorageKey: String = "screen_m3u_added_default",
+    folderMemoryScopeKey: String = tabStorageKey,
     modifier: Modifier = Modifier
 ) {
     val isTv = LocalIsTvDevice.current
@@ -984,16 +1057,16 @@ fun M3uAddedListNeonSpheresView(
         M3uFolderGroupingEngine.buildDynamicFolderChips(entries)
     }
 
-    var selectedFolder by remember(tabStorageKey) {
+    var selectedFolder by remember(folderMemoryScopeKey) {
         mutableStateOf(
-            focusStore?.getSelectedM3uFolder(tabStorageKey)
+            focusStore?.getSelectedM3uFolder(folderMemoryScopeKey)
                 ?: M3uFolderGroupingEngine.ALL_FOLDERS_CHIP
         )
     }
 
-    val safeSelectedFolder = remember(selectedFolder, folderChips, tabStorageKey) {
+    val safeSelectedFolder = remember(selectedFolder, folderChips, folderMemoryScopeKey) {
         if (focusStore != null) {
-            focusStore.resolveActiveM3uFolder(tabStorageKey, folderChips)
+            focusStore.resolveActiveM3uFolder(folderMemoryScopeKey, folderChips)
         } else {
             if (folderChips.any { it.first == selectedFolder }) selectedFolder
             else M3uFolderGroupingEngine.ALL_FOLDERS_CHIP
@@ -1003,7 +1076,7 @@ fun M3uAddedListNeonSpheresView(
     val selectM3uFolder: (String) -> Unit = { nextFolder ->
         val clean = nextFolder.ifBlank { M3uFolderGroupingEngine.ALL_FOLDERS_CHIP }
         selectedFolder = clean
-        focusStore?.setSelectedM3uFolder(tabStorageKey, clean)
+        focusStore?.setSelectedM3uFolder(folderMemoryScopeKey, clean)
     }
 
     val folderRows = remember(entries, safeSelectedFolder, searchQuery) {
@@ -1052,7 +1125,7 @@ fun M3uAddedListNeonSpheresView(
         store = focusStore,
         verticalListState = folderVerticalListState,
         verticalRowIndexResolver = { rKey ->
-            folderRows.indexOfFirst { "m3u_sphere_folder_${it.folderName}" == rKey }
+            folderRows.indexOfFirst { "m3u_sphere_folder_${it.folderToken}" == rKey }
         }
     )
 
@@ -1076,14 +1149,22 @@ fun M3uAddedListNeonSpheresView(
                     fontSize = 13.5.sp,
                     modifier = Modifier.weight(1f)
                 )
-                if (onAddM3uList != null && !inDeadFolder) {
-                    Spacer(Modifier.width(12.dp))
-                    GlassButton(
-                        text = "Añadir Lista M3U",
-                        icon = Icons.Default.Add,
-                        accent = true,
-                        onClick = onAddM3uList
-                    )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (onOpenPlaylistManager != null && !inDeadFolder) {
+                        GlassButton(
+                            text = "Activar Listas",
+                            icon = ZuekoIcons.Playlists,
+                            onClick = onOpenPlaylistManager
+                        )
+                    }
+                    if (onAddM3uList != null && !inDeadFolder) {
+                        GlassButton(
+                            text = "Añadir Lista M3U",
+                            icon = Icons.Default.Add,
+                            accent = true,
+                            onClick = onAddM3uList
+                        )
+                    }
                 }
             }
         }
@@ -1138,9 +1219,9 @@ fun M3uAddedListNeonSpheresView(
         if (activeFocused != null) {
             val item = activeFocused.mediaItem
             val grp = activeFocused.seriesGroup
-            val activeRowKey = "m3u_sphere_folder_${activeFocused.folderName}"
+            val activeRowKey = "m3u_sphere_folder_${activeFocused.folderToken}"
             val recordActiveFocusBeforeOpen: () -> Unit = {
-                val matchingRow = folderRows.firstOrNull { it.folderName == activeFocused.folderName }
+                val matchingRow = folderRows.firstOrNull { it.folderToken == activeFocused.folderToken }
                 val itemIdx = matchingRow?.items?.indexOfFirst { it.key == activeFocused.key } ?: -1
                 focusStore?.recordFocusedItem(tabStorageKey, activeRowKey, activeFocused.key, itemIdx)
             }
@@ -1291,9 +1372,9 @@ fun M3uAddedListNeonSpheresView(
             ) {
                 items(
                     items = folderRows,
-                    key = { row -> "m3u_sphere_folder_${row.folderName}" }
+                    key = { row -> "m3u_sphere_folder_${row.folderToken}" }
                 ) { row ->
-                    val folderRowKey = "m3u_sphere_folder_${row.folderName}"
+                    val folderRowKey = "m3u_sphere_folder_${row.folderToken}"
                     val (primaryNeon, secondaryNeon) = FOLDER_NEON_PALETTES[row.paletteIndex % FOLDER_NEON_PALETTES.size]
                     M3uUserFolderNeonSpheresRow(
                         rowKey = folderRowKey,

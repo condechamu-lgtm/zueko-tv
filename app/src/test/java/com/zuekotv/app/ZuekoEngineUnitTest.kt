@@ -1347,8 +1347,8 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(27, BuildConfig.VERSION_CODE)
-        assertEquals("1.4.6", BuildConfig.VERSION_NAME)
+        assertEquals(28, BuildConfig.VERSION_CODE)
+        assertEquals("1.4.7", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
             ?: java.io.File("app/signing/zueko-fixed.jks")
@@ -3422,5 +3422,209 @@ class ZuekoEngineUnitTest {
         assertFalse(settingsSrc.contains("animateItem("))
         assertFalse(m3uSpheresSrc.contains("animateItemPlacement"))
         assertFalse(m3uSpheresSrc.contains("animateItem("))
+    }
+
+    // --- v1.4.7: Total M3U Multi-Playlist Isolation by playlistId, Individual Switch Toggle, "Ver solo esta" & Active Chips ---
+
+    @Test
+    fun v147_m3uMultiPlaylistIsolation_neverMergesChannelsSeriesOrGroupTitleFoldersAcrossPlaylists() {
+        val isolation = com.zuekotv.app.data.m3u.M3uPlaylistIsolationEngine
+        val grouping = com.zuekotv.app.ui.screens.M3uFolderGroupingEngine
+
+        // Distinct custom names guaranteed for every saved playlist
+        val name1 = isolation.resolveDistinctCustomPlaylistName("Mi IPTV Casa", "https://srv1.test/list.m3u", emptyList())
+        val name2 = isolation.resolveDistinctCustomPlaylistName("Mi IPTV Casa", "https://srv2.test/list.m3u", listOf(name1))
+        val name3 = isolation.resolveDistinctCustomPlaylistName("", "https://cinevip.example.com/vod/peliculas_2026.m3u8", listOf(name1, name2))
+        assertEquals("Mi IPTV Casa", name1)
+        assertEquals("Mi IPTV Casa (2)", name2)
+        assertTrue(name3.isNotBlank() && name3 != name1 && name3 != name2)
+
+        // Two separate M3U playlists containing overlapping URLs, identical folder names ("Deportes", "Estrenos") & same series ("Dark")
+        val rawM3uA = """
+            #EXTM3U
+            #EXTINF:-1 group-title="Deportes",ESPN Colombia
+            http://shared.iptv/live/espn.ts
+            #EXTINF:-1 group-title="Estrenos",Dune Parte Dos (2024)
+            http://srv-a.iptv/movie/dune2.mkv
+            #EXTINF:-1 group-title="Series Sci-Fi",Dark S01E01
+            http://srv-a.iptv/series/dark_s01e01.mp4
+        """.trimIndent()
+
+        val rawM3uB = """
+            #EXTM3U
+            #EXTINF:-1 group-title="Deportes",ESPN Sur HD
+            http://shared.iptv/live/espn.ts
+            #EXTINF:-1 group-title="Deportes",Win Sports+
+            http://srv-b.iptv/live/winplus.m3u8
+            #EXTINF:-1 group-title="Estrenos",Gladiador II (2024)
+            http://srv-b.iptv/movie/gladiator2.mp4
+            #EXTINF:-1 group-title="Series Sci-Fi",Dark S01E01
+            http://srv-b.iptv/series/dark_s01e01_latino.mkv
+        """.trimIndent()
+
+        val parsedA = mutableListOf<MediaItemEntity>()
+        val parsedB = mutableListOf<MediaItemEntity>()
+        kotlinx.coroutines.runBlocking {
+            com.zuekotv.app.data.parser.M3uStreamingParser.parseStreamInBatches(
+                inputStream = rawM3uA.byteInputStream(Charsets.UTF_8),
+                sourceId = 101L,
+                defaultUserAgent = "",
+                existingFavorites = emptySet(),
+                existingDeadKeys = emptySet(),
+                batchSize = 50
+            ) { batch -> parsedA.addAll(batch) }
+
+            com.zuekotv.app.data.parser.M3uStreamingParser.parseStreamInBatches(
+                inputStream = rawM3uB.byteInputStream(Charsets.UTF_8),
+                sourceId = 202L,
+                defaultUserAgent = "",
+                existingFavorites = emptySet(),
+                existingDeadKeys = emptySet(),
+                batchSize = 50
+            ) { batch -> parsedB.addAll(batch) }
+        }
+
+        assertEquals(3, parsedA.size)
+        assertEquals(4, parsedB.size)
+        assertTrue(parsedA.all { it.playlistId == 101L })
+        assertTrue(parsedB.all { it.playlistId == 202L })
+
+        // Even with identical stream URL, streamKey is isolated by playlistId so Room never overwrites one list with another
+        val allItems = parsedA + parsedB
+        assertEquals(allItems.size, allItems.map { it.streamKey }.toSet().size)
+
+        // Same `group-title="Deportes"` in Playlist 101 and Playlist 202 builds 2 separate isolated folder rows (never merged!)
+        val namesMap = mapOf(101L to "Lista Deportes A", 202L to "Lista Cine B")
+        val liveEntries = grouping.fromMediaItems(
+            items = allItems.filter { it.mediaType == MediaType.LIVE },
+            playlistNamesById = namesMap
+        )
+        val liveFolderRows = grouping.buildFolderRows(liveEntries, selectedFolder = grouping.ALL_FOLDERS_CHIP, searchQuery = "")
+        assertEquals(2, liveFolderRows.size)
+        assertEquals(setOf(101L, 202L), liveFolderRows.map { it.playlistId }.toSet())
+        assertEquals(2, liveFolderRows.map { it.folderToken }.toSet().size)
+        assertEquals(1, liveFolderRows.first { it.playlistId == 101L }.items.size)
+        assertEquals(2, liveFolderRows.first { it.playlistId == 202L }.items.size)
+    }
+
+    @Test
+    fun v147_disablingPlaylistOrClickingVerSoloEsta_removesChannelsMoviesSeriesAndFoldersImmediatelyWithoutAffectingOthers() {
+        val isolation = com.zuekotv.app.data.m3u.M3uPlaylistIsolationEngine
+        val grouping = com.zuekotv.app.ui.screens.M3uFolderGroupingEngine
+
+        val src1 = com.zuekotv.app.data.local.PlaylistSourceEntity(
+            id = 11L,
+            name = "Lista Colombia VIP",
+            type = com.zuekotv.app.data.model.SourceType.M3U_URL,
+            url = "http://pl11.test/a.m3u",
+            isEnabled = true,
+            itemCount = 4662
+        )
+        val src2 = com.zuekotv.app.data.local.PlaylistSourceEntity(
+            id = 22L,
+            name = "Lista Pelis 4K",
+            type = com.zuekotv.app.data.model.SourceType.M3U_URL,
+            url = "http://pl22.test/b.m3u",
+            isEnabled = true,
+            itemCount = 3
+        )
+        val src3 = com.zuekotv.app.data.local.PlaylistSourceEntity(
+            id = 33L,
+            name = "Lista Deportes Extra",
+            type = com.zuekotv.app.data.model.SourceType.M3U_URL,
+            url = "http://pl33.test/c.m3u",
+            isEnabled = true,
+            itemCount = 2
+        )
+        val initialSources = listOf(src1, src2, src3)
+        val namesMap = initialSources.associate { it.id to it.name }
+
+        val allItems = listOf(
+            MediaItemEntity(streamKey = "m3u_11_ch1", sourceId = 11L, title = "Caracol HD", cleanTitle = "Caracol HD", mediaType = MediaType.LIVE, category = "Nacionales", streamUrl = "http://11/1.m3u8"),
+            MediaItemEntity(streamKey = "m3u_11_ch2", sourceId = 11L, title = "RCN HD", cleanTitle = "RCN HD", mediaType = MediaType.LIVE, category = "Nacionales", streamUrl = "http://11/2.m3u8"),
+            MediaItemEntity(streamKey = "m3u_11_mv1", sourceId = 11L, title = "Oppenheimer", cleanTitle = "Oppenheimer", mediaType = MediaType.MOVIE, category = "Cine VIP", streamUrl = "http://11/op.mp4"),
+            MediaItemEntity(streamKey = "m3u_22_mv1", sourceId = 22L, title = "Interstellar", cleanTitle = "Interstellar", mediaType = MediaType.MOVIE, category = "Estrenos 4K", streamUrl = "http://22/in.mkv"),
+            MediaItemEntity(streamKey = "m3u_22_ch1", sourceId = 22L, title = "Cine Canal", cleanTitle = "Cine Canal", mediaType = MediaType.LIVE, category = "Canales Cine", streamUrl = "http://22/cc.m3u8"),
+            MediaItemEntity(streamKey = "m3u_33_ch1", sourceId = 33L, title = "ESPN 1", cleanTitle = "ESPN 1", mediaType = MediaType.LIVE, category = "Fútbol En Vivo", streamUrl = "http://33/e1.ts")
+        )
+        val allSeries = listOf(
+            com.zuekotv.app.data.local.SeriesGroupSummary(
+                sourceId = 11L,
+                seriesName = "El Eternauta",
+                posterUrl = "",
+                category = "Series Latam",
+                genre = "",
+                rating = "8.5",
+                synopsis = "",
+                episodeCount = 6,
+                representativeKey = "m3u_11_ser1"
+            ),
+            com.zuekotv.app.data.local.SeriesGroupSummary(
+                sourceId = 22L,
+                seriesName = "Severance",
+                posterUrl = "",
+                category = "Series Apple",
+                genre = "",
+                rating = "8.9",
+                synopsis = "",
+                episodeCount = 19,
+                representativeKey = "m3u_22_ser1"
+            )
+        )
+
+        // 1. Toggle OFF Playlist 11L (`Switch` Activar/Desactivar -> false)
+        val afterDisable11 = isolation.applyTogglePlaylist(initialSources, targetPlaylistId = 11L, enabled = false)
+        assertFalse(afterDisable11.first { it.id == 11L }.isEnabled)
+        assertTrue(afterDisable11.first { it.id == 22L }.isEnabled)
+        assertTrue(afterDisable11.first { it.id == 33L }.isEnabled)
+
+        val visibleItemsAfterDisable11 = isolation.filterMediaItemsByActivePlaylists(allItems, afterDisable11)
+        val visibleSeriesAfterDisable11 = isolation.filterSeriesGroupsByActivePlaylists(allSeries, afterDisable11)
+
+        // 100% of Playlist 11L's channels, movies, series, and folders ("Nacionales", "Cine VIP", "Series Latam") disappear
+        assertTrue(visibleItemsAfterDisable11.none { it.playlistId == 11L })
+        assertTrue(visibleSeriesAfterDisable11.none { it.playlistId == 11L })
+        // Playlists 22L and 33L remain 100% intact
+        assertEquals(setOf(22L, 33L), visibleItemsAfterDisable11.map { it.playlistId }.toSet())
+        assertEquals(listOf(22L), visibleSeriesAfterDisable11.map { it.playlistId })
+
+        val folderChipsAfterDisable11 = grouping.buildDynamicFolderChips(
+            grouping.fromMediaItems(visibleItemsAfterDisable11, playlistNamesById = namesMap)
+        ).map { it.first }
+        assertTrue(folderChipsAfterDisable11.none { it.contains("Nacionales") || it.contains("Cine VIP") || it.contains("Lista Colombia VIP") })
+        assertTrue(folderChipsAfterDisable11.any { it.contains("Estrenos 4K") })
+        assertTrue(folderChipsAfterDisable11.any { it.contains("Fútbol En Vivo") })
+
+        // 2. Click "Ver solo esta" on Playlist 22L -> enables 22L and automatically turns OFF 11L and 33L
+        val afterOnly22 = isolation.applyEnableOnly(afterDisable11, targetPlaylistId = 22L)
+        assertEquals(listOf(22L), afterOnly22.filter { it.isEnabled }.map { it.id })
+
+        val only22Items = isolation.filterMediaItemsByActivePlaylists(allItems, afterOnly22)
+        assertEquals(2, only22Items.size)
+        assertTrue(only22Items.all { it.playlistId == 22L })
+        val only22LiveFolders = grouping.buildDynamicFolderChips(
+            grouping.fromMediaItems(only22Items.filter { it.mediaType == MediaType.LIVE }, playlistNamesById = namesMap)
+        ).map { it.first }
+        // Single active playlist displays clean raw group-title folder names without prefix clutter
+        assertEquals(listOf("Todas", "Canales Cine"), only22LiveFolders)
+
+        // 3. Quick D-Pad chip bar scoping switches between active playlists without mutating DB enable flags
+        val twoActive = isolation.applyTogglePlaylist(afterOnly22, targetPlaylistId = 33L, enabled = true)
+        assertEquals(setOf(22L), isolation.resolveVisiblePlaylistIds(twoActive, requestedScopeId = 22L))
+        assertEquals(setOf(33L), isolation.resolveVisiblePlaylistIds(twoActive, requestedScopeId = 33L))
+        assertEquals(setOf(22L, 33L), isolation.resolveVisiblePlaylistIds(twoActive, requestedScopeId = isolation.ALL_ACTIVE_PLAYLISTS_SCOPE))
+        // Requesting a disabled playlistId safely falls back to active playlists
+        assertEquals(setOf(22L, 33L), isolation.resolveVisiblePlaylistIds(twoActive, requestedScopeId = 11L))
+
+        // 4. Per-playlist breakdown counter formatting ("2162 canales · 2500 películas")
+        val bigCounts = com.zuekotv.app.data.local.PlaylistSourceContentCounts(
+            playlistId = 11L,
+            liveCount = 2162,
+            movieCount = 2500,
+            seriesCount = 0,
+            folderCount = 38
+        )
+        assertEquals("2162 canales · 2500 películas", bigCounts.formatCompactCounterEs())
+        assertEquals("2162 TV · 2500 Pelis", bigCounts.formatShortChipSummary())
     }
 }

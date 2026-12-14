@@ -21,8 +21,10 @@ import com.zuekotv.app.util.PlaybackMemoryPolicy
 import com.zuekotv.app.util.ResolvedPlaybackMemory
 import com.zuekotv.app.data.local.EpgProgramEntity
 import com.zuekotv.app.data.local.MediaItemEntity
+import com.zuekotv.app.data.local.PlaylistSourceContentCounts
 import com.zuekotv.app.data.local.PlaylistSourceEntity
 import com.zuekotv.app.data.local.SeriesGroupSummary
+import com.zuekotv.app.data.m3u.M3uPlaylistIsolationEngine
 import com.zuekotv.app.data.local.TasteHistoryEventEntity
 import com.zuekotv.app.data.local.VodAddonEntity
 import com.zuekotv.app.data.local.VodWatchlistEntity
@@ -197,6 +199,31 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val sources: StateFlow<List<PlaylistSourceEntity>> = repo.sourcesFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
+    val playlistCountsMap: StateFlow<Map<Long, PlaylistSourceContentCounts>> = repo.playlistContentCountsFlow
+        .map { list -> list.associateBy { it.playlistId } }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
+
+    private val _selectedM3uPlaylistScopeId = MutableStateFlow(M3uPlaylistIsolationEngine.ALL_ACTIVE_PLAYLISTS_SCOPE)
+    val selectedM3uPlaylistScopeId: StateFlow<Long> = _selectedM3uPlaylistScopeId.asStateFlow()
+
+    val effectiveM3uPlaylistScopeId: StateFlow<Long> = combine(
+        sources,
+        _selectedM3uPlaylistScopeId
+    ) { srcs, req ->
+        M3uPlaylistIsolationEngine.resolveEffectivePlaylistScope(srcs, req)
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000),
+        M3uPlaylistIsolationEngine.ALL_ACTIVE_PLAYLISTS_SCOPE
+    )
+
+    private val visibleM3uPlaylistIdsFlow = combine(
+        sources,
+        _selectedM3uPlaylistScopeId
+    ) { srcs, req ->
+        M3uPlaylistIsolationEngine.resolveVisiblePlaylistIds(srcs, req)
+    }.distinctUntilChanged()
+
     val vodAddons: StateFlow<List<VodAddonEntity>> = repo.vodAddonsFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
@@ -300,11 +327,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
     val seriesCount = repo.observeCountByType(MediaType.SERIES)
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
-    val deadChannelCount = repo.deadChannelCountFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
+    val deadChannelCount: StateFlow<Int> = combine(
+        repo.observeLiveChannels("", true),
+        visibleM3uPlaylistIdsFlow
+    ) { deadItems, visibleIds ->
+        deadItems.count { it.sourceId in visibleIds }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), 0)
 
-    val favorites: StateFlow<List<MediaItemEntity>> = repo.favoritesFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val favorites: StateFlow<List<MediaItemEntity>> = combine(
+        repo.favoritesFlow,
+        visibleM3uPlaylistIdsFlow
+    ) { items, visibleIds ->
+        items.filter { it.sourceId in visibleIds }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val continueWatching: StateFlow<List<WatchProgressEntity>> = repo.continueWatchingFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
@@ -573,16 +608,21 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _viewingDeadFolder = MutableStateFlow(false)
     val viewingDeadFolder: StateFlow<Boolean> = _viewingDeadFolder.asStateFlow()
 
-    val liveCategories: StateFlow<List<String>> = repo.observeDistinctCategories(MediaType.LIVE)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
-
     val liveChannels: StateFlow<List<MediaItemEntity>> = combine(
-        _selectedLiveCategory,
-        _viewingDeadFolder
-    ) { cat, deadOnly -> cat to deadOnly }
-        .flatMapLatest { (cat, deadOnly) ->
-            repo.observeLiveChannels(if (deadOnly) "" else cat, deadOnly)
-        }
+        combine(
+            _selectedLiveCategory,
+            _viewingDeadFolder
+        ) { cat, deadOnly -> cat to deadOnly }
+            .flatMapLatest { (cat, deadOnly) ->
+                repo.observeLiveChannels(if (deadOnly) "" else cat, deadOnly)
+            },
+        visibleM3uPlaylistIdsFlow
+    ) { items, visibleIds ->
+        items.filter { it.sourceId in visibleIds }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    val liveCategories: StateFlow<List<String>> = liveChannels
+        .map { list -> list.asSequence().map { it.category }.filter { it.isNotBlank() }.distinct().sorted().toList() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val tickerMinuteFlow = flow {
@@ -607,36 +647,52 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyMap())
 
-    // --- M3U Movies & Series Filtering ---
+    // --- M3U Movies & Series Filtering (Strictly Isolated by playlistId) ---
     private val _selectedMovieCategory = MutableStateFlow("")
     val selectedMovieCategory: StateFlow<String> = _selectedMovieCategory.asStateFlow()
 
-    val movieCategories: StateFlow<List<String>> = repo.observeDistinctCategories(MediaType.MOVIE)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val movies: StateFlow<List<MediaItemEntity>> = combine(
+        _selectedMovieCategory.flatMapLatest { cat -> repo.observeMovies(cat) },
+        visibleM3uPlaylistIdsFlow
+    ) { items, visibleIds ->
+        items.filter { it.sourceId in visibleIds }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val movies: StateFlow<List<MediaItemEntity>> = _selectedMovieCategory
-        .flatMapLatest { cat -> repo.observeMovies(cat) }
+    val movieCategories: StateFlow<List<String>> = movies
+        .map { list -> list.asSequence().map { it.category }.filter { it.isNotBlank() }.distinct().sorted().toList() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _selectedSeriesCategory = MutableStateFlow("")
     val selectedSeriesCategory: StateFlow<String> = _selectedSeriesCategory.asStateFlow()
 
-    val seriesCategories: StateFlow<List<String>> = repo.observeDistinctCategories(MediaType.SERIES)
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val seriesGroups: StateFlow<List<SeriesGroupSummary>> = combine(
+        _selectedSeriesCategory.flatMapLatest { cat -> repo.observeSeriesGroups(cat) },
+        visibleM3uPlaylistIdsFlow
+    ) { groups, visibleIds ->
+        groups.filter { it.sourceId in visibleIds }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
-    val seriesGroups: StateFlow<List<SeriesGroupSummary>> = _selectedSeriesCategory
-        .flatMapLatest { cat -> repo.observeSeriesGroups(cat) }
+    val seriesCategories: StateFlow<List<String>> = seriesGroups
+        .map { list -> list.asSequence().map { it.category }.filter { it.isNotBlank() }.distinct().sorted().toList() }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     private val _activeSeriesGroup = MutableStateFlow<SeriesGroupSummary?>(null)
     val activeSeriesGroup: StateFlow<SeriesGroupSummary?> = _activeSeriesGroup.asStateFlow()
 
-    val activeSeriesEpisodes: StateFlow<List<MediaItemEntity>> = _activeSeriesGroup
-        .flatMapLatest { grp ->
-            if (grp == null) flowOf(emptyList())
-            else repo.observeEpisodesForSeries(grp.seriesName)
+    val activeSeriesEpisodes: StateFlow<List<MediaItemEntity>> = combine(
+        _activeSeriesGroup,
+        visibleM3uPlaylistIdsFlow
+    ) { grp, visibleIds ->
+        if (grp != null && grp.sourceId !in visibleIds) {
+            _activeSeriesGroup.value = null
+            null
+        } else {
+            grp
         }
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    }.flatMapLatest { grp ->
+        if (grp == null) flowOf(emptyList())
+        else repo.observeEpisodesForSeriesInPlaylist(grp.sourceId, grp.seriesName)
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     // --- M3U Movie / Stream Detail Modal ---
     private val _selectedDetailItem = MutableStateFlow<MediaItemEntity?>(null)
@@ -732,8 +788,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val weatherInfo: StateFlow<WeatherInfo?> = _weatherInfo.asStateFlow()
 
     // --- v1.1.0 Cyber-Orbital Smart Folders, Explore Hub, Hero Banner, "Para ti hoy", Addon Ping & Zueko AI ---
-    val allActiveMediaItems: StateFlow<List<MediaItemEntity>> = repo.activeMediaItemsFlow
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+    val allActiveMediaItems: StateFlow<List<MediaItemEntity>> = combine(
+        repo.activeMediaItemsFlow,
+        visibleM3uPlaylistIdsFlow
+    ) { items, visibleIds ->
+        items.filter { it.sourceId in visibleIds }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
 
     val recentStreamKeys: StateFlow<Set<String>> = combine(
         repo.allWatchProgressFlow,
@@ -2999,11 +3059,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             }.getOrDefault("")
 
             val liveQueue = if (item.mediaType == MediaType.LIVE) {
-                val currentFiltered = liveChannels.value
-                val baseList = if (currentFiltered.any { it.streamKey == item.streamKey } && currentFiltered.size >= 2) {
-                    currentFiltered
+                val currentSamePlaylist = liveChannels.value.filter { it.sourceId == item.sourceId }
+                val baseList = if (currentSamePlaylist.any { it.streamKey == item.streamKey } && currentSamePlaylist.size >= 2) {
+                    currentSamePlaylist
                 } else {
-                    runCatching { repo.observeLiveChannels("", false).first() }.getOrDefault(currentFiltered)
+                    runCatching { repo.observeLiveChannelsForPlaylist(item.sourceId).first() }
+                        .getOrDefault(currentSamePlaylist)
                 }
                 KidsModeFilter.filterMediaItems(baseList, isKidsProfile.value).distinctBy { it.streamKey }.take(300).mapIndexed { idx, ch ->
                     PlaybackRequest(
@@ -3026,11 +3087,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             val activeEpgTitle = if (item.mediaType == MediaType.LIVE) resolveCurrentEpgTitle(item) else ""
 
             val epQueue = if (item.mediaType == MediaType.SERIES) {
-                val baseEpisodes = activeSeriesEpisodes.value.ifEmpty {
-                    if (item.seriesName.isNotBlank()) {
-                        runCatching { repo.observeEpisodesForSeries(item.seriesName).first() }.getOrDefault(emptyList())
-                    } else emptyList()
-                }
+                val baseEpisodes = activeSeriesEpisodes.value
+                    .filter { it.sourceId == item.sourceId }
+                    .ifEmpty {
+                        if (item.seriesName.isNotBlank()) {
+                            runCatching {
+                                repo.observeEpisodesForSeriesInPlaylist(item.sourceId, item.seriesName).first()
+                            }.getOrDefault(emptyList())
+                        } else emptyList()
+                    }
                 baseEpisodes.filter { it.streamUrl.isNotBlank() }.map { ep ->
                     PlaybackRequest(
                         streamKey = ep.streamKey,
@@ -3583,6 +3648,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isSyncing.value = true
             repo.addM3uUrlSource(name, url, epgUrl, uaPreset, customUa, autoUpdateHours)
                 .onSuccess { count ->
+                    val newestId = runCatching { repo.dao.getAllSources().maxByOrNull { it.id }?.id }.getOrNull()
+                    if (newestId != null) {
+                        _selectedM3uPlaylistScopeId.value = newestId
+                    }
                     if (_currentDestination.value == AppDestination.LIVE_TV &&
                         _m3uExclusiveSubFilter.value == M3uExclusiveSubFilter.TV_COLOMBIA
                     ) {
@@ -3600,6 +3669,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             _isSyncing.value = true
             repo.addM3uFileFromUri(name, uri, uaPreset, customUa)
                 .onSuccess { count ->
+                    val newestId = runCatching { repo.dao.getAllSources().maxByOrNull { it.id }?.id }.getOrNull()
+                    if (newestId != null) {
+                        _selectedM3uPlaylistScopeId.value = newestId
+                    }
                     if (_currentDestination.value == AppDestination.LIVE_TV &&
                         _m3uExclusiveSubFilter.value == M3uExclusiveSubFilter.TV_COLOMBIA
                     ) {
@@ -3625,6 +3698,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun deleteSource(sourceId: Long) {
         if (blockedByKidsMode("eliminar listas")) return
         viewModelScope.launch {
+            if (_selectedM3uPlaylistScopeId.value == sourceId) {
+                _selectedM3uPlaylistScopeId.value = M3uPlaylistIsolationEngine.ALL_ACTIVE_PLAYLISTS_SCOPE
+            }
+            if (_activeSeriesGroup.value?.sourceId == sourceId) {
+                _activeSeriesGroup.value = null
+            }
             repo.deleteSource(sourceId)
             emitToast("Lista eliminada")
         }
@@ -3652,12 +3731,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             qrServer = QrMagicServer(
                 onAddM3uUrl = { name, url, epg, ua ->
                     val res = repo.addM3uUrlSource(name, url, epg, ua)
-                    res.onSuccess { c -> appendQrLog("Lista M3U recibida: $name ($c items)") }
+                    res.onSuccess { c ->
+                        val newestId = runCatching { repo.dao.getAllSources().maxByOrNull { it.id }?.id }.getOrNull()
+                        if (newestId != null) _selectedM3uPlaylistScopeId.value = newestId
+                        appendQrLog("Lista M3U recibida: $name ($c items)")
+                    }
                     res
                 },
                 onAddM3uContent = { name, content, ua ->
                     val res = repo.addM3uRawContent(name, content, ua)
-                    res.onSuccess { c -> appendQrLog("Archivo M3U recibido: $name ($c items)") }
+                    res.onSuccess { c ->
+                        val newestId = runCatching { repo.dao.getAllSources().maxByOrNull { it.id }?.id }.getOrNull()
+                        if (newestId != null) _selectedM3uPlaylistScopeId.value = newestId
+                        appendQrLog("Archivo M3U recibido: $name ($c items)")
+                    }
                     res
                 },
                 onAddOrUpdateVodAddonUrl = { manifestUrl, replaceId ->
@@ -4641,14 +4728,56 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun toggleSourceEnabled(source: PlaylistSourceEntity) {
+    fun selectM3uPlaylistScope(playlistId: Long) {
+        _selectedM3uPlaylistScopeId.value = playlistId
+        val visibleIds = M3uPlaylistIsolationEngine.resolveVisiblePlaylistIds(sources.value, playlistId)
+        val openGrp = _activeSeriesGroup.value
+        if (openGrp != null && openGrp.sourceId !in visibleIds) {
+            _activeSeriesGroup.value = null
+        }
+    }
+
+    fun setSourceEnabled(source: PlaylistSourceEntity, enabled: Boolean) {
+        if (source.isEnabled == enabled) return
         viewModelScope.launch {
-            val next = !source.isEnabled
-            repo.setSourceEnabled(source.id, next)
+            repo.setSourceEnabled(source.id, enabled)
+            if (enabled) {
+                val curScope = _selectedM3uPlaylistScopeId.value
+                if (curScope != M3uPlaylistIsolationEngine.ALL_ACTIVE_PLAYLISTS_SCOPE && curScope != source.id) {
+                    _selectedM3uPlaylistScopeId.value = M3uPlaylistIsolationEngine.ALL_ACTIVE_PLAYLISTS_SCOPE
+                }
+            } else {
+                if (_selectedM3uPlaylistScopeId.value == source.id) {
+                    _selectedM3uPlaylistScopeId.value = M3uPlaylistIsolationEngine.ALL_ACTIVE_PLAYLISTS_SCOPE
+                }
+                if (_activeSeriesGroup.value?.sourceId == source.id) {
+                    _activeSeriesGroup.value = null
+                }
+            }
             emitToast(
-                if (next) "Lista '${source.name}' visible y activa"
-                else "Lista '${source.name}' ocultada de TV y carpetas"
+                if (enabled) "Lista '${source.name}' activada"
+                else "Lista '${source.name}' desactivada"
             )
+        }
+    }
+
+    fun toggleSourceEnabled(source: PlaylistSourceEntity) {
+        setSourceEnabled(source, !source.isEnabled)
+    }
+
+    fun enableOnlyM3uSource(source: PlaylistSourceEntity) {
+        viewModelScope.launch {
+            repo.enableOnlySource(source.id)
+            _selectedM3uPlaylistScopeId.value = source.id
+            if (_activeSeriesGroup.value != null && _activeSeriesGroup.value?.sourceId != source.id) {
+                _activeSeriesGroup.value = null
+            }
+            if (_currentDestination.value == AppDestination.LIVE_TV &&
+                _m3uExclusiveSubFilter.value == M3uExclusiveSubFilter.TV_COLOMBIA
+            ) {
+                _m3uExclusiveSubFilter.value = M3uExclusiveSubFilter.LIVE_TV
+            }
+            emitToast("Viendo solo '${source.name}' (demás listas desactivadas)")
         }
     }
 
@@ -5740,7 +5869,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         navigateTo(AppDestination.LIVE_TV)
     }
 
-    /** Tabs of the translucent guide overlay: switch channels across Colombia, Latina & Premium without cutting video. */
+    /** Tabs of the translucent guide overlay: switch channels across Colombia, Latina, Premium & each active M3U list without mixing. */
     fun buildLiveGuideTabs(current: PlaybackRequest): List<LiveGuideTab> = runCatching {
         val snap = _multiBlockSnapshot.value
         val kids = isKidsProfile.value
@@ -5754,20 +5883,46 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val latQueue = com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine.buildLiveQueue(
             KidsModeFilter.filterMultiBlock(snap.latamChannels, kids)
         )
-        val mergedPrem = com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine.mergeUserLiveItemsIntoPremium(
-            premiumChannels = snap.premiumChannels,
-            userM3uLiveItems = KidsModeFilter.filterMediaItems(liveChannels.value, kids),
-            activeDeadUrls = snap.deadUrlTimestamps.keys,
-            favoriteKeys = snap.favoriteKeys
-        )
         val premQueue = com.zuekotv.app.data.live.ZuekoMultiBlockIptvEngine.buildLiveQueue(
-            KidsModeFilter.filterMultiBlock(mergedPrem, kids)
+            KidsModeFilter.filterMultiBlock(snap.premiumChannels, kids)
         )
-        listOf(
+
+        val epgSnapshot = epgMap.value
+        fun resolveCurrentEpgTitle(ch: MediaItemEntity): String = runCatching {
+            val key = ch.epgChannelId.ifBlank { ch.cleanTitle }.lowercase()
+            (epgSnapshot[key] ?: epgSnapshot[ch.title.lowercase()])?.current?.title.orEmpty()
+        }.getOrDefault("")
+
+        val userLiveByPlaylist = KidsModeFilter.filterMediaItems(liveChannels.value, kids)
+            .groupBy { it.sourceId }
+        val perPlaylistTabs = sources.value
+            .filter { it.isEnabled }
+            .mapNotNull { src ->
+                val list = userLiveByPlaylist[src.id].orEmpty().distinctBy { it.streamKey }.take(300)
+                if (list.isEmpty()) null
+                else {
+                    val queue = list.mapIndexed { idx, ch ->
+                        PlaybackRequest(
+                            streamKey = ch.streamKey,
+                            title = ch.cleanTitle.ifBlank { ch.title },
+                            subtitle = ch.category,
+                            streamUrl = ch.streamUrl,
+                            logoUrl = ch.logoUrl,
+                            mediaType = MediaType.LIVE,
+                            userAgent = ch.userAgent,
+                            channelNumber = idx + 1,
+                            currentEpgTitle = resolveCurrentEpgTitle(ch)
+                        )
+                    }
+                    LiveGuideTab("📡 ${src.name}", queue, isColombia = false)
+                }
+            }
+
+        (listOf(
             LiveGuideTab("🇨🇴 TV Colombia", coQueue, isColombia = true),
             LiveGuideTab("🌎 TV Latina", latQueue, isColombia = false),
-            LiveGuideTab("⭐ TV Premium / M3U", premQueue, isColombia = false)
-        ).filter { it.channels.isNotEmpty() }
+            LiveGuideTab("⭐ TV Premium", premQueue, isColombia = false)
+        ) + perPlaylistTabs).filter { it.channels.isNotEmpty() }
     }.getOrDefault(emptyList())
 
     /** Guide overlay pick: keeps the queue of the tab it came from so zapping stays inside that list. */

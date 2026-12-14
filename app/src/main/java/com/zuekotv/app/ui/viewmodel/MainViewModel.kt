@@ -173,6 +173,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val repo = (application as ZuekoApplication).repository
     private val voiceRecorder = VoiceDictationController(application)
 
+    // --- Navigation, Scroll, M3U Folder & D-Pad Focus Memory (Android TV Back Persistence) ---
+    val focusMemoryStore = com.zuekotv.app.ui.navigation.NavigationFocusMemoryStore()
+
     // --- Navigation & Splash ---
     private val _showSplash = MutableStateFlow(true)
     val showSplash: StateFlow<Boolean> = _showSplash.asStateFlow()
@@ -1676,6 +1679,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadHomeSlotIfNeeded(slot: HomeCatalogSlot, force: Boolean = false) {
         if (homeRowJobs[slot.key]?.isActive == true) return
         val current = _homeCatalogRowStates.value[slot.key]
+        if (!force && current != null && current.items.isNotEmpty()) return
         val now = System.currentTimeMillis()
         if (!force && current != null && current.fetchedAtMs > 0L &&
             now - current.fetchedAtMs in 0L..VodCatalogAddonEngine.HOME_ROW_CACHE_TTL_MS

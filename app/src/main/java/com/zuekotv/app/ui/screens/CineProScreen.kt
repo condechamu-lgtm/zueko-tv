@@ -85,6 +85,18 @@ import com.zuekotv.app.ui.theme.ZuekoEmerald
 import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoTextMuted
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
+import androidx.compose.foundation.focusGroup
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import com.zuekotv.app.ui.navigation.LaunchScreenFocusRestoration
+import com.zuekotv.app.ui.navigation.LocalNavigationFocusMemory
+import com.zuekotv.app.ui.navigation.LocalScreenFocusRegistry
+import com.zuekotv.app.ui.navigation.NavigationScreenKeys
+import com.zuekotv.app.ui.navigation.bindFocusMemoryItem
+import com.zuekotv.app.ui.navigation.rememberPersistedLazyGridState
+import com.zuekotv.app.ui.navigation.rememberPersistedLazyListState
+import com.zuekotv.app.ui.navigation.rememberScreenFocusRegistry
+import com.zuekotv.app.ui.navigation.zuekoFocusRestorer
 import com.zuekotv.app.ui.theme.ZuekoViolet
 import java.util.Calendar
 
@@ -192,6 +204,7 @@ fun CineProScreen(
 
     Column(modifier = Modifier.fillMaxSize()) {
         // Slim Unified Single-Line Sub-Tab + Orbital Roulette Strip (height = 36.dp on TV, zero bulky banners)
+        val subTabsBarState = rememberPersistedLazyListState("cine_pro_h_subtabs")
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -204,7 +217,8 @@ fun CineProScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             LazyRow(
-                modifier = Modifier.weight(1f),
+                state = subTabsBarState,
+                modifier = Modifier.weight(1f).zuekoFocusRestorer().focusGroup(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -373,12 +387,14 @@ fun CineProScreen(
                             onOpenVodItem = onOpenVodCatalogItem
                         )
                     } else {
+                        val foldersGridState = rememberPersistedLazyGridState("cine_folders_3d_grid")
                         LazyVerticalGrid(
+                            state = foldersGridState,
                             columns = GridCells.Fixed(if (isTv) 4 else 2),
                             horizontalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
                             verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 12.dp),
                             contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 4.dp, bottom = if (isTv) 24.dp else 92.dp),
-                            modifier = Modifier.fillMaxSize()
+                            modifier = Modifier.fillMaxSize().zuekoFocusRestorer().focusGroup()
                         ) {
                             items(smartFolders, key = { "cine_folder_${it.kind.name}" }) { summary ->
                                 HolographicFolderCard(
@@ -409,16 +425,48 @@ private fun SemanaZuekoSection(
     onToggleMyList: (VodCatalogCardItem) -> Unit = {},
     onAddToWeeklyPlan: (VodCatalogCardItem) -> Unit
 ) {
+    val focusStore = LocalNavigationFocusMemory.current
+    val screenKey = NavigationScreenKeys.cinePro(CineProSubTab.SEMANA_ZUEKO)
+    val focusRegistry = rememberScreenFocusRegistry(screenKey)
+    val verticalState = rememberPersistedLazyListState("semana_zueko_v_main", focusStore)
+
     val weekTag = remember { CineCatalogCurator.currentIsoWeekTag() }
     val firstAvailableCard = remember(semanaRows) {
         semanaRows.firstNotNullOfOrNull { it.items.firstOrNull() }
     }
     var focusedSemanaCard by remember(firstAvailableCard?.effectiveId) {
-        mutableStateOf(firstAvailableCard)
+        val lastId = focusStore?.getLastFocus(screenKey)?.itemId.orEmpty()
+        val matched = if (lastId.isNotBlank()) {
+            semanaRows.asSequence().flatMap { it.items.asSequence() }.firstOrNull { it.effectiveId == lastId }
+        } else null
+        mutableStateOf(matched ?: firstAvailableCard)
     }
 
+    val heroTarget = focusedSemanaCard ?: firstAvailableCard
+    val orderedSemanaRowKeys = remember(heroTarget != null, isTv, weeklyPlanItems.isNotEmpty(), semanaRows) {
+        buildList {
+            if (heroTarget != null) add("semana_dynamic_hero")
+            if (!isTv) add("semana_slim_hdr")
+            if (weeklyPlanItems.isNotEmpty()) add("weekly_plan_quick_row")
+            semanaRows.forEach { r -> add("semana_row_${r.rowId}") }
+        }
+    }
+
+    LaunchScreenFocusRestoration(
+        screenKey = screenKey,
+        registry = focusRegistry,
+        store = focusStore,
+        verticalListState = verticalState,
+        verticalRowIndexResolver = { rKey -> orderedSemanaRowKeys.indexOf(rKey) }
+    )
+
+    CompositionLocalProvider(LocalScreenFocusRegistry provides focusRegistry) {
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        state = verticalState,
+        modifier = Modifier
+            .fillMaxSize()
+            .zuekoFocusRestorer()
+            .focusGroup(),
         contentPadding = PaddingValues(
             start = 14.dp,
             end = 14.dp,
@@ -427,7 +475,6 @@ private fun SemanaZuekoSection(
         ),
         verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 14.dp)
     ) {
-        val heroTarget = focusedSemanaCard ?: firstAvailableCard
         if (heroTarget != null) {
             item(key = "semana_dynamic_hero") {
                 val inWatchlist = remember(heroTarget.effectiveId, vodWatchlist) {
@@ -496,6 +543,7 @@ private fun SemanaZuekoSection(
                     items = planCards,
                     rowIndex = 0,
                     isTv = isTv,
+                    rowKey = "weekly_plan_quick_row",
                     onFocusedCard = { focusedSemanaCard = it },
                     onOpenCard = onOpenVodItem,
                     onSeeAll = onRefreshWeekly
@@ -510,11 +558,13 @@ private fun SemanaZuekoSection(
                 items = row.items,
                 rowIndex = idx + 1,
                 isTv = isTv,
+                rowKey = "semana_row_${row.rowId}",
                 onFocusedCard = { focusedSemanaCard = it },
                 onOpenCard = onOpenVodItem,
                 onSeeAll = if (idx == 0) onRefreshWeekly else null
             )
         }
+    }
     }
 }
 
@@ -528,8 +578,19 @@ private fun TopYearAndMonthSection(
     onOpenVodItem: (VodCatalogCardItem) -> Unit,
     onAddToWeeklyPlan: (VodCatalogCardItem) -> Unit
 ) {
+    val focusStore = LocalNavigationFocusMemory.current
+    val screenKey = NavigationScreenKeys.cinePro(CineProSubTab.TOP_RANKINGS)
+    val focusRegistry = rememberScreenFocusRegistry(screenKey)
+
     // 0 = Top del Año, 1 = Top del Mes, 2 = Ambos combinados
-    var rankingTab by remember { mutableStateOf(0) }
+    var rankingTab by remember {
+        mutableStateOf(focusStore?.getIntState("cine_top_ranking_tab", 0) ?: 0)
+    }
+    LaunchedEffect(rankingTab) {
+        focusStore?.setIntState("cine_top_ranking_tab", rankingTab)
+    }
+    val gridState = rememberPersistedLazyGridState("cine_top_grid_$rankingTab", focusStore)
+
     val activeRankedItems = remember(rankingTab, topYearMovies, topMonthMovies, fallbackPool) {
         val base = when (rankingTab) {
             0 -> (topYearMovies + fallbackPool).distinctBy { it.effectiveId }
@@ -538,6 +599,17 @@ private fun TopYearAndMonthSection(
         }
         base.take(42)
     }
+
+    LaunchScreenFocusRestoration(
+        screenKey = screenKey,
+        registry = focusRegistry,
+        store = focusStore,
+        verticalGridState = gridState,
+        gridItemIndexResolver = { itemId, fallback ->
+            val found = activeRankedItems.indexOfFirst { it.effectiveId == itemId }
+            if (found >= 0) found else fallback
+        }
+    )
 
     Column(
         modifier = Modifier
@@ -569,21 +641,34 @@ private fun TopYearAndMonthSection(
             )
         }
 
+        val gridRowKey = "cine_top_grid_$rankingTab"
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(
                 if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
             ),
             horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
             contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 92.dp),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize().zuekoFocusRestorer().focusGroup()
         ) {
             itemsIndexed(activeRankedItems, key = { _, it -> "top_grid_${rankingTab}_${it.effectiveId}" }) { index, item ->
                 CinePosterActionCard(
                     item = item,
                     medalNumber = index + 1,
                     isCarouselItem = false,
-                    onClick = { onOpenVodItem(item) },
+                    modifier = Modifier.bindFocusMemoryItem(
+                        registry = focusRegistry,
+                        store = focusStore,
+                        screenKey = screenKey,
+                        rowKey = gridRowKey,
+                        itemId = item.effectiveId,
+                        itemIndex = index
+                    ),
+                    onClick = {
+                        focusStore?.recordFocusedItem(screenKey, gridRowKey, item.effectiveId, index)
+                        onOpenVodItem(item)
+                    },
                     onAddWeekly = { onAddToWeeklyPlan(item) }
                 )
             }
@@ -598,10 +683,30 @@ private fun InteractiveDetailedRankingSection(
     isTv: Boolean,
     onOpenVodItem: (VodCatalogCardItem) -> Unit
 ) {
-    var minRating by remember { mutableDoubleStateOf(0.0) }
-    var selectedGenre by remember { mutableStateOf("Todos") }
-    var selectedYear by remember { mutableStateOf("Todos") }
-    var selectedType by remember { mutableStateOf("Todos") }
+    val focusStore = LocalNavigationFocusMemory.current
+    val screenKey = NavigationScreenKeys.cinePro(CineProSubTab.INTERACTIVE_RANKING)
+    val focusRegistry = rememberScreenFocusRegistry(screenKey)
+
+    var minRating by remember {
+        mutableDoubleStateOf(
+            focusStore?.getStringState("cine_ir_min_rating", "0.0")?.toDoubleOrNull() ?: 0.0
+        )
+    }
+    var selectedGenre by remember {
+        mutableStateOf(focusStore?.getStringState("cine_ir_genre", "Todos") ?: "Todos")
+    }
+    var selectedYear by remember {
+        mutableStateOf(focusStore?.getStringState("cine_ir_year", "Todos") ?: "Todos")
+    }
+    var selectedType by remember {
+        mutableStateOf(focusStore?.getStringState("cine_ir_type", "Todos") ?: "Todos")
+    }
+    LaunchedEffect(minRating, selectedGenre, selectedYear, selectedType) {
+        focusStore?.setStringState("cine_ir_min_rating", minRating.toString())
+        focusStore?.setStringState("cine_ir_genre", selectedGenre)
+        focusStore?.setStringState("cine_ir_year", selectedYear)
+        focusStore?.setStringState("cine_ir_type", selectedType)
+    }
 
     val ratingOptions = listOf("Todos" to 0.0, "7.0+" to 7.0, "7.5+" to 7.5, "8.0+" to 8.0, "8.5+" to 8.5)
     val genreOptions = listOf("Todos", "Acción", "Ciencia Ficción", "Thriller", "Drama", "Comedia", "Terror", "Animación", "Aventura")
@@ -618,6 +723,21 @@ private fun InteractiveDetailedRankingSection(
         )
     }
 
+    val filterRowState = rememberPersistedLazyListState("cine_ir_h_filters", focusStore)
+    val gridKey = "cine_ir_grid_${minRating}_${selectedGenre}_${selectedYear}_$selectedType"
+    val gridState = rememberPersistedLazyGridState(gridKey, focusStore)
+
+    LaunchScreenFocusRestoration(
+        screenKey = screenKey,
+        registry = focusRegistry,
+        store = focusStore,
+        verticalGridState = gridState,
+        gridItemIndexResolver = { itemId, fallback ->
+            val found = ranked.indexOfFirst { it.effectiveId == itemId }
+            if (found >= 0) found else fallback
+        }
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -626,9 +746,12 @@ private fun InteractiveDetailedRankingSection(
     ) {
         // Slim Single-Line Interactive Filter Bar (height = 34.dp on TV)
         LazyRow(
+            state = filterRowState,
             modifier = Modifier
                 .fillMaxWidth()
-                .height(if (isTv) TvVisualDensitySpec.TV_FILTER_BAR_HEIGHT_DP.dp else 38.dp),
+                .height(if (isTv) TvVisualDensitySpec.TV_FILTER_BAR_HEIGHT_DP.dp else 38.dp)
+                .zuekoFocusRestorer()
+                .focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
@@ -663,20 +786,32 @@ private fun InteractiveDetailedRankingSection(
         }
 
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(
                 if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
             ),
             horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
             contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 96.dp),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize().zuekoFocusRestorer().focusGroup()
         ) {
             itemsIndexed(ranked, key = { _, item -> "ranked_${item.effectiveId}" }) { idx, item ->
                 CinePosterActionCard(
                     item = item,
                     medalNumber = idx + 1,
                     isCarouselItem = false,
-                    onClick = { onOpenVodItem(item) },
+                    modifier = Modifier.bindFocusMemoryItem(
+                        registry = focusRegistry,
+                        store = focusStore,
+                        screenKey = screenKey,
+                        rowKey = gridKey,
+                        itemId = item.effectiveId,
+                        itemIndex = idx
+                    ),
+                    onClick = {
+                        focusStore?.recordFocusedItem(screenKey, gridKey, item.effectiveId, idx)
+                        onOpenVodItem(item)
+                    },
                     onAddWeekly = null
                 )
             }
@@ -692,6 +827,11 @@ private fun BestRemakesSection(
     onOpenVodItem: (VodCatalogCardItem) -> Unit,
     onAddToWeeklyPlan: (VodCatalogCardItem) -> Unit
 ) {
+    val focusStore = LocalNavigationFocusMemory.current
+    val screenKey = NavigationScreenKeys.cinePro(CineProSubTab.BEST_REMAKES)
+    val focusRegistry = rememberScreenFocusRegistry(screenKey)
+    val gridState = rememberPersistedLazyGridState("cine_remakes_grid", focusStore)
+
     // Combine curated Remakes spotlight with classic/high-rated catalog titles if needed so 3+ full rows populate richly
     val combinedCards = remember(remakes, extraCatalogPool) {
         val out = ArrayList<Pair<VodCatalogCardItem, String>>()
@@ -716,6 +856,17 @@ private fun BestRemakesSection(
         out
     }
 
+    LaunchScreenFocusRestoration(
+        screenKey = screenKey,
+        registry = focusRegistry,
+        store = focusStore,
+        verticalGridState = gridState,
+        gridItemIndexResolver = { itemId, fallback ->
+            val found = combinedCards.indexOfFirst { it.first.effectiveId == itemId }
+            if (found >= 0) found else fallback
+        }
+    )
+
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -738,16 +889,18 @@ private fun BestRemakesSection(
             )
         }
 
+        val remakesRowKey = "cine_remakes_grid"
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(
                 if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
             ),
             horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
             contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 96.dp),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize().zuekoFocusRestorer().focusGroup()
         ) {
-            items(combinedCards, key = { "remake_grid_${it.first.effectiveId}" }) { (card, yearCompareBadge) ->
+            itemsIndexed(combinedCards, key = { _, it -> "remake_grid_${it.first.effectiveId}" }) { idx, (card, yearCompareBadge) ->
                 TvAdaptiveCatalogPosterCard(
                     title = card.title,
                     previewItem = card,
@@ -755,7 +908,18 @@ private fun BestRemakesSection(
                     badgeText = card.rating.takeIf { it.isNotBlank() }?.let { "★ $it" },
                     topStartBadgeText = yearCompareBadge.takeIf { it.isNotBlank() },
                     mobileSubtitle = yearCompareBadge.ifBlank { card.genre },
-                    onClick = { onOpenVodItem(card) }
+                    modifier = Modifier.bindFocusMemoryItem(
+                        registry = focusRegistry,
+                        store = focusStore,
+                        screenKey = screenKey,
+                        rowKey = remakesRowKey,
+                        itemId = card.effectiveId,
+                        itemIndex = idx
+                    ),
+                    onClick = {
+                        focusStore?.recordFocusedItem(screenKey, remakesRowKey, card.effectiveId, idx)
+                        onOpenVodItem(card)
+                    }
                 )
             }
         }
@@ -770,8 +934,19 @@ private fun ReleasesAndUpcomingSection(
     onOpenVodItem: (VodCatalogCardItem) -> Unit,
     onWatchTrailer: (youtubeId: String, title: String) -> Unit
 ) {
+    val focusStore = LocalNavigationFocusMemory.current
+    val screenKey = NavigationScreenKeys.cinePro(CineProSubTab.RELEASES_UPCOMING)
+    val focusRegistry = rememberScreenFocusRegistry(screenKey)
+
     // 0 = Todos (Estrenos + Por Estrenar), 1 = Estrenos Recientes, 2 = Por Estrenar
-    var filterMode by remember { mutableStateOf(0) }
+    var filterMode by remember {
+        mutableStateOf(focusStore?.getIntState("cine_rel_filter_mode", 0) ?: 0)
+    }
+    LaunchedEffect(filterMode) {
+        focusStore?.setIntState("cine_rel_filter_mode", filterMode)
+    }
+    val gridKey = "cine_releases_grid_$filterMode"
+    val gridState = rememberPersistedLazyGridState(gridKey, focusStore)
     val upcomingById = remember(upcomingReleases) { upcomingReleases.associateBy { it.id } }
 
     val gridEntries = remember(filterMode, recentReleases, upcomingReleases) {
@@ -797,6 +972,17 @@ private fun ReleasesAndUpcomingSection(
             else -> (upcomingCards + recentReleases).distinctBy { it.effectiveId }
         }
     }
+
+    LaunchScreenFocusRestoration(
+        screenKey = screenKey,
+        registry = focusRegistry,
+        store = focusStore,
+        verticalGridState = gridState,
+        gridItemIndexResolver = { itemId, fallback ->
+            val found = gridEntries.indexOfFirst { it.effectiveId == itemId }
+            if (found >= 0) found else fallback
+        }
+    )
 
     Column(
         modifier = Modifier
@@ -829,15 +1015,16 @@ private fun ReleasesAndUpcomingSection(
         }
 
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(
                 if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
             ),
             horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
             verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
             contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 96.dp),
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize().zuekoFocusRestorer().focusGroup()
         ) {
-            items(gridEntries, key = { "rel_up_grid_${filterMode}_${it.effectiveId}" }) { card ->
+            itemsIndexed(gridEntries, key = { _, it -> "rel_up_grid_${filterMode}_${it.effectiveId}" }) { idx, card ->
                 val upMatch = upcomingById[card.id]
                 val badge = when {
                     card.rating.startsWith("Faltan") || card.rating == "¡Hoy!" -> card.rating
@@ -851,7 +1038,16 @@ private fun ReleasesAndUpcomingSection(
                     badgeText = badge,
                     topStartBadgeText = if (upMatch != null) "TRÁILER" else card.year.take(4).takeIf { it.isNotBlank() },
                     mobileSubtitle = upMatch?.releaseDateDisplay ?: card.year.ifBlank { card.genre },
+                    modifier = Modifier.bindFocusMemoryItem(
+                        registry = focusRegistry,
+                        store = focusStore,
+                        screenKey = screenKey,
+                        rowKey = gridKey,
+                        itemId = card.effectiveId,
+                        itemIndex = idx
+                    ),
                     onClick = {
+                        focusStore?.recordFocusedItem(screenKey, gridKey, card.effectiveId, idx)
                         if (upMatch != null) {
                             if (upMatch.vodCard != null) {
                                 onOpenVodItem(upMatch.vodCard)
@@ -874,7 +1070,8 @@ private fun CinePosterActionCard(
     medalNumber: Int?,
     isCarouselItem: Boolean = false,
     onClick: () -> Unit,
-    onAddWeekly: (() -> Unit)?
+    onAddWeekly: (() -> Unit)?,
+    modifier: Modifier = Modifier
 ) {
     val badge = item.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
         ?: item.year.takeIf { it.isNotBlank() }
@@ -891,6 +1088,7 @@ private fun CinePosterActionCard(
         ).joinToString(" • ").ifBlank { item.mediaType.label },
         tvFixedWidth = if (isCarouselItem) TvVisualDensitySpec.TV_CAROUSEL_CARD_WIDTH_DP.dp else null,
         mobileFixedWidth = if (isCarouselItem) 132.dp else null,
+        modifier = modifier,
         onClick = onClick
     )
 }

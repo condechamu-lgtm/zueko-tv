@@ -64,6 +64,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
+import com.zuekotv.app.ui.navigation.bindFocusMemoryItem
+import com.zuekotv.app.ui.navigation.zuekoFocusRestorer
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
@@ -198,9 +200,16 @@ fun InfiniteOrbitalPlanetCarousel(
     onFocusedItemChanged: (VodCatalogCardItem) -> Unit,
     onOpenItem: (VodCatalogCardItem) -> Unit,
     modifier: Modifier = Modifier,
-    carouselHeight: Dp = 236.dp
+    carouselHeight: Dp = 236.dp,
+    orbitStorageKey: String = "home_orbit",
+    rowFocusKey: String = "home_infinite_orbital_planets"
 ) {
     val isTv = LocalIsTvDevice.current
+    val focusStore = com.zuekotv.app.ui.navigation.LocalNavigationFocusMemory.current
+    val focusRegistry = com.zuekotv.app.ui.navigation.LocalScreenFocusRegistry.current
+    val screenKey = focusRegistry?.screenKey.orEmpty()
+    val orbitFocusRequester = remember { FocusRequester() }
+
     val pureItems = remember(items) {
         OrbitalCarouselMath.buildFullCatalogOrbitPool(items)
     }
@@ -209,8 +218,23 @@ fun InfiniteOrbitalPlanetCarousel(
         return
     }
 
-    var rawStep by remember { mutableIntStateOf(0) }
+    var rawStep by remember(orbitStorageKey) {
+        mutableIntStateOf(focusStore?.getOrbitStep(orbitStorageKey, 0) ?: 0)
+    }
     var orbitFocused by remember { mutableStateOf(false) }
+
+    LaunchedEffect(orbitStorageKey, rawStep) {
+        focusStore?.setOrbitStep(orbitStorageKey, rawStep)
+    }
+
+    if (focusRegistry != null) {
+        androidx.compose.runtime.DisposableEffect(focusRegistry, rowFocusKey, orbitFocusRequester) {
+            focusRegistry.registerItem(rowFocusKey, "orbit_carousel", orbitFocusRequester)
+            onDispose {
+                focusRegistry.unregisterItem(rowFocusKey, "orbit_carousel", orbitFocusRequester)
+            }
+        }
+    }
 
     val animatedStep by animateFloatAsState(
         targetValue = rawStep.toFloat(),
@@ -221,8 +245,13 @@ fun InfiniteOrbitalPlanetCarousel(
     val frontIndex = OrbitalCarouselMath.advanceOrbitIndex(rawStep, 0, pureItems.size)
     val frontCard = pureItems[frontIndex]
 
-    LaunchedEffect(frontCard.effectiveId) {
-        onFocusedItemChanged(frontCard)
+    LaunchedEffect(frontCard.effectiveId, orbitFocused) {
+        if (orbitFocused) {
+            onFocusedItemChanged(frontCard)
+            if (screenKey.isNotBlank()) {
+                focusStore?.recordFocusedItem(screenKey, rowFocusKey, "orbit_carousel", frontIndex)
+            }
+        }
     }
 
     val visibleCount = minOf(pureItems.size, 7).coerceAtLeast(1)
@@ -234,9 +263,15 @@ fun InfiniteOrbitalPlanetCarousel(
         modifier = modifier
             .fillMaxWidth()
             .height(carouselHeight)
+            .focusRequester(orbitFocusRequester)
             .onFocusChanged { st ->
                 orbitFocused = st.isFocused
-                if (orbitFocused) onFocusedItemChanged(frontCard)
+                if (orbitFocused) {
+                    onFocusedItemChanged(frontCard)
+                    if (screenKey.isNotBlank()) {
+                        focusStore?.recordFocusedItem(screenKey, rowFocusKey, "orbit_carousel", frontIndex)
+                    }
+                }
             }
             .onPreviewKeyEvent { ev ->
                 if (ev.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
@@ -250,6 +285,9 @@ fun InfiniteOrbitalPlanetCarousel(
                         true
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter -> {
+                        if (screenKey.isNotBlank()) {
+                            focusStore?.recordFocusedItem(screenKey, rowFocusKey, "orbit_carousel", frontIndex)
+                        }
                         onOpenItem(frontCard)
                         true
                     }
@@ -694,8 +732,18 @@ fun FluidWaveCatalogRow(
     onFocusedCard: ((VodCatalogCardItem) -> Unit)? = null,
     onOpenCard: (VodCatalogCardItem) -> Unit,
     onSeeAll: (() -> Unit)? = null,
+    rowKey: String = "fluid_wave_${title}_$rowIndex",
     modifier: Modifier = Modifier
 ) {
+    val focusStore = com.zuekotv.app.ui.navigation.LocalNavigationFocusMemory.current
+    val focusRegistry = com.zuekotv.app.ui.navigation.LocalScreenFocusRegistry.current
+    val screenKey = focusRegistry?.screenKey.orEmpty()
+    val rowListState = com.zuekotv.app.ui.navigation.rememberPersistedLazyListState(
+        listKey = "wave_h_${screenKey}_$rowKey",
+        store = focusStore
+    )
+    com.zuekotv.app.ui.navigation.RegisterRowListState(focusRegistry, rowKey, rowListState)
+
     val (accentA, accentB) = WAVE_NEON_PALETTES[rowIndex.mod(WAVE_NEON_PALETTES.size)]
     val fixedRowHeight = if (isTv) 150.dp else 170.dp
     val fixedHeaderHeight = if (isTv) 22.dp else 26.dp
@@ -750,7 +798,20 @@ fun FluidWaveCatalogRow(
                 GlassFilterChip(
                     label = "Ver todo",
                     selected = false,
-                    onClick = onSeeAll
+                    modifier = Modifier.bindFocusMemoryItem(
+                        registry = focusRegistry,
+                        store = focusStore,
+                        screenKey = screenKey,
+                        rowKey = rowKey,
+                        itemId = "see_all_$rowKey",
+                        itemIndex = -1
+                    ),
+                    onClick = {
+                        if (screenKey.isNotBlank()) {
+                            focusStore?.recordFocusedItem(screenKey, rowKey, "see_all_$rowKey", -1)
+                        }
+                        onSeeAll()
+                    }
                 )
             }
         }
@@ -782,11 +843,13 @@ fun FluidWaveCatalogRow(
             }
 
             LazyRow(
+                state = rowListState,
                 horizontalArrangement = Arrangement.spacedBy(if (isTv) 12.dp else 14.dp),
                 contentPadding = PaddingValues(horizontal = 6.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 modifier = Modifier
                     .fillMaxSize()
+                    .zuekoFocusRestorer()
                     .focusGroup()
             ) {
                 itemsIndexed(
@@ -794,12 +857,26 @@ fun FluidWaveCatalogRow(
                     key = { idx, c -> "${title}_${c.effectiveId.ifBlank { "slot" }}_$idx" },
                     contentType = { _, _ -> "fluid_wave_card" }
                 ) { idx, card ->
+                    val cardId = card.effectiveId
                     FluidWaveCatalogCard(
                         card = card,
                         paletteIndex = rowIndex + idx,
                         isTv = isTv,
                         onFocused = onFocusedCard,
-                        onClick = { onOpenCard(card) }
+                        onClick = {
+                            if (screenKey.isNotBlank() && cardId.isNotBlank()) {
+                                focusStore?.recordFocusedItem(screenKey, rowKey, cardId, idx)
+                            }
+                            onOpenCard(card)
+                        },
+                        modifier = Modifier.bindFocusMemoryItem(
+                            registry = focusRegistry,
+                            store = focusStore,
+                            screenKey = screenKey,
+                            rowKey = rowKey,
+                            itemId = cardId,
+                            itemIndex = idx
+                        )
                     )
                 }
             }

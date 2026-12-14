@@ -78,6 +78,21 @@ import com.zuekotv.app.ui.theme.ZuekoCyan
 import com.zuekotv.app.ui.theme.ZuekoEmerald
 import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoTextMuted
+import androidx.compose.foundation.focusGroup
+import androidx.compose.foundation.lazy.grid.itemsIndexed as gridItemsIndexed
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import com.zuekotv.app.data.model.CineProSubTab
+import com.zuekotv.app.ui.navigation.LaunchScreenFocusRestoration
+import com.zuekotv.app.ui.navigation.LocalNavigationFocusMemory
+import com.zuekotv.app.ui.navigation.LocalScreenFocusRegistry
+import com.zuekotv.app.ui.navigation.NavigationScreenKeys
+import com.zuekotv.app.ui.navigation.RegisterRowListState
+import com.zuekotv.app.ui.navigation.bindFocusMemoryItem
+import com.zuekotv.app.ui.navigation.rememberPersistedLazyGridState
+import com.zuekotv.app.ui.navigation.rememberPersistedLazyListState
+import com.zuekotv.app.ui.navigation.rememberScreenFocusRegistry
+import com.zuekotv.app.ui.navigation.zuekoFocusRestorer
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
 import com.zuekotv.app.ui.theme.ZuekoViolet
 
@@ -106,6 +121,12 @@ fun MoviesScreen(
     isCategoryLocked: (String) -> Boolean
 ) {
     val isTv = LocalIsTvDevice.current
+    val focusStore = LocalNavigationFocusMemory.current
+    val screenKey = NavigationScreenKeys.cinePro(CineProSubTab.MOVIES_CATALOG)
+    val focusRegistry = rememberScreenFocusRegistry(screenKey)
+    val filterBarState = rememberPersistedLazyListState("movies_tab_h_filters", focusStore)
+    val watchlistGridState = rememberPersistedLazyGridState("movies_tab_watchlist_grid", focusStore)
+
     val pureCatalogRows = remember(catalogRows) {
         com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioRows(catalogRows)
     }
@@ -117,9 +138,33 @@ fun MoviesScreen(
     val stremioFilters = remember {
         listOf(VodSectionFilter.ALL, VodSectionFilter.BY_ADDON, VodSectionFilter.MY_LIST)
     }
-    var showInlineSearch by remember { mutableStateOf(false) }
-    var selectedRowIdFilter by remember { mutableStateOf("") }
+    var showInlineSearch by remember {
+        mutableStateOf(focusStore?.getBooleanState("movies_tab_show_search", false) ?: false)
+    }
+    var selectedRowIdFilter by remember {
+        mutableStateOf(focusStore?.getStringState("movies_tab_selected_row", "") ?: "")
+    }
+    LaunchedEffect(showInlineSearch) {
+        focusStore?.setBooleanState("movies_tab_show_search", showInlineSearch)
+    }
+    LaunchedEffect(selectedRowIdFilter) {
+        focusStore?.setStringState("movies_tab_selected_row", selectedRowIdFilter)
+    }
 
+    if (effectiveSectionFilter == VodSectionFilter.MY_LIST) {
+        LaunchScreenFocusRestoration(
+            screenKey = screenKey,
+            registry = focusRegistry,
+            store = focusStore,
+            verticalGridState = watchlistGridState,
+            gridItemIndexResolver = { itemId, fallback ->
+                val found = watchlistItems.indexOfFirst { it.imdbId == itemId }
+                if (found >= 0) found else fallback
+            }
+        )
+    }
+
+    CompositionLocalProvider(LocalScreenFocusRegistry provides focusRegistry) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -138,7 +183,8 @@ fun MoviesScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             LazyRow(
-                modifier = Modifier.weight(1f),
+                state = filterBarState,
+                modifier = Modifier.weight(1f).zuekoFocusRestorer().focusGroup(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -172,11 +218,23 @@ fun MoviesScreen(
                 }
 
                 if (catalogAddons.isNotEmpty() && (effectiveSectionFilter == VodSectionFilter.ALL || effectiveSectionFilter == VodSectionFilter.BY_ADDON)) {
-                    items(catalogAddons, key = { "mov_addon_chip_${it.id}" }) { addon ->
+                    itemsIndexed(catalogAddons, key = { _, it -> "mov_addon_chip_${it.id}" }) { idx, addon ->
+                        val chipId = "mov_addon_chip_${addon.id}"
                         GlassFilterChip(
                             label = "🧩 ${addon.name}",
                             selected = false,
-                            onClick = { onOpenAddonHub(addon) }
+                            modifier = Modifier.bindFocusMemoryItem(
+                                registry = focusRegistry,
+                                store = focusStore,
+                                screenKey = screenKey,
+                                rowKey = "mov_top_filter_bar",
+                                itemId = chipId,
+                                itemIndex = idx
+                            ),
+                            onClick = {
+                                focusStore?.recordFocusedItem(screenKey, "mov_top_filter_bar", chipId, idx)
+                                onOpenAddonHub(addon)
+                            }
                         )
                     }
                 }
@@ -217,6 +275,8 @@ fun MoviesScreen(
         when (effectiveSectionFilter) {
             VodSectionFilter.ALL, VodSectionFilter.MY_M3U -> {
                 ContinuousMultiRowCatalogGrid(
+                    screenKey = screenKey,
+                    focusRegistry = focusRegistry,
                     placeholder = "Buscar película o usar micrófono...",
                     showSearchField = showInlineSearch || catalogSearchQuery.isNotBlank(),
                     searchQuery = catalogSearchQuery,
@@ -234,6 +294,8 @@ fun MoviesScreen(
 
             VodSectionFilter.BY_ADDON -> {
                 StreamingCatalogRowsView(
+                    screenKey = screenKey,
+                    focusRegistry = focusRegistry,
                     placeholder = "Buscar película en tus add-ons...",
                     showSearchField = showInlineSearch || catalogSearchQuery.isNotBlank(),
                     searchQuery = catalogSearchQuery,
@@ -263,22 +325,32 @@ fun MoviesScreen(
                     }
                 } else {
                     LazyVerticalGrid(
+                        state = watchlistGridState,
                         columns = GridCells.Fixed(
                             if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
                         ),
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
                         verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
                         contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 88.dp),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().zuekoFocusRestorer().focusGroup()
                     ) {
-                        items(watchlistItems, key = { "wl_${it.imdbId}" }) { wl ->
+                        gridItemsIndexed(watchlistItems, key = { _, it -> "wl_${it.imdbId}" }) { idx, wl ->
                             PosterGridCard(
                                 title = wl.title,
                                 posterUrl = wl.posterUrl,
                                 badge = wl.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
                                     ?: wl.year.takeIf { it.isNotBlank() },
                                 subtitle = wl.genre.ifBlank { "Catálogo Stremio" },
+                                modifier = Modifier.bindFocusMemoryItem(
+                                    registry = focusRegistry,
+                                    store = focusStore,
+                                    screenKey = screenKey,
+                                    rowKey = "movies_watchlist_grid",
+                                    itemId = wl.imdbId,
+                                    itemIndex = idx
+                                ),
                                 onClick = {
+                                    focusStore?.recordFocusedItem(screenKey, "movies_watchlist_grid", wl.imdbId, idx)
                                     onOpenCatalogItem(
                                         VodCatalogCardItem(
                                             id = wl.imdbId,
@@ -303,6 +375,7 @@ fun MoviesScreen(
             }
         }
     }
+    } // CompositionLocalProvider(LocalScreenFocusRegistry)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -338,6 +411,12 @@ fun SeriesScreen(
     onToggleMyList: (VodCatalogCardItem) -> Unit = {}
 ) {
     val isTv = LocalIsTvDevice.current
+    val focusStore = LocalNavigationFocusMemory.current
+    val screenKey = NavigationScreenKeys.cinePro(CineProSubTab.SERIES_CATALOG)
+    val focusRegistry = rememberScreenFocusRegistry(screenKey)
+    val filterBarState = rememberPersistedLazyListState("series_tab_h_filters", focusStore)
+    val watchlistGridState = rememberPersistedLazyGridState("series_tab_watchlist_grid", focusStore)
+
     val pureCatalogRows = remember(catalogRows) {
         com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioRows(catalogRows)
     }
@@ -349,10 +428,39 @@ fun SeriesScreen(
     val stremioFilters = remember {
         listOf(VodSectionFilter.ALL, VodSectionFilter.BY_ADDON, VodSectionFilter.MY_LIST)
     }
-    var showInlineSearch by remember { mutableStateOf(false) }
-    var selectedRowIdFilter by remember { mutableStateOf("") }
-    var useFluidWavesMode by rememberSaveable { mutableStateOf(true) }
+    var showInlineSearch by remember {
+        mutableStateOf(focusStore?.getBooleanState("series_tab_show_search", false) ?: false)
+    }
+    var selectedRowIdFilter by remember {
+        mutableStateOf(focusStore?.getStringState("series_tab_selected_row", "") ?: "")
+    }
+    var useFluidWavesMode by remember {
+        mutableStateOf(focusStore?.getBooleanState("series_tab_fluid_waves", true) ?: true)
+    }
+    LaunchedEffect(showInlineSearch) {
+        focusStore?.setBooleanState("series_tab_show_search", showInlineSearch)
+    }
+    LaunchedEffect(selectedRowIdFilter) {
+        focusStore?.setStringState("series_tab_selected_row", selectedRowIdFilter)
+    }
+    LaunchedEffect(useFluidWavesMode) {
+        focusStore?.setBooleanState("series_tab_fluid_waves", useFluidWavesMode)
+    }
 
+    if (effectiveSectionFilter == VodSectionFilter.MY_LIST) {
+        LaunchScreenFocusRestoration(
+            screenKey = screenKey,
+            registry = focusRegistry,
+            store = focusStore,
+            verticalGridState = watchlistGridState,
+            gridItemIndexResolver = { itemId, fallback ->
+                val found = watchlistItems.indexOfFirst { it.imdbId == itemId }
+                if (found >= 0) found else fallback
+            }
+        )
+    }
+
+    CompositionLocalProvider(LocalScreenFocusRegistry provides focusRegistry) {
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -371,7 +479,8 @@ fun SeriesScreen(
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             LazyRow(
-                modifier = Modifier.weight(1f),
+                state = filterBarState,
+                modifier = Modifier.weight(1f).zuekoFocusRestorer().focusGroup(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -405,11 +514,23 @@ fun SeriesScreen(
                 }
 
                 if (catalogAddons.isNotEmpty() && (effectiveSectionFilter == VodSectionFilter.ALL || effectiveSectionFilter == VodSectionFilter.BY_ADDON)) {
-                    items(catalogAddons, key = { "ser_addon_chip_${it.id}" }) { addon ->
+                    itemsIndexed(catalogAddons, key = { _, it -> "ser_addon_chip_${it.id}" }) { idx, addon ->
+                        val chipId = "ser_addon_chip_${addon.id}"
                         GlassFilterChip(
                             label = "🧩 ${addon.name}",
                             selected = false,
-                            onClick = { onOpenAddonHub(addon) }
+                            modifier = Modifier.bindFocusMemoryItem(
+                                registry = focusRegistry,
+                                store = focusStore,
+                                screenKey = screenKey,
+                                rowKey = "ser_top_filter_bar",
+                                itemId = chipId,
+                                itemIndex = idx
+                            ),
+                            onClick = {
+                                focusStore?.recordFocusedItem(screenKey, "ser_top_filter_bar", chipId, idx)
+                                onOpenAddonHub(addon)
+                            }
                         )
                     }
                 }
@@ -458,6 +579,8 @@ fun SeriesScreen(
         when (effectiveSectionFilter) {
             VodSectionFilter.ALL, VodSectionFilter.MY_M3U -> {
                 ContinuousMultiRowCatalogGrid(
+                    screenKey = screenKey,
+                    focusRegistry = focusRegistry,
                     placeholder = "Buscar serie o anime o usar micrófono...",
                     showSearchField = showInlineSearch || catalogSearchQuery.isNotBlank(),
                     searchQuery = catalogSearchQuery,
@@ -479,6 +602,8 @@ fun SeriesScreen(
 
             VodSectionFilter.BY_ADDON -> {
                 StreamingCatalogRowsView(
+                    screenKey = screenKey,
+                    focusRegistry = focusRegistry,
                     placeholder = "Buscar serie en tus add-ons...",
                     showSearchField = showInlineSearch || catalogSearchQuery.isNotBlank(),
                     searchQuery = catalogSearchQuery,
@@ -508,22 +633,32 @@ fun SeriesScreen(
                     }
                 } else {
                     LazyVerticalGrid(
+                        state = watchlistGridState,
                         columns = GridCells.Fixed(
                             if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
                         ),
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
                         verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
                         contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 88.dp),
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().zuekoFocusRestorer().focusGroup()
                     ) {
-                        items(watchlistItems, key = { "wl_${it.imdbId}" }) { wl ->
+                        gridItemsIndexed(watchlistItems, key = { _, it -> "wl_${it.imdbId}" }) { idx, wl ->
                             PosterGridCard(
                                 title = wl.title,
                                 posterUrl = wl.posterUrl,
                                 badge = wl.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
                                     ?: wl.year.takeIf { it.isNotBlank() },
                                 subtitle = wl.genre.ifBlank { "Catálogo Stremio" },
+                                modifier = Modifier.bindFocusMemoryItem(
+                                    registry = focusRegistry,
+                                    store = focusStore,
+                                    screenKey = screenKey,
+                                    rowKey = "series_watchlist_grid",
+                                    itemId = wl.imdbId,
+                                    itemIndex = idx
+                                ),
                                 onClick = {
+                                    focusStore?.recordFocusedItem(screenKey, "series_watchlist_grid", wl.imdbId, idx)
                                     onOpenCatalogItem(
                                         VodCatalogCardItem(
                                             id = wl.imdbId,
@@ -548,6 +683,7 @@ fun SeriesScreen(
             }
         }
     }
+    } // CompositionLocalProvider(LocalScreenFocusRegistry)
 }
 
 /**
@@ -557,6 +693,8 @@ fun SeriesScreen(
  */
 @Composable
 private fun ContinuousMultiRowCatalogGrid(
+    screenKey: String,
+    focusRegistry: com.zuekotv.app.ui.navigation.ScreenFocusRegistry,
     placeholder: String,
     showSearchField: Boolean,
     searchQuery: String,
@@ -575,6 +713,7 @@ private fun ContinuousMultiRowCatalogGrid(
     onToggleMyList: (VodCatalogCardItem) -> Unit = {}
 ) {
     val dynAccent = LocalDynamicAccentColor.current
+    val focusStore = LocalNavigationFocusMemory.current
     val sourceRows = remember(rows, selectedRowIdFilter) {
         if (selectedRowIdFilter.isNotBlank()) {
             rows.filter { it.rowId == selectedRowIdFilter }
@@ -596,8 +735,10 @@ private fun ContinuousMultiRowCatalogGrid(
         }
     }
 
-    var focusedCard by remember(gridItems.firstOrNull()?.effectiveId) {
-        mutableStateOf(gridItems.firstOrNull())
+    var focusedCard by remember(screenKey, selectedRowIdFilter, gridItems.firstOrNull()?.effectiveId) {
+        val lastId = focusStore?.getLastFocus(screenKey)?.itemId.orEmpty()
+        val matched = if (lastId.isNotBlank()) gridItems.firstOrNull { it.effectiveId == lastId } else null
+        mutableStateOf(matched ?: gridItems.firstOrNull())
     }
 
     val waveRows = remember(sourceRows, gridItems, searchQuery) {
@@ -622,6 +763,36 @@ private fun ContinuousMultiRowCatalogGrid(
             }
         }
     }
+
+    val wavesListState = rememberPersistedLazyListState(
+        "cont_waves_v_${screenKey}_$selectedRowIdFilter",
+        focusStore
+    )
+    val contGridState = rememberPersistedLazyGridState(
+        "cont_grid_${screenKey}_$selectedRowIdFilter",
+        focusStore
+    )
+    val heroTarget = focusedCard ?: gridItems.firstOrNull()
+
+    LaunchScreenFocusRestoration(
+        screenKey = screenKey,
+        registry = focusRegistry,
+        store = focusStore,
+        verticalListState = if (useFluidWavesMode) wavesListState else null,
+        verticalRowIndexResolver = if (useFluidWavesMode) {
+            { rKey ->
+                val idx = waveRows.indexOfFirst { "ser_fluid_wave_${it.rowId}" == rKey }
+                if (idx < 0) -1 else idx + (if (heroTarget != null) 1 else 0)
+            }
+        } else null,
+        verticalGridState = if (!useFluidWavesMode) contGridState else null,
+        gridItemIndexResolver = if (!useFluidWavesMode) {
+            { itemId, fallback ->
+                val found = gridItems.indexOfFirst { it.effectiveId == itemId }
+                if (found >= 0) found else fallback
+            }
+        } else null
+    )
 
     Column(
         modifier = Modifier.fillMaxSize(),
@@ -678,13 +849,16 @@ private fun ContinuousMultiRowCatalogGrid(
             }
 
             useFluidWavesMode -> {
-                val heroTarget = focusedCard ?: gridItems.firstOrNull()
                 val heroInWatchlist = remember(heroTarget?.effectiveId, watchlistItems) {
                     val id = heroTarget?.imdbId?.ifBlank { heroTarget.effectiveId }.orEmpty()
                     id.isNotBlank() && watchlistItems.any { it.imdbId == id }
                 }
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
+                    state = wavesListState,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zuekoFocusRestorer()
+                        .focusGroup(),
                     contentPadding = PaddingValues(
                         start = 4.dp,
                         end = 4.dp,
@@ -714,6 +888,7 @@ private fun ContinuousMultiRowCatalogGrid(
                             items = row.items,
                             rowIndex = rowIdx,
                             isTv = isTv,
+                            rowKey = "ser_fluid_wave_${row.rowId}",
                             onFocusedCard = { focusedCard = it },
                             onOpenCard = onOpenItem
                         )
@@ -722,7 +897,9 @@ private fun ContinuousMultiRowCatalogGrid(
             }
 
             else -> {
+                val contGridRowKey = "cont_grid_$selectedRowIdFilter"
                 LazyVerticalGrid(
+                    state = contGridState,
                     columns = GridCells.Fixed(
                         if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
                     ),
@@ -734,13 +911,17 @@ private fun ContinuousMultiRowCatalogGrid(
                         top = 3.dp,
                         bottom = if (isTv) 20.dp else 88.dp
                     ),
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zuekoFocusRestorer()
+                        .focusGroup()
                 ) {
-                    items(gridItems, key = { "cont_grid_${it.rawCatalogType}_${it.effectiveId}" }) { item ->
+                    gridItemsIndexed(gridItems, key = { _, it -> "cont_grid_${it.rawCatalogType}_${it.effectiveId}" }) { idx, item ->
                         val badge = item.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
                             ?: item.year.takeIf { it.isNotBlank() }
                         TvAdaptiveCatalogPosterCard(
                             title = item.title,
+                            previewItem = item,
                             posterUrl = item.posterUrl.ifBlank { item.backdropUrl },
                             badgeText = badge,
                             topStartBadgeText = item.year.takeIf { it.isNotBlank() && item.rating.isNotBlank() }?.take(4),
@@ -748,7 +929,18 @@ private fun ContinuousMultiRowCatalogGrid(
                                 item.year.takeIf { it.isNotBlank() },
                                 item.genre.takeIf { it.isNotBlank() }
                             ).joinToString(" • ").ifBlank { item.mediaType.label },
-                            onClick = { onOpenItem(item) }
+                            modifier = Modifier.bindFocusMemoryItem(
+                                registry = focusRegistry,
+                                store = focusStore,
+                                screenKey = screenKey,
+                                rowKey = contGridRowKey,
+                                itemId = item.effectiveId,
+                                itemIndex = idx
+                            ),
+                            onClick = {
+                                focusStore?.recordFocusedItem(screenKey, contGridRowKey, item.effectiveId, idx)
+                                onOpenItem(item)
+                            }
                         )
                     }
                 }
@@ -812,6 +1004,8 @@ private fun CompactCatalogSearchBar(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun StreamingCatalogRowsView(
+    screenKey: String,
+    focusRegistry: com.zuekotv.app.ui.navigation.ScreenFocusRegistry,
     placeholder: String,
     showSearchField: Boolean,
     searchQuery: String,
@@ -828,13 +1022,20 @@ private fun StreamingCatalogRowsView(
     onGoToAddonSettings: () -> Unit
 ) {
     val dynAccent = LocalDynamicAccentColor.current
+    val focusStore = LocalNavigationFocusMemory.current
 
     val distinctAddonNames = remember(rows) {
         rows.filter { it.isAddonRow && it.addonName.isNotBlank() }
             .map { it.addonName }
             .distinct()
     }
-    var selectedAddonFilter by remember { mutableStateOf("") }
+    var selectedAddonFilter by remember(screenKey) {
+        mutableStateOf(focusStore?.getStringState("addon_rows_filter_$screenKey", "") ?: "")
+    }
+    LaunchedEffect(selectedAddonFilter) {
+        focusStore?.setStringState("addon_rows_filter_$screenKey", selectedAddonFilter)
+    }
+
     val filteredRows = remember(rows, onlyAddonsMode, selectedAddonFilter) {
         if (onlyAddonsMode && selectedAddonFilter.isNotBlank()) {
             rows.filter { it.addonName == selectedAddonFilter }
@@ -843,7 +1044,37 @@ private fun StreamingCatalogRowsView(
         }
     }
 
-    if (searchQuery.trim().length >= 2) {
+    val searchGridState = rememberPersistedLazyGridState("stream_rows_search_grid_$screenKey", focusStore)
+    val rowsVerticalState = rememberPersistedLazyListState(
+        "stream_rows_v_${screenKey}_$selectedAddonFilter",
+        focusStore
+    )
+
+    val inSearchMode = searchQuery.trim().length >= 2
+    LaunchScreenFocusRestoration(
+        screenKey = screenKey,
+        registry = focusRegistry,
+        store = focusStore,
+        verticalListState = if (!inSearchMode) rowsVerticalState else null,
+        verticalRowIndexResolver = if (!inSearchMode) {
+            { rKey ->
+                val baseIdx = filteredRows.indexOfFirst { it.rowId == rKey }
+                if (baseIdx < 0) -1
+                else baseIdx +
+                    (if (showSearchField) 1 else 0) +
+                    (if (onlyAddonsMode && distinctAddonNames.size > 1) 1 else 0)
+            }
+        } else null,
+        verticalGridState = if (inSearchMode) searchGridState else null,
+        gridItemIndexResolver = if (inSearchMode) {
+            { itemId, fallback ->
+                val found = searchResults.indexOfFirst { it.effectiveId == itemId }
+                if (found >= 0) found else fallback
+            }
+        } else null
+    )
+
+    if (inSearchMode) {
         Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
             if (showSearchField) {
                 CompactCatalogSearchBar(placeholder, searchQuery, onSearchChange, onStartVoiceDictation, dynAccent)
@@ -858,16 +1089,31 @@ private fun StreamingCatalogRowsView(
                 }
             } else {
                 LazyVerticalGrid(
+                    state = searchGridState,
                     columns = GridCells.Fixed(
                         if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
                     ),
                     horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 10.dp),
                     verticalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
                     contentPadding = PaddingValues(start = 4.dp, end = 4.dp, top = 3.dp, bottom = if (isTv) 20.dp else 88.dp),
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize().zuekoFocusRestorer().focusGroup()
                 ) {
-                    items(searchResults, key = { it.primaryMetaId }) { item ->
-                        CatalogRowPosterCard(item = item, onClick = { onOpenItem(item) })
+                    gridItemsIndexed(searchResults, key = { _, it -> it.primaryMetaId }) { idx, item ->
+                        CatalogRowPosterCard(
+                            item = item,
+                            modifier = Modifier.bindFocusMemoryItem(
+                                registry = focusRegistry,
+                                store = focusStore,
+                                screenKey = screenKey,
+                                rowKey = "addon_search_grid",
+                                itemId = item.effectiveId,
+                                itemIndex = idx
+                            ),
+                            onClick = {
+                                focusStore?.recordFocusedItem(screenKey, "addon_search_grid", item.effectiveId, idx)
+                                onOpenItem(item)
+                            }
+                        )
                     }
                 }
             }
@@ -876,7 +1122,11 @@ private fun StreamingCatalogRowsView(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        state = rowsVerticalState,
+        modifier = Modifier
+            .fillMaxSize()
+            .zuekoFocusRestorer()
+            .focusGroup(),
         verticalArrangement = Arrangement.spacedBy(
             if (isTv) TvVisualDensitySpec.TV_CATEGORY_ROW_SPACING_DP.dp else 14.dp
         ),
@@ -890,7 +1140,12 @@ private fun StreamingCatalogRowsView(
 
         if (onlyAddonsMode && distinctAddonNames.size > 1) {
             item(key = "addon_name_filter_strip") {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                val filterStripState = rememberPersistedLazyListState("addon_filter_strip_$screenKey", focusStore)
+                LazyRow(
+                    state = filterStripState,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.zuekoFocusRestorer().focusGroup()
+                ) {
                     item {
                         GlassFilterChip(
                             label = "Todos los Add-ons",
@@ -949,6 +1204,8 @@ private fun StreamingCatalogRowsView(
             }
         } else {
             items(filteredRows, key = { it.rowId }) { row ->
+                val rowListState = rememberPersistedLazyListState("addon_row_h_${screenKey}_${row.rowId}", focusStore)
+                RegisterRowListState(focusRegistry, row.rowId, rowListState)
                 val matchingAddon = remember(row.addonId, catalogAddons) {
                     catalogAddons.firstOrNull { it.id == row.addonId }
                 }
@@ -1000,29 +1257,65 @@ private fun StreamingCatalogRowsView(
                             )
                         }
                         if (matchingAddon != null) {
+                            val seeAllId = "see_all_${row.rowId}"
                             if (isTv) {
                                 TvSlimInlineHeaderPill(
                                     label = "Ver todo",
-                                    onClick = { onOpenAddonHub(matchingAddon) }
+                                    modifier = Modifier.bindFocusMemoryItem(
+                                        registry = focusRegistry,
+                                        store = focusStore,
+                                        screenKey = screenKey,
+                                        rowKey = row.rowId,
+                                        itemId = seeAllId,
+                                        itemIndex = -1
+                                    ),
+                                    onClick = {
+                                        focusStore?.recordFocusedItem(screenKey, row.rowId, seeAllId, -1)
+                                        onOpenAddonHub(matchingAddon)
+                                    }
                                 )
                             } else {
                                 GlassFilterChip(
                                     label = "Ver todo",
                                     selected = false,
-                                    onClick = { onOpenAddonHub(matchingAddon) }
+                                    modifier = Modifier.bindFocusMemoryItem(
+                                        registry = focusRegistry,
+                                        store = focusStore,
+                                        screenKey = screenKey,
+                                        rowKey = row.rowId,
+                                        itemId = seeAllId,
+                                        itemIndex = -1
+                                    ),
+                                    onClick = {
+                                        focusStore?.recordFocusedItem(screenKey, row.rowId, seeAllId, -1)
+                                        onOpenAddonHub(matchingAddon)
+                                    }
                                 )
                             }
                         }
                     }
                     LazyRow(
+                        state = rowListState,
                         horizontalArrangement = Arrangement.spacedBy(if (isTv) 8.dp else 12.dp),
-                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 3.dp)
+                        contentPadding = PaddingValues(horizontal = 4.dp, vertical = if (isTv) 0.dp else 3.dp),
+                        modifier = Modifier.zuekoFocusRestorer().focusGroup()
                     ) {
-                        items(row.items, key = { "${row.rowId}_${it.primaryMetaId}" }) { item ->
+                        itemsIndexed(row.items, key = { _, it -> "${row.rowId}_${it.primaryMetaId}" }) { idx, item ->
                             CatalogRowPosterCard(
                                 item = item,
                                 isCarouselItem = true,
-                                onClick = { onOpenItem(item) }
+                                modifier = Modifier.bindFocusMemoryItem(
+                                    registry = focusRegistry,
+                                    store = focusStore,
+                                    screenKey = screenKey,
+                                    rowKey = row.rowId,
+                                    itemId = item.effectiveId,
+                                    itemIndex = idx
+                                ),
+                                onClick = {
+                                    focusStore?.recordFocusedItem(screenKey, row.rowId, item.effectiveId, idx)
+                                    onOpenItem(item)
+                                }
                             )
                         }
                     }
@@ -1036,13 +1329,15 @@ private fun StreamingCatalogRowsView(
 private fun CatalogRowPosterCard(
     item: VodCatalogCardItem,
     isCarouselItem: Boolean = false,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val badge = item.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
         ?: item.year.takeIf { it.isNotBlank() }
 
     TvAdaptiveCatalogPosterCard(
         title = item.title,
+        previewItem = item,
         posterUrl = item.posterUrl.ifBlank { item.backdropUrl },
         badgeText = badge,
         topStartBadgeText = item.year.takeIf { it.isNotBlank() && item.rating.isNotBlank() }?.take(4),
@@ -1052,6 +1347,7 @@ private fun CatalogRowPosterCard(
         ).joinToString(" • ").ifBlank { item.mediaType.label },
         tvFixedWidth = if (isCarouselItem) TvVisualDensitySpec.TV_CAROUSEL_CARD_WIDTH_DP.dp else null,
         mobileFixedWidth = if (isCarouselItem) 132.dp else null,
+        modifier = modifier,
         onClick = onClick
     )
 }
@@ -1224,13 +1520,15 @@ internal fun PosterGridCard(
     posterUrl: String,
     badge: String?,
     subtitle: String,
-    onClick: () -> Unit
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     TvAdaptiveCatalogPosterCard(
         title = title,
         posterUrl = posterUrl,
         badgeText = badge,
         mobileSubtitle = subtitle,
+        modifier = modifier,
         onClick = onClick
     )
 }

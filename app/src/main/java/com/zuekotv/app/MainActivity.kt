@@ -549,9 +549,50 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
         viewModel.navigateTo(target)
     }
 
+    val blockingOverlayActive = fullscreenPlayerActive || showVodDetailModal || hasActiveModal
+    var prevBlockingOverlayActive by remember { mutableStateOf(blockingOverlayActive) }
+    var prevBlockingDestination by remember { mutableStateOf(destination) }
+    var prevHubAddonId by remember { mutableStateOf<Long?>(activeHubAddon?.id) }
+
+    LaunchedEffect(blockingOverlayActive, activeHubAddon?.id, destination) {
+        val resolveTargetKey: (Long?) -> String = { hubId ->
+            val m3uSub = viewModel.m3uExclusiveSubFilter.value
+            val deadView = viewModel.viewingDeadFolder.value
+            val hideDef = com.zuekotv.app.ui.screens.M3uFolderGroupingEngine.shouldHideDefaultPublicIptvRows(
+                subFilter = m3uSub,
+                userM3uSourceCount = viewModel.sources.value.size,
+                userLiveChannelCount = viewModel.liveChannels.value.size,
+                viewingDeadFolder = deadView
+            )
+            com.zuekotv.app.ui.navigation.NavigationScreenKeys.resolveActiveBaseScreenKey(
+                destination = destination,
+                cineProSubTab = viewModel.cineProSubTab.value,
+                m3uSubFilter = m3uSub,
+                viewingDeadFolder = deadView,
+                hideDefaultPublicIptvRows = hideDef,
+                activeM3uSeriesName = viewModel.activeSeriesGroup.value?.seriesName,
+                activeHubAddonId = hubId
+            )
+        }
+        val sameDest = prevBlockingDestination == destination
+        val overlayJustClosed = prevBlockingOverlayActive && !blockingOverlayActive && sameDest
+        val hubJustClosed = prevHubAddonId != null && activeHubAddon == null && !blockingOverlayActive && sameDest
+        if (overlayJustClosed) {
+            viewModel.focusMemoryStore.requestReturnFocusRestore(resolveTargetKey(activeHubAddon?.id))
+        } else if (hubJustClosed) {
+            viewModel.focusMemoryStore.requestReturnFocusRestore(resolveTargetKey(null))
+        }
+        prevBlockingOverlayActive = blockingOverlayActive
+        prevHubAddonId = activeHubAddon?.id
+        prevBlockingDestination = destination
+    }
+
     Box(modifier = Modifier.fillMaxSize().background(Color.Transparent)) {
     if (!fullscreenPlayerActive) {
-    CompositionLocalProvider(LocalFocusPreviewHost provides (if (isTv && previewDestination) focusPreviewHost else null)) {
+    CompositionLocalProvider(
+        LocalFocusPreviewHost provides (if (isTv && previewDestination) focusPreviewHost else null),
+        com.zuekotv.app.ui.navigation.LocalNavigationFocusMemory provides viewModel.focusMemoryStore
+    ) {
     Box(modifier = Modifier.fillMaxSize().background(Color.Transparent)) {
         // 4A. Base Layer (zIndex 0f): Isolated Dynamic Atmosphere Background (Included WebP / Custom Photo / Per-Style GPU Canvas)
         IsolatedAtmosphereBackground(

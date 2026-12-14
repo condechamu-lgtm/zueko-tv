@@ -91,6 +91,10 @@ import com.zuekotv.app.ui.components.GlassPanel
 import com.zuekotv.app.ui.components.MediaArtwork
 import com.zuekotv.app.ui.components.SaturnOrbitLoader
 import com.zuekotv.app.ui.components.ZuekoIcons
+import com.zuekotv.app.ui.navigation.LocalNavigationFocusMemory
+import com.zuekotv.app.ui.navigation.NavigationScreenKeys
+import com.zuekotv.app.ui.navigation.rememberPersistedLazyListState
+import com.zuekotv.app.ui.navigation.zuekoFocusRestorer
 import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoAmber
 import com.zuekotv.app.ui.theme.ZuekoCyan
@@ -160,6 +164,20 @@ fun LiveTvScreen(
     // v1.4.0 PRO: Image 5 Exclusive 3-Row Neon Spheres Hub (🇨🇴 TV Colombia + 🌎 TV Latina + ⭐ TV Premium)
     neonSpheresHubContent: (@Composable (searchQuery: String) -> Unit)? = null
 ) {
+    val focusStore = LocalNavigationFocusMemory.current
+    var prevM3uSeriesName by remember { mutableStateOf(activeM3uSeriesGroup?.seriesName) }
+    LaunchedEffect(activeM3uSeriesGroup?.seriesName) {
+        val currentName = activeM3uSeriesGroup?.seriesName
+        if (!prevM3uSeriesName.isNullOrBlank() && currentName.isNullOrBlank() &&
+            m3uSubFilter == M3uExclusiveSubFilter.SERIES_M3U
+        ) {
+            focusStore?.requestReturnFocusRestore(
+                NavigationScreenKeys.m3uAddedList(M3uExclusiveSubFilter.SERIES_M3U)
+            )
+        }
+        prevM3uSeriesName = currentName
+    }
+
     if (m3uSubFilter == M3uExclusiveSubFilter.SERIES_M3U && activeM3uSeriesGroup != null) {
         M3uSeriesEpisodesNeonSpheresView(
             group = activeM3uSeriesGroup,
@@ -179,10 +197,21 @@ fun LiveTvScreen(
     }
 
     val isTv = LocalIsTvDevice.current
+    val topSubTabsListState = rememberPersistedLazyListState("m3u_top_subtabs_h", focusStore)
 
     var showPlaylistManager by remember { mutableStateOf(false) }
-    var showM3uSearch by remember { mutableStateOf(false) }
-    var m3uSearchQuery by remember { mutableStateOf("") }
+    var showM3uSearch by remember {
+        mutableStateOf(focusStore?.getBooleanState("m3u_show_search", false) ?: false)
+    }
+    var m3uSearchQuery by remember {
+        mutableStateOf(focusStore?.getStringState("m3u_search_query", "") ?: "")
+    }
+    LaunchedEffect(showM3uSearch) {
+        focusStore?.setBooleanState("m3u_show_search", showM3uSearch)
+    }
+    LaunchedEffect(m3uSearchQuery) {
+        focusStore?.setStringState("m3u_search_query", m3uSearchQuery)
+    }
 
     val hideDefaultPublicIptvRows = remember(m3uSubFilter, m3uSources.size, channels.size, viewingDeadFolder) {
         M3uFolderGroupingEngine.shouldHideDefaultPublicIptvRows(
@@ -226,8 +255,10 @@ fun LiveTvScreen(
                 horizontalArrangement = Arrangement.spacedBy(5.dp)
             ) {
                 LazyRow(
+                    state = topSubTabsListState,
                     modifier = Modifier
                         .weight(1f)
+                        .zuekoFocusRestorer()
                         .focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(5.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -606,6 +637,7 @@ fun LiveTvScreen(
                     entries = movieSphereEntries,
                     searchQuery = m3uSearchQuery,
                     emptyMessage = "No hay películas VOD en tus listas M3U agregadas. Pulsa 'Añadir Lista M3U' para cargar tu lista.",
+                    tabStorageKey = NavigationScreenKeys.m3uAddedList(M3uExclusiveSubFilter.MOVIES_M3U),
                     onAddM3uList = onOpenAddM3uDialog,
                     onPrimaryAction = { entry ->
                         val movie = entry.mediaItem ?: return@M3uAddedListNeonSpheresView
@@ -625,6 +657,7 @@ fun LiveTvScreen(
                     entries = seriesSphereEntries,
                     searchQuery = m3uSearchQuery,
                     emptyMessage = "No hay series en tus listas M3U agregadas. Pulsa 'Añadir Lista M3U' para cargar tu lista.",
+                    tabStorageKey = NavigationScreenKeys.m3uAddedList(M3uExclusiveSubFilter.SERIES_M3U),
                     onAddM3uList = onOpenAddM3uDialog,
                     onPrimaryAction = { entry ->
                         entry.seriesGroup?.let { grp -> onOpenM3uSeriesGroup(grp) }
@@ -637,6 +670,7 @@ fun LiveTvScreen(
                     entries = favoriteSphereEntries,
                     searchQuery = m3uSearchQuery,
                     emptyMessage = "Aún no tienes canales ni películas M3U marcados como favoritos.",
+                    tabStorageKey = NavigationScreenKeys.m3uAddedList(M3uExclusiveSubFilter.FAVORITES_M3U),
                     onPrimaryAction = { entry ->
                         val item = entry.mediaItem ?: return@M3uAddedListNeonSpheresView
                         if (item.streamUrl.isNotBlank()) onPlayChannel(item) else onOpenM3uMovieDetail(item)
@@ -661,6 +695,10 @@ fun LiveTvScreen(
                             "Tu lista M3U activa no contiene canales de TV en Vivo (revisa Películas M3U o Series M3U, o añade otra lista M3U)."
                         },
                         inDeadFolder = viewingDeadFolder,
+                        tabStorageKey = NavigationScreenKeys.m3uAddedList(
+                            M3uExclusiveSubFilter.LIVE_TV,
+                            viewingDeadFolder
+                        ),
                         onAddM3uList = onOpenAddM3uDialog,
                         onPrimaryAction = { entry ->
                             entry.mediaItem?.let { ch -> onPlayChannel(ch) }

@@ -64,6 +64,16 @@ import com.zuekotv.app.ui.theme.LocalIsTvDevice
 import com.zuekotv.app.ui.theme.ZuekoAmber
 import com.zuekotv.app.ui.theme.ZuekoSky
 import com.zuekotv.app.ui.theme.ZuekoTextSecondary
+import androidx.compose.runtime.CompositionLocalProvider
+import com.zuekotv.app.ui.navigation.LaunchScreenFocusRestoration
+import com.zuekotv.app.ui.navigation.LocalNavigationFocusMemory
+import com.zuekotv.app.ui.navigation.LocalScreenFocusRegistry
+import com.zuekotv.app.ui.navigation.NavigationScreenKeys
+import com.zuekotv.app.ui.navigation.bindFocusMemoryItem
+import com.zuekotv.app.ui.navigation.rememberPersistedLazyGridState
+import com.zuekotv.app.ui.navigation.rememberPersistedLazyListState
+import com.zuekotv.app.ui.navigation.rememberScreenFocusRegistry
+import com.zuekotv.app.ui.navigation.zuekoFocusRestorer
 import com.zuekotv.app.util.ZuekoTasteEngine
 import kotlinx.coroutines.delay
 
@@ -92,13 +102,31 @@ fun MoviesCleanGridScreen(
     modifier: Modifier = Modifier
 ) {
     val isTv = LocalIsTvDevice.current
-    var activeFilter by rememberSaveable { mutableStateOf(MoviesGridFilterChip.RECENT_RELEASES) }
-    var useFluidWavesMode by rememberSaveable { mutableStateOf(true) }
-    val firstCardFocus = remember { FocusRequester() }
+    val focusStore = LocalNavigationFocusMemory.current
+    val screenKey = NavigationScreenKeys.MOVIES_CLEAN
+    val focusRegistry = rememberScreenFocusRegistry(screenKey)
 
+    var activeFilter by remember {
+        val savedName = focusStore?.getStringState(
+            "movies_clean_active_filter",
+            MoviesGridFilterChip.RECENT_RELEASES.name
+        ).orEmpty()
+        val resolved = MoviesGridFilterChip.entries.firstOrNull { it.name == savedName }
+            ?: MoviesGridFilterChip.RECENT_RELEASES
+        mutableStateOf(resolved)
+    }
+    var useFluidWavesMode by remember {
+        mutableStateOf(focusStore?.getBooleanState("movies_clean_fluid_waves", true) ?: true)
+    }
     LaunchedEffect(activeFilter) {
+        focusStore?.setStringState("movies_clean_active_filter", activeFilter.name)
         onFilterSelected(activeFilter)
     }
+    LaunchedEffect(useFluidWavesMode) {
+        focusStore?.setBooleanState("movies_clean_fluid_waves", useFluidWavesMode)
+    }
+
+    val firstCardFocus = remember { FocusRequester() }
 
     val pureRows = remember(movieCatalogRows) {
         com.zuekotv.app.util.StremioM3uSeparationGuard.enforcePureStremioRows(movieCatalogRows)
@@ -166,8 +194,10 @@ fun MoviesCleanGridScreen(
         upcomingReleases.associateBy { it.id }
     }
 
-    var focusedMovieCard by remember(filteredItems.firstOrNull()?.effectiveId) {
-        mutableStateOf(filteredItems.firstOrNull())
+    var focusedMovieCard by remember(activeFilter, filteredItems.firstOrNull()?.effectiveId) {
+        val lastId = focusStore?.getLastFocus(screenKey)?.itemId.orEmpty()
+        val matched = if (lastId.isNotBlank()) filteredItems.firstOrNull { it.effectiveId == lastId } else null
+        mutableStateOf(matched ?: filteredItems.firstOrNull())
     }
 
     val waveRows = remember(activeFilter, pureRows, filteredItems) {
@@ -199,8 +229,20 @@ fun MoviesCleanGridScreen(
         }
     }
 
+    val filterChipsListState = rememberPersistedLazyListState("movies_clean_h_chips", focusStore)
+    val wavesVerticalListState = rememberPersistedLazyListState(
+        "movies_clean_v_waves_${activeFilter.name}",
+        focusStore
+    )
+    val cleanGridState = rememberPersistedLazyGridState(
+        "movies_clean_grid_${activeFilter.name}",
+        focusStore
+    )
+
     LaunchedEffect(activeFilter, filteredItems.isNotEmpty(), useFluidWavesMode) {
-        if (isTv && !useFluidWavesMode && filteredItems.isNotEmpty()) {
+        if (isTv && !useFluidWavesMode && filteredItems.isNotEmpty() &&
+            focusStore?.getLastFocus(screenKey) == null
+        ) {
             delay(80L)
             runCatching { firstCardFocus.requestFocus() }
         }
@@ -215,6 +257,29 @@ fun MoviesCleanGridScreen(
         }
     }
 
+    val heroTarget = focusedMovieCard ?: filteredItems.firstOrNull()
+
+    LaunchScreenFocusRestoration(
+        screenKey = screenKey,
+        registry = focusRegistry,
+        store = focusStore,
+        verticalListState = if (useFluidWavesMode) wavesVerticalListState else null,
+        verticalRowIndexResolver = if (useFluidWavesMode) {
+            { rKey ->
+                val rowIdx = waveRows.indexOfFirst { "mov_fluid_wave_${it.rowId}" == rKey }
+                if (rowIdx < 0) -1 else rowIdx + (if (heroTarget != null) 1 else 0)
+            }
+        } else null,
+        verticalGridState = if (!useFluidWavesMode) cleanGridState else null,
+        gridItemIndexResolver = if (!useFluidWavesMode) {
+            { itemId, fallback ->
+                val found = filteredItems.indexOfFirst { it.effectiveId == itemId }
+                if (found >= 0) found else fallback
+            }
+        } else null
+    )
+
+    CompositionLocalProvider(LocalScreenFocusRegistry provides focusRegistry) {
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -233,8 +298,10 @@ fun MoviesCleanGridScreen(
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             LazyRow(
+                state = filterChipsListState,
                 modifier = Modifier
                     .weight(1f)
+                    .zuekoFocusRestorer()
                     .focusGroup(),
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -299,16 +366,18 @@ fun MoviesCleanGridScreen(
                 }
             }
         } else if (useFluidWavesMode) {
-            val heroTarget = focusedMovieCard ?: filteredItems.firstOrNull()
             val heroInWatchlist = remember(heroTarget?.effectiveId, vodWatchlist) {
                 val id = heroTarget?.imdbId?.ifBlank { heroTarget.effectiveId }.orEmpty()
                 id.isNotBlank() && vodWatchlist.any { it.imdbId == id }
             }
 
             LazyColumn(
+                state = wavesVerticalListState,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth(),
+                    .fillMaxWidth()
+                    .zuekoFocusRestorer()
+                    .focusGroup(),
                 contentPadding = PaddingValues(
                     start = 4.dp,
                     end = 4.dp,
@@ -346,19 +415,23 @@ fun MoviesCleanGridScreen(
                         items = row.items,
                         rowIndex = rowIdx,
                         isTv = isTv,
+                        rowKey = "mov_fluid_wave_${row.rowId}",
                         onFocusedCard = { focusedMovieCard = it },
                         onOpenCard = openCardOrUpcoming
                     )
                 }
             }
         } else {
+            val gridRowKey = "movies_grid_${activeFilter.name}"
             LazyVerticalGrid(
+                state = cleanGridState,
                 columns = GridCells.Fixed(
                     if (isTv) TvVisualDensitySpec.TV_GRID_COLUMNS else TvVisualDensitySpec.MOBILE_GRID_COLUMNS
                 ),
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxWidth()
+                    .zuekoFocusRestorer()
                     .focusGroup(),
                 contentPadding = PaddingValues(
                     start = 4.dp,
@@ -397,12 +470,25 @@ fun MoviesCleanGridScreen(
                             card.year.takeIf { it.isNotBlank() },
                             card.genre.takeIf { it.isNotBlank() }
                         ).joinToString(" • ").ifBlank { "Cine" },
-                        modifier = if (index == 0) Modifier.focusRequester(firstCardFocus) else Modifier,
-                        onClick = { openCardOrUpcoming(card) }
+                        modifier = Modifier
+                            .then(if (index == 0) Modifier.focusRequester(firstCardFocus) else Modifier)
+                            .bindFocusMemoryItem(
+                                registry = focusRegistry,
+                                store = focusStore,
+                                screenKey = screenKey,
+                                rowKey = gridRowKey,
+                                itemId = card.effectiveId,
+                                itemIndex = index
+                            ),
+                        onClick = {
+                            focusStore?.recordFocusedItem(screenKey, gridRowKey, card.effectiveId, index)
+                            openCardOrUpcoming(card)
+                        }
                     )
                 }
             }
         }
     }
+    } // CompositionLocalProvider(LocalScreenFocusRegistry)
 }
 

@@ -122,6 +122,14 @@ import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
 import androidx.compose.ui.input.key.onPreviewKeyEvent
 import androidx.compose.ui.input.key.type
+import com.zuekotv.app.ui.navigation.LaunchScreenFocusRestoration
+import com.zuekotv.app.ui.navigation.LocalNavigationFocusMemory
+import com.zuekotv.app.ui.navigation.NavigationScreenKeys
+import com.zuekotv.app.ui.navigation.bindFocusMemoryItem
+import com.zuekotv.app.ui.navigation.rememberPersistedLazyGridState
+import com.zuekotv.app.ui.navigation.rememberPersistedLazyListState
+import com.zuekotv.app.ui.navigation.rememberScreenFocusRegistry
+import com.zuekotv.app.ui.navigation.zuekoFocusRestorer
 import kotlinx.coroutines.launch
 
 /**
@@ -155,12 +163,20 @@ fun AddonHubScreenModal(
     onConfigureAddon: (VodAddonEntity) -> Unit,
     onDismiss: () -> Unit
 ) {
-    BackHandler(onBack = onDismiss)
+    val focusStore = LocalNavigationFocusMemory.current
+    val screenKey = NavigationScreenKeys.addonHub(addon.id)
+    val focusRegistry = rememberScreenFocusRegistry(screenKey)
+    val dismissAndClearHubFocus: () -> Unit = {
+        focusStore?.clearFocus(screenKey)
+        onDismiss()
+    }
+    BackHandler(onBack = dismissAndClearHubFocus)
 
     val isTv = LocalIsTvDevice.current
     val dynAccent = LocalDynamicAccentColor.current
-    val gridState = rememberLazyGridState()
-    val chipsState = rememberLazyListState()
+    val specFilterTag = "${selectedSpec?.rawType.orEmpty()}_${selectedSpec?.id.orEmpty()}_$selectedFilterOption"
+    val gridState = rememberPersistedLazyGridState("addon_hub_grid_${addon.id}_$specFilterTag", focusStore)
+    val chipsState = rememberPersistedLazyListState("addon_hub_chips_${addon.id}", focusStore)
     val scope = rememberCoroutineScope()
     val backFocusRequester = remember { FocusRequester() }
     val selectedChipRequester = remember { FocusRequester() }
@@ -172,18 +188,29 @@ fun AddonHubScreenModal(
     val latestOnLoadMore by rememberUpdatedState(onLoadMore)
     val latestItemsCount by rememberUpdatedState(items.size)
 
+    LaunchScreenFocusRestoration(
+        screenKey = screenKey,
+        registry = focusRegistry,
+        store = focusStore,
+        verticalGridState = gridState,
+        gridItemIndexResolver = { itemId, fallback ->
+            val found = items.indexOfFirst { it.effectiveId == itemId }
+            if (found >= 0) found else fallback
+        }
+    )
+
     LaunchedEffect(addon.id) {
-        if (isTv) {
+        if (isTv && focusStore?.getLastFocus(screenKey) == null) {
             delay(70L)
             runCatching { backFocusRequester.requestFocus() }
         }
     }
 
-    // New catalog / filter -> grid restarts at the top and the selected chip is scrolled into view
-    LaunchedEffect(selectedSpec?.rawType, selectedSpec?.id, selectedFilterOption) {
-        runCatching { gridState.scrollToItem(0) }
+    LaunchedEffect(selectedSpec?.rawType, selectedSpec?.id) {
         val chipIdx = catalogSpecs.indexOfFirst { it.id == selectedSpec?.id && it.rawType == selectedSpec?.rawType }
-        if (chipIdx > 0) runCatching { chipsState.scrollToItem(chipIdx) }
+        if (chipIdx > 0 && !chipsState.layoutInfo.visibleItemsInfo.any { it.index == chipIdx }) {
+            runCatching { chipsState.scrollToItem(chipIdx) }
+        }
     }
 
     val shouldTriggerPagination by remember {
@@ -263,7 +290,7 @@ fun AddonHubScreenModal(
                         text = "Volver",
                         icon = Icons.AutoMirrored.Filled.ArrowBack,
                         contentPadding = PaddingValues(horizontal = 11.dp, vertical = if (isTv) 5.dp else 8.dp),
-                        onClick = onDismiss,
+                        onClick = dismissAndClearHubFocus,
                         modifier = Modifier.focusRequester(backFocusRequester)
                     )
                     MediaArtwork(
@@ -312,6 +339,7 @@ fun AddonHubScreenModal(
                                 false
                             }
                         }
+                        .zuekoFocusRestorer()
                         .focusGroup(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -413,6 +441,7 @@ fun AddonHubScreenModal(
 
                 else -> {
                     val centeredSpec = remember { CenteredFocusBringIntoViewSpec() }
+                    val hubGridRowKey = "hub_grid_$specFilterTag"
                     CompositionLocalProvider(
                         LocalBringIntoViewSpec provides if (isTv) centeredSpec else LocalBringIntoViewSpec.current
                     ) {
@@ -425,6 +454,7 @@ fun AddonHubScreenModal(
                             modifier = Modifier
                                 .weight(1f)
                                 .fillMaxSize()
+                                .zuekoFocusRestorer()
                                 .focusGroup()
                         ) {
                             itemsIndexed(items, key = { _, it -> "${it.rawCatalogType}_${it.primaryMetaId}" }) { index, item ->
@@ -432,9 +462,20 @@ fun AddonHubScreenModal(
                                 var wasCardFocused by remember { mutableStateOf(false) }
                                 AddonHubPosterCard(
                                     item = item,
-                                    onClick = { onOpenItem(item) },
+                                    onClick = {
+                                        focusStore?.recordFocusedItem(screenKey, hubGridRowKey, item.effectiveId, index)
+                                        onOpenItem(item)
+                                    },
                                     modifier = Modifier
                                         .then(if (index == 0) Modifier.focusRequester(firstCardRequester) else Modifier)
+                                        .bindFocusMemoryItem(
+                                            registry = focusRegistry,
+                                            store = focusStore,
+                                            screenKey = screenKey,
+                                            rowKey = hubGridRowKey,
+                                            itemId = item.effectiveId,
+                                            itemIndex = index
+                                        )
                                         .bringIntoViewRequester(bringIntoViewRequester)
                                         .onPreviewKeyEvent { ev ->
                                             if (ev.type == KeyEventType.KeyDown && ev.key == Key.DirectionUp && index < gridColumns) {

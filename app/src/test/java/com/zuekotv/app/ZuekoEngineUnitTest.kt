@@ -1347,8 +1347,8 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(25, BuildConfig.VERSION_CODE)
-        assertEquals("1.4.5", BuildConfig.VERSION_NAME)
+        assertEquals(26, BuildConfig.VERSION_CODE)
+        assertEquals("1.4.6", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
             ?: java.io.File("app/signing/zueko-fixed.jks")
@@ -3264,6 +3264,118 @@ class ZuekoEngineUnitTest {
         assertTrue(manifestXml.contains("android:windowSoftInputMode=\"adjustPan\""))
         assertFalse(manifestXml.contains("adjustResize"))
     }
+
+    @Test
+    fun v146_navigationFocusMemoryStore_preservesVerticalHorizontalScroll_m3uGroupTitleFolder_andSeriesSeasons() {
+        val store = com.zuekotv.app.ui.navigation.NavigationFocusMemoryStore()
+
+        // 1. Vertical and horizontal LazyList / LazyGrid scroll persistence across player unmounts
+        store.saveScrollPosition("home_v_main", firstVisibleItemIndex = 7, firstVisibleItemScrollOffset = 148)
+        store.saveScrollPosition("home_h_slot_cinemeta_top", firstVisibleItemIndex = 19, firstVisibleItemScrollOffset = 64)
+        store.saveScrollPosition("movies_clean_grid_RECENT_RELEASES", firstVisibleItemIndex = 42, firstVisibleItemScrollOffset = 18)
+
+        assertEquals(7, store.getScrollPosition("home_v_main").firstVisibleItemIndex)
+        assertEquals(148, store.getScrollPosition("home_v_main").firstVisibleItemScrollOffset)
+        assertEquals(19, store.getScrollPosition("home_h_slot_cinemeta_top").firstVisibleItemIndex)
+        assertEquals(64, store.getScrollPosition("home_h_slot_cinemeta_top").firstVisibleItemScrollOffset)
+        assertEquals(42, store.getScrollPosition("movies_clean_grid_RECENT_RELEASES").firstVisibleItemIndex)
+        assertEquals(0, store.getScrollPosition("unvisited_list").firstVisibleItemIndex)
+
+        // 2. M3U `group-title` folder selection never resets to "Todas" on player close or transient empty hydration
+        val moviesM3uKey = com.zuekotv.app.ui.navigation.NavigationScreenKeys.m3uAddedList(
+            com.zuekotv.app.data.model.M3uExclusiveSubFilter.MOVIES_M3U
+        )
+        val liveM3uKey = com.zuekotv.app.ui.navigation.NavigationScreenKeys.m3uAddedList(
+            com.zuekotv.app.data.model.M3uExclusiveSubFilter.LIVE_TV
+        )
+        assertEquals(com.zuekotv.app.ui.screens.M3uFolderGroupingEngine.ALL_FOLDERS_CHIP, store.getSelectedM3uFolder(moviesM3uKey))
+
+        store.setSelectedM3uFolder(moviesM3uKey, "Películas 2026 4K")
+        store.setSelectedM3uFolder(liveM3uKey, "Deportes Colombia")
+
+        // Transient empty chips while Room flow hydrates must NOT wipe the saved folder
+        assertEquals("Películas 2026 4K", store.resolveActiveM3uFolder(moviesM3uKey, emptyList()))
+
+        val populatedChips = listOf(
+            "Todas" to 520,
+            "Estrenos 2025" to 210,
+            "Películas 2026 4K" to 310
+        )
+        assertEquals("Películas 2026 4K", store.resolveActiveM3uFolder(moviesM3uKey, populatedChips))
+        assertEquals("Deportes Colombia", store.getSelectedM3uFolder(liveM3uKey))
+
+        // If a playlist was deleted and that folder no longer exists in populated chips, falls back cleanly to "Todas"
+        val reducedChips = listOf("Todas" to 210, "Estrenos 2025" to 210)
+        assertEquals("Todas", store.resolveActiveM3uFolder(moviesM3uKey, reducedChips))
+
+        // 3. M3U Series season & Infinite Orbit step persistence
+        val seriesEpKey = com.zuekotv.app.ui.navigation.NavigationScreenKeys.m3uSeriesEpisodes("Dark")
+        store.setSelectedSeriesSeason(seriesEpKey, 3)
+        assertEquals(3, store.resolveSelectedSeriesSeason(seriesEpKey, listOf(1, 2, 3)))
+
+        store.setOrbitStep("home_orbit", -34)
+        assertEquals(-34, store.getOrbitStep("home_orbit"))
+    }
+
+    @Test
+    fun v146_dpadFocusRestorationTicket_restoresExactLastFocusedItemAndRow_acrossInicioStremioAndM3u() {
+        val store = com.zuekotv.app.ui.navigation.NavigationFocusMemoryStore()
+        val homeKey = com.zuekotv.app.ui.navigation.NavigationScreenKeys.HOME
+        val seriesM3uKey = com.zuekotv.app.ui.navigation.NavigationScreenKeys.m3uAddedList(
+            com.zuekotv.app.data.model.M3uExclusiveSubFilter.SERIES_M3U
+        )
+        val darkEpisodesKey = com.zuekotv.app.ui.navigation.NavigationScreenKeys.m3uSeriesEpisodes("Dark")
+
+        // User focuses card #14 in an Inicio Stremio catalog row and opens VOD detail / player
+        store.recordFocusedItem(
+            screenKey = homeKey,
+            rowKey = "home_row_1_movie_top",
+            itemId = "tt15239678",
+            itemIndex = 14
+        )
+        val ticket1 = store.requestReturnFocusRestore(targetScreenKey = homeKey)
+        assertTrue(ticket1 > 0L)
+
+        // Wrong screen cannot steal the pending ticket intended for Inicio
+        assertEquals(null, store.consumePendingFocusRestore(seriesM3uKey, ticket1))
+
+        // Inicio consumes the ticket once and gets the exact row + itemId + index
+        val restoredHome = store.consumePendingFocusRestore(homeKey, ticket1)
+        assertTrue(restoredHome != null)
+        assertEquals("home_row_1_movie_top", restoredHome!!.rowKey)
+        assertEquals("tt15239678", restoredHome.itemId)
+        assertEquals(14, restoredHome.itemIndex)
+
+        // Re-evaluating the same ticket on recomposition is a no-op (never steals D-Pad focus twice)
+        assertEquals(null, store.consumePendingFocusRestore(homeKey, ticket1))
+
+        // Two-level Back stack in Series M3U: ExoPlayer -> Episode T2E5 -> Folder "Netflix" Series "Dark"
+        store.recordFocusedItem(seriesM3uKey, "m3u_sphere_folder_Netflix", "series_grp_dark", 8)
+        store.recordFocusedItem(darkEpisodesKey, "m3u_ep_row_Temporada 2", "m3u_ep_dark_s2e5", 4)
+
+        // Back #1: Closing ExoPlayer restores Episode T2E5 inside M3uSeriesEpisodesNeonSpheresView
+        val activeDuringEp = com.zuekotv.app.ui.navigation.NavigationScreenKeys.resolveActiveBaseScreenKey(
+            destination = com.zuekotv.app.ui.viewmodel.AppDestination.LIVE_TV,
+            cineProSubTab = com.zuekotv.app.data.model.CineProSubTab.SEMANA_ZUEKO,
+            m3uSubFilter = com.zuekotv.app.data.model.M3uExclusiveSubFilter.SERIES_M3U,
+            viewingDeadFolder = false,
+            hideDefaultPublicIptvRows = true,
+            activeM3uSeriesName = "Dark"
+        )
+        assertEquals(darkEpisodesKey, activeDuringEp)
+        val ticketEp = store.requestReturnFocusRestore(activeDuringEp)
+        val restoredEp = store.consumePendingFocusRestore(darkEpisodesKey, ticketEp)
+        assertEquals("m3u_ep_dark_s2e5", restoredEp?.itemId)
+        assertEquals(4, restoredEp?.itemIndex)
+
+        // Back #2: Closing M3uSeriesEpisodesNeonSpheresView restores Series "Dark" in folder "Netflix"
+        val ticketSeriesFolder = store.requestReturnFocusRestore(seriesM3uKey)
+        val restoredSeries = store.consumePendingFocusRestore(seriesM3uKey, ticketSeriesFolder)
+        assertEquals("m3u_sphere_folder_Netflix", restoredSeries?.rowKey)
+        assertEquals("series_grp_dark", restoredSeries?.itemId)
+        assertEquals(8, restoredSeries?.itemIndex)
+    }
 }
+
 
 

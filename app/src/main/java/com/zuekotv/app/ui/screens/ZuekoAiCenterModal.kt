@@ -146,17 +146,6 @@ fun ZuekoAiCenterModal(
     val primaryFocus = remember { FocusRequester() }
     var ramSampleTick by remember { mutableIntStateOf(0) }
 
-    val (usedRamMb, totalRamMb) = remember(ramSampleTick) {
-        runCatching {
-            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-            val mi = ActivityManager.MemoryInfo()
-            am?.getMemoryInfo(mi)
-            val total = (mi.totalMem / (1024L * 1024L)).coerceAtLeast(1L)
-            val used = ((mi.totalMem - mi.availMem) / (1024L * 1024L)).coerceAtLeast(1L)
-            used to total
-        }.getOrDefault(0L to 0L)
-    }
-
     LaunchedEffect(activeSection) {
         if (activeSection == ZuekoAiCenterSection.DOCTOR_AI) {
             onRefreshLastCrash()
@@ -501,18 +490,6 @@ fun ZuekoAiCenterModal(
 
                     ZuekoAiCenterSection.DOCTOR_AI -> {
                         val activeAddons = vodAddons.count { it.isEnabled }
-                        var cacheStats by remember {
-                            mutableStateOf(com.zuekotv.app.util.SmartCacheUsageSnapshot())
-                        }
-                        LaunchedEffect(torrentCacheBytes, ramSampleTick) {
-                            if (ramSampleTick > 0) {
-                                kotlinx.coroutines.delay(450L)
-                            }
-                            cacheStats = com.zuekotv.app.util.SmartCacheCleaner.measureUsage(
-                                context = context,
-                                reportedTorrentBytes = torrentCacheBytes
-                            )
-                        }
                         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -528,17 +505,12 @@ fun ZuekoAiCenterModal(
                                     value = "$iptvActiveChannelsCount canales • $iptvDeadCachedUrlsCount en caché 6h",
                                     accent = ZuekoCyan
                                 )
-                                DoctorMetricPill(
-                                    title = "Caché Imágenes (Coil) y Torrents",
-                                    value = "Coil: ${cacheStats.coilImageCacheMbText} • Torrents: ${cacheStats.torrentBufferMbText}",
-                                    accent = ZuekoEmerald
-                                )
-                                DoctorMetricPill(
-                                    title = "Memoria RAM",
-                                    value = "${usedRamMb} / ${totalRamMb} MB",
-                                    accent = ZuekoSky
-                                )
                             }
+
+                            com.zuekotv.app.ui.components.IsolatedDoctorLiveMetricsSummary(
+                                reportedTorrentBytes = torrentCacheBytes,
+                                refreshTick = ramSampleTick
+                            )
 
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(8.dp),

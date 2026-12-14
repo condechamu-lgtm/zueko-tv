@@ -1347,8 +1347,8 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(24, BuildConfig.VERSION_CODE)
-        assertEquals("1.4.4", BuildConfig.VERSION_NAME)
+        assertEquals(25, BuildConfig.VERSION_CODE)
+        assertEquals("1.4.5", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
             ?: java.io.File("app/signing/zueko-fixed.jks")
@@ -3215,10 +3215,10 @@ class ZuekoEngineUnitTest {
         assertEquals(1.02f, spec.FOCUS_SCALE_GPU, 0.0001f)
         assertEquals(1.0f, spec.UNFOCUSED_SCALE_GPU, 0.0001f)
         assertEquals(24, spec.CONTENT_PADDING_DP)
+        assertEquals(2, spec.borderWidthDpForState(isFocused = false))
         assertEquals(
             spec.borderWidthDpForState(isFocused = false),
-            spec.borderWidthDpForState(isFocused = true),
-            0.0001f
+            spec.borderWidthDpForState(isFocused = true)
         )
 
         // BringIntoViewRequester fires strictly on false -> true focus transition
@@ -3226,6 +3226,43 @@ class ZuekoEngineUnitTest {
         assertFalse(spec.shouldTriggerBringIntoView(wasFocused = true, isNowFocused = true))
         assertFalse(spec.shouldTriggerBringIntoView(wasFocused = false, isNowFocused = false))
         assertFalse(spec.shouldTriggerBringIntoView(wasFocused = true, isNowFocused = false))
+    }
+
+    @Test
+    fun v145_zeroSubPixelVibration_isolatedCpuRamTelemetry_adjustPan_andIntegerBorders() {
+        // 1. Static 1.0f firm cards on Android TV (zero sub-pixel scale oscillation) + integer 2.dp borders
+        val spec = com.zuekotv.app.ui.screens.SettingsFocusSpec
+        assertEquals(2, spec.FIXED_BORDER_DP)
+        assertEquals(1.0f, spec.targetFocusScale(isTv = true, isFocused = true), 0.0001f)
+        assertEquals(1.0f, spec.targetFocusScale(isTv = true, isFocused = false), 0.0001f)
+        assertEquals(1.02f, spec.targetFocusScale(isTv = false, isFocused = true), 0.0001f)
+
+        // 2. Isolated CPU / RAM / Cache / Torrents telemetry sampler & compact formatting
+        val sampler = com.zuekotv.app.ui.components.SystemLiveTelemetrySampler
+        assertEquals(0, sampler.computeNormalizedCpuPercent(deltaCpuMs = 0L, deltaWallMs = 1000L, coreCount = 4))
+        assertEquals(25, sampler.computeNormalizedCpuPercent(deltaCpuMs = 1000L, deltaWallMs = 1000L, coreCount = 4))
+        assertEquals(100, sampler.computeNormalizedCpuPercent(deltaCpuMs = 9000L, deltaWallMs = 1000L, coreCount = 4))
+
+        val snap = com.zuekotv.app.ui.components.IsolatedTelemetrySnapshot(
+            availRamMb = 920L,
+            totalRamMb = 2048L,
+            freeDiskMb = 4120L,
+            cpuUsagePercent = 12,
+            coilCacheMbText = "14.2 MB",
+            torrentBufferMbText = "0.0 MB"
+        )
+        assertEquals(
+            "RAM libre: 920/2048 MB • CPU: 12% • Caché: 14.2 MB • Torrents: 0.0 MB",
+            snap.formatCompactLine()
+        )
+
+        // 3. AndroidManifest.xml MainActivity must use adjustPan (never adjustResize) so TV keyboard never bounces layout
+        val manifestFile = java.io.File("src/main/AndroidManifest.xml").takeIf { it.exists() }
+            ?: java.io.File("app/src/main/AndroidManifest.xml")
+        assertTrue(manifestFile.exists())
+        val manifestXml = manifestFile.readText(Charsets.UTF_8)
+        assertTrue(manifestXml.contains("android:windowSoftInputMode=\"adjustPan\""))
+        assertFalse(manifestXml.contains("adjustResize"))
     }
 }
 

@@ -3280,7 +3280,7 @@ private fun MultiviewSlot(
         modifier = modifier
             .clip(shape)
             .background(Color(0xFF090D1A))
-            .border(width = if (isActiveAudio) 2.5.dp else 1.dp, color = borderColor, shape = shape)
+            .border(width = 2.dp, color = borderColor, shape = shape)
             .clickable { onSelectAudio() },
         contentAlignment = Alignment.Center
     ) {

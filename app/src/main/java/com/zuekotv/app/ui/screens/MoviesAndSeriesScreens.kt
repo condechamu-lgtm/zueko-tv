@@ -977,7 +977,7 @@ private fun StreamingCatalogRowsView(
                                     modifier = Modifier
                                         .clip(RoundedCornerShape(5.dp))
                                         .background(ZuekoViolet.copy(alpha = 0.24f))
-                                        .border(0.8.dp, ZuekoViolet.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
+                                        .border(1.dp, ZuekoViolet.copy(alpha = 0.7f), RoundedCornerShape(5.dp))
                                         .padding(horizontal = 5.dp, vertical = 1.dp)
                                 ) {
                                     Text(

@@ -161,8 +161,9 @@ import kotlin.math.roundToInt
  * - BringIntoViewRequester triggered strictly on false -> true transition of focusState.isFocused.
  */
 object SettingsFocusSpec {
-    const val FIXED_BORDER_DP: Float = 1.5f
+    const val FIXED_BORDER_DP: Int = 2
     const val FOCUS_SCALE_GPU: Float = 1.02f
+    const val TV_STATIC_SCALE_GPU: Float = 1.0f
     const val UNFOCUSED_SCALE_GPU: Float = 1.0f
     const val CONTENT_PADDING_DP: Int = 24
 
@@ -170,8 +171,13 @@ object SettingsFocusSpec {
         return !wasFocused && isNowFocused
     }
 
-    fun borderWidthDpForState(@Suppress("UNUSED_PARAMETER") isFocused: Boolean): Float {
+    fun borderWidthDpForState(@Suppress("UNUSED_PARAMETER") isFocused: Boolean): Int {
         return FIXED_BORDER_DP
+    }
+
+    fun targetFocusScale(isTv: Boolean, isFocused: Boolean): Float {
+        if (isTv || !isFocused) return TV_STATIC_SCALE_GPU
+        return FOCUS_SCALE_GPU
     }
 }
 
@@ -183,15 +189,24 @@ private fun Modifier.settingsGpuFocus(
     enableBringIntoView: Boolean = true,
     onFocusStateChanged: (Boolean) -> Unit
 ): Modifier {
+    val isTv = LocalIsTvDevice.current
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
     var wasFocused by remember { mutableStateOf(false) }
 
-    val scale by animateFloatAsState(
-        targetValue = if (wasFocused && enabled) focusScale else SettingsFocusSpec.UNFOCUSED_SCALE_GPU,
-        animationSpec = tween(durationMillis = 120),
-        label = "settings_gpu_focus_scale"
-    )
+    val scaleMod = if (isTv) {
+        Modifier
+    } else {
+        val scale by animateFloatAsState(
+            targetValue = if (wasFocused && enabled) focusScale else SettingsFocusSpec.UNFOCUSED_SCALE_GPU,
+            animationSpec = tween(durationMillis = 120),
+            label = "settings_gpu_focus_scale"
+        )
+        Modifier.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+    }
 
     val relocationMod = if (enableBringIntoView) {
         Modifier.bringIntoViewRequester(bringIntoViewRequester)
@@ -217,10 +232,7 @@ private fun Modifier.settingsGpuFocus(
                 onFocusStateChanged(nowFocused)
             }
         }
-        .graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
+        .then(scaleMod)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -2288,76 +2300,18 @@ fun SettingsScreen(
 
 @Composable
 private fun SettingsHeaderClockLeaf() {
-    val context = LocalContext.current
-    var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            nowMs = System.currentTimeMillis()
-            val waitMs = (60_000L - (nowMs % 60_000L)).coerceIn(1_000L, 60_000L)
-            delay(waitMs)
-        }
-    }
-
-    val is24Hour = DateFormat.is24HourFormat(context)
-    val esLocale = remember { Locale("es", "ES") }
-    val timeText = remember(nowMs / 60_000L, is24Hour) {
-        val pattern = if (is24Hour) "HH:mm" else "h:mm a"
-        SimpleDateFormat(pattern, esLocale).format(Date(nowMs))
-    }
-
-    Box(
-        modifier = Modifier
-            .height(22.dp)
-            .clip(RoundedCornerShape(50))
-            .background(Color(0x880B1022))
-            .border(1.dp, ZuekoSky.copy(alpha = 0.40f), RoundedCornerShape(50))
-            .padding(horizontal = 8.dp),
-        contentAlignment = Alignment.Center
-    ) {
-        Text(
-            text = timeText,
-            color = ZuekoSky,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1
-        )
-    }
+    com.zuekotv.app.ui.components.IsolatedCompactClockBadge()
 }
 
 @Composable
 private fun SettingsHeaderTelemetryLeaf(
     torrentCacheBytes: Long,
     cacheMeasureTick: Int,
-    doctorCheckedAtMs: Long?
+    @Suppress("UNUSED_PARAMETER") doctorCheckedAtMs: Long?
 ) {
-    val context = LocalContext.current
-    var snapshot by remember { mutableStateOf(SmartCacheUsageSnapshot()) }
-    var availRamMb by remember { mutableLongStateOf(0L) }
-    var totalRamMb by remember { mutableLongStateOf(0L) }
-    var freeDiskMb by remember { mutableLongStateOf(0L) }
-
-    LaunchedEffect(torrentCacheBytes, cacheMeasureTick, doctorCheckedAtMs) {
-        if (cacheMeasureTick > 0) delay(420L)
-        val (snap, health) = withContext(Dispatchers.IO) {
-            val s = SmartCacheCleaner.measureUsage(context, torrentCacheBytes)
-            val h = BestUrlSelectorEngine.readDeviceHealthTelemetry(context)
-            s to h
-        }
-        snapshot = snap
-        availRamMb = health.availRamMb
-        totalRamMb = health.totalRamMb
-        freeDiskMb = health.freeDiskMb
-    }
-
-    Text(
-        text = "RAM libre: $availRamMb/$totalRamMb MB • Disco libre: $freeDiskMb MB • Coil: ${snapshot.coilImageCacheMbText} • Torrents: ${snapshot.torrentBufferMbText}",
-        fontSize = 11.5.sp,
-        color = ZuekoEmerald,
-        fontWeight = FontWeight.Medium,
-        maxLines = 1,
-        overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.height(17.dp)
+    com.zuekotv.app.ui.components.IsolatedSystemTelemetryBar(
+        reportedTorrentBytes = torrentCacheBytes,
+        refreshTick = cacheMeasureTick
     )
 }
 
@@ -2417,86 +2371,46 @@ private fun AddonQuickPingNetworkLeaf(addonQuickPing: AddonQuickPingState) {
 private fun DoctorTelemetryAndCacheLeaf(
     torrentCacheBytes: Long,
     cacheMeasureTick: Int,
-    doctorCheckedAtMs: Long?,
+    @Suppress("UNUSED_PARAMETER") doctorCheckedAtMs: Long?,
     isRunningDoctorAi: Boolean,
     onCleanCache: () -> Unit,
     onRunDoctorAi: () -> Unit
 ) {
-    val context = LocalContext.current
-    var snapshot by remember { mutableStateOf(SmartCacheUsageSnapshot()) }
-    var availRamMb by remember { mutableLongStateOf(0L) }
-    var totalRamMb by remember { mutableLongStateOf(0L) }
-    var freeDiskMb by remember { mutableLongStateOf(0L) }
-
-    LaunchedEffect(torrentCacheBytes, cacheMeasureTick, doctorCheckedAtMs) {
-        if (cacheMeasureTick > 0) delay(420L)
-        val (snap, health) = withContext(Dispatchers.IO) {
-            SmartCacheCleaner.measureUsage(context, torrentCacheBytes) to
-                BestUrlSelectorEngine.readDeviceHealthTelemetry(context)
-        }
-        snapshot = snap
-        availRamMb = health.availRamMb
-        totalRamMb = health.totalRamMb
-        freeDiskMb = health.freeDiskMb
-    }
-
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color(0xB8080D1B))
+            .border(1.dp, ZuekoSky.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+            .padding(14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
         Text(
-            text = "Monitor en tiempo real: RAM disponible $availRamMb/$totalRamMb MB • Almacenamiento libre $freeDiskMb MB",
-            color = ZuekoSky,
-            fontSize = 12.5.sp,
-            fontWeight = FontWeight.SemiBold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
+            text = "🧹 Limpiador de Caché Inteligente & Telemetría Aislada",
+            color = Color.White,
+            fontWeight = FontWeight.ExtraBold,
+            fontSize = 14.sp,
+            maxLines = 1
         )
-
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clip(RoundedCornerShape(14.dp))
-                .background(Color(0xB8080D1B))
-                .border(1.dp, ZuekoSky.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                .padding(14.dp),
+        com.zuekotv.app.ui.components.IsolatedDoctorLiveMetricsSummary(
+            reportedTorrentBytes = torrentCacheBytes,
+            refreshTick = cacheMeasureTick
+        )
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text(
-                text = "🧹 Limpiador de Caché Inteligente",
-                color = Color.White,
-                fontWeight = FontWeight.ExtraBold,
-                fontSize = 14.sp,
-                maxLines = 1
+            SettingsStableButton(
+                text = "🧹 Liberar Caché",
+                accent = true,
+                onClick = onCleanCache
             )
-            Text(
-                text = "• Caché de imágenes (Coil): ${snapshot.coilImageCacheMbText}   • Buffers temporales de torrents: ${snapshot.torrentBufferMbText}",
-                color = ZuekoEmerald,
-                fontWeight = FontWeight.Bold,
-                fontSize = 12.5.sp,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+            SettingsStableButton(
+                text = if (isRunningDoctorAi) "Analizando app..." else "Analizar mi app ahora",
+                icon = ZuekoIcons.Sparkles,
+                enabled = !isRunningDoctorAi,
+                onClick = onRunDoctorAi
             )
-            Text(
-                text = "Borra únicamente archivos temporales en caché sin tocar perfiles, favoritos, fondos propios, complementos Stremio ni listas M3U.",
-                color = ZuekoTextSecondary,
-                fontSize = 11.5.sp,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis
-            )
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                SettingsStableButton(
-                    text = "🧹 Liberar Caché",
-                    accent = true,
-                    onClick = onCleanCache
-                )
-                SettingsStableButton(
-                    text = if (isRunningDoctorAi) "Analizando app..." else "Analizar mi app ahora",
-                    icon = ZuekoIcons.Sparkles,
-                    enabled = !isRunningDoctorAi,
-                    onClick = onRunDoctorAi
-                )
-            }
         }
     }
 }
@@ -2995,14 +2909,23 @@ private fun SettingsStableTextField(
     isPassword: Boolean = false,
     modifier: Modifier = Modifier
 ) {
+    val isTv = LocalIsTvDevice.current
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
     var wasFocused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (wasFocused) SettingsFocusSpec.FOCUS_SCALE_GPU else SettingsFocusSpec.UNFOCUSED_SCALE_GPU,
-        animationSpec = tween(durationMillis = 120),
-        label = "settings_input_gpu_scale"
-    )
+    val scaleMod = if (isTv) {
+        Modifier
+    } else {
+        val scale by animateFloatAsState(
+            targetValue = if (wasFocused) SettingsFocusSpec.FOCUS_SCALE_GPU else SettingsFocusSpec.UNFOCUSED_SCALE_GPU,
+            animationSpec = tween(durationMillis = 120),
+            label = "settings_input_gpu_scale"
+        )
+        Modifier.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+    }
     val shape = RoundedCornerShape(12.dp)
     val borderColor = if (wasFocused) ZuekoCyan else Color.White.copy(alpha = 0.24f)
 
@@ -3021,10 +2944,7 @@ private fun SettingsStableTextField(
                 }
                 wasFocused = nowFocused
             }
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .then(scaleMod)
             .clip(shape)
             .background(if (wasFocused) Color(0xFF0F3B5E).copy(alpha = 0.30f) else Color(0x55080C18))
             .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, borderColor, shape)

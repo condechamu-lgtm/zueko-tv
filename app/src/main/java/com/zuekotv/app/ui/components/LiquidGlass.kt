@@ -527,19 +527,15 @@ fun GlassFocusableCard(
         }
     }
 
-    val borderWidth: Dp = when {
-        isFocused -> 2.8.dp
-        selected -> 1.8.dp
-        else -> 1.dp
-    }
+    // Constant integer 2.dp border width across unfocused, selected, and focused states (zero layout/sub-pixel shift)
     val borderBrush = remember(isFocused, selected, accent) {
         when {
             isFocused -> Brush.linearGradient(listOf(ZuekoSky, Color.White, ZuekoViolet, ZuekoSky))
             selected -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.95f), ZuekoSky.copy(alpha = 0.95f)))
             else -> Brush.linearGradient(
                 listOf(
-                    ZuekoViolet.copy(alpha = 0.30f),
-                    ZuekoSky.copy(alpha = 0.26f),
+                    ZuekoViolet.copy(alpha = 0.28f),
+                    ZuekoSky.copy(alpha = 0.24f),
                     Color.White.copy(alpha = 0.10f)
                 )
             )
@@ -566,6 +562,7 @@ fun GlassFocusableCard(
             .then(shadowMod)
             .clip(shape)
             .background(bgBrush)
+            .border(width = 2.dp, brush = borderBrush, shape = shape)
             .onFocusChanged { state ->
                 val nowFocused = state.isFocused
                 if (nowFocused && !isFocused) {
@@ -580,20 +577,6 @@ fun GlassFocusableCard(
             )
     ) {
         content(isFocused)
-        if (isFocused) {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .border(width = 3.6.dp, color = ZuekoCyberGlass.copy(alpha = 0.55f), shape = shape)
-                    .border(width = borderWidth, brush = borderBrush, shape = shape)
-            )
-        } else {
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .border(width = borderWidth, brush = borderBrush, shape = shape)
-            )
-        }
     }
 }
 
@@ -635,10 +618,12 @@ fun GlassButton(
         )
     }
 
+    // Constant integer 2.dp border across all states so button width/height never oscillates on focus
     val borderStroke = when {
-        isFocused -> BorderStroke(2.6.dp, Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White)))
-        accent -> BorderStroke(1.2.dp, Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.85f), ZuekoViolet.copy(alpha = 0.85f))))
-        else -> BorderStroke(1.dp, Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.34f), ZuekoSky.copy(alpha = 0.34f))))
+        !enabled -> BorderStroke(2.dp, Brush.linearGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.10f))))
+        isFocused -> BorderStroke(2.dp, Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White)))
+        accent -> BorderStroke(2.dp, Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.85f), ZuekoViolet.copy(alpha = 0.85f))))
+        else -> BorderStroke(2.dp, Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.34f), ZuekoSky.copy(alpha = 0.34f))))
     }
 
     val shadowMod = if (isTv) {
@@ -684,7 +669,7 @@ fun GlassButton(
             Text(
                 text = text,
                 color = if (enabled) ZuekoTextPrimary else ZuekoTextSecondary.copy(alpha = 0.5f),
-                fontWeight = if (isFocused) FontWeight.Bold else FontWeight.SemiBold,
+                fontWeight = FontWeight.SemiBold, // Constant weight normal & focused
                 fontSize = if (isTv) 12.5.sp else 14.sp,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -694,7 +679,7 @@ fun GlassButton(
 }
 
 /**
- * Compact Cyber-Orbital icon button with neon ring border on D-Pad focus.
+ * Compact Cyber-Orbital icon button with constant integer 2.dp neon ring border on D-Pad focus.
  */
 @Composable
 fun GlassIconButton(
@@ -735,7 +720,7 @@ fun GlassIconButton(
                 }
             )
             .border(
-                width = if (isFocused) 2.4.dp else 1.dp,
+                width = 2.dp,
                 brush = if (isFocused) {
                     Brush.linearGradient(listOf(ZuekoSky, Color.White, ZuekoViolet))
                 } else {
@@ -772,7 +757,7 @@ fun GlassFilterChip(
         onClick = onClick,
         selected = selected,
         shape = RoundedCornerShape(50),
-        focusScale = 1.06f,
+        focusScale = 1.04f,
         modifier = modifier
     ) { isFocused ->
         Row(
@@ -794,7 +779,7 @@ fun GlassFilterChip(
             Text(
                 text = label,
                 fontSize = if (isTv) 11.5.sp else 13.sp,
-                fontWeight = if (selected || isFocused) FontWeight.Bold else FontWeight.Medium,
+                fontWeight = FontWeight.SemiBold, // Constant weight normal, selected, and focused
                 color = if (selected || isFocused) Color.White else ZuekoTextPrimary,
                 maxLines = 1,
                 style = androidx.compose.material3.LocalTextStyle.current.copy(
@@ -844,7 +829,7 @@ fun GlassTvSlider(
                 else ZuekoCyberGlass.copy(alpha = 0.65f)
             )
             .border(
-                width = if (isFocused) 2.8.dp else 1.dp,
+                width = 2.dp,
                 brush = if (isFocused) {
                     Brush.linearGradient(listOf(ZuekoSky, Color.White, ZuekoViolet))
                 } else {
@@ -886,14 +871,17 @@ fun GlassTvSlider(
                 Text(
                     text = label,
                     color = Color.White,
-                    fontWeight = if (isFocused) FontWeight.Bold else FontWeight.Medium,
-                    fontSize = 13.sp
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
                 Text(
-                    text = if (isFocused) "◀ $displayText ▶" else displayText,
+                    text = "◀ $displayText ▶",
                     color = if (isFocused) ZuekoSky else dynAccent,
                     fontWeight = FontWeight.Bold,
-                    fontSize = 13.sp
+                    fontSize = 13.sp,
+                    maxLines = 1
                 )
             }
             Slider(
@@ -1119,25 +1107,7 @@ fun TopStatusBar(
     onToggleProfileQuick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
-    val context = LocalContext.current
     val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
-    var nowMs by remember { androidx.compose.runtime.mutableLongStateOf(System.currentTimeMillis()) }
-
-    LaunchedEffect(Unit) {
-        while (true) {
-            nowMs = System.currentTimeMillis()
-            val delayToNextMinute = (60_000L - (nowMs % 60_000L)).coerceIn(1_000L, 60_000L)
-            kotlinx.coroutines.delay(delayToNextMinute)
-        }
-    }
-
-    val is24Hour = android.text.format.DateFormat.is24HourFormat(context)
-    val esLocale = remember { java.util.Locale("es", "ES") }
-
-    val timeText = remember(nowMs / 60_000L, is24Hour) {
-        val pattern = if (is24Hour) "HH:mm" else "h:mm a"
-        java.text.SimpleDateFormat(pattern, esLocale).format(java.util.Date(nowMs))
-    }
 
     val topTabs = remember {
         listOf(
@@ -1199,7 +1169,7 @@ fun TopStatusBar(
                                 Text(
                                     text = tabLabel,
                                     color = if (isActive || focused) Color.White else com.zuekotv.app.ui.theme.ZuekoTextPrimary,
-                                    fontWeight = if (isActive || focused) FontWeight.ExtraBold else FontWeight.SemiBold,
+                                    fontWeight = FontWeight.Bold,
                                     fontSize = 10.5.sp,
                                     style = androidx.compose.material3.LocalTextStyle.current.copy(
                                         shadow = com.zuekotv.app.ui.theme.WallpaperReadableTextShadow
@@ -1280,7 +1250,7 @@ fun TopStatusBar(
                 )
             }
 
-            // 3. Right: Quick `IA` Chip + Wallpaper Studio + Profile + Live Clock & Weather
+            // 3. Right: Quick `IA` Chip + Wallpaper Studio + Profile + Isolated Live Clock & Weather
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -1289,7 +1259,7 @@ fun TopStatusBar(
                 GlassFocusableCard(
                     onClick = onOpenZuekoAiCenter,
                     shape = RoundedCornerShape(50),
-                    focusScale = 1.06f
+                    focusScale = 1.04f
                 ) { isFocused ->
                     Row(
                         modifier = Modifier
@@ -1318,7 +1288,7 @@ fun TopStatusBar(
                     GlassFocusableCard(
                         onClick = onOpenWallpaperStudio,
                         shape = RoundedCornerShape(50),
-                        focusScale = 1.05f
+                        focusScale = 1.04f
                     ) {
                         Text(
                             text = "🎨",
@@ -1333,7 +1303,7 @@ fun TopStatusBar(
                         onClick = onToggleProfileQuick,
                         selected = isKidsProfile,
                         shape = RoundedCornerShape(50),
-                        focusScale = 1.05f
+                        focusScale = 1.04f
                     ) {
                         Text(
                             text = if (isKidsProfile) "🧸 Niños" else "👤",
@@ -1345,62 +1315,7 @@ fun TopStatusBar(
                     }
                 }
 
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(Color(0xDD0D1224))
-                        .border(
-                            width = 1.dp,
-                            brush = Brush.horizontalGradient(
-                                listOf(
-                                    com.zuekotv.app.ui.theme.ZuekoViolet.copy(alpha = 0.55f),
-                                    ZuekoSky.copy(alpha = 0.65f)
-                                )
-                            ),
-                            shape = RoundedCornerShape(50)
-                        )
-                        .padding(horizontal = 10.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = timeText,
-                        color = Color.White,
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 12.5.sp,
-                        maxLines = 1,
-                        softWrap = false
-                    )
-
-                    if (weatherInfo != null) {
-                        Box(
-                            modifier = Modifier
-                                .width(1.dp)
-                                .height(13.dp)
-                                .background(Color.White.copy(alpha = 0.22f))
-                        )
-                        val (wIcon, wTint) = when (weatherInfo.condition) {
-                            com.zuekotv.app.data.model.WeatherConditionKind.SUN -> ZuekoIcons.WeatherSun to com.zuekotv.app.ui.theme.ZuekoAmber
-                            com.zuekotv.app.data.model.WeatherConditionKind.NIGHT -> ZuekoIcons.WeatherNight to com.zuekotv.app.ui.theme.ZuekoViolet
-                            com.zuekotv.app.data.model.WeatherConditionKind.CLOUD -> ZuekoIcons.WeatherCloud to ZuekoSky
-                            com.zuekotv.app.data.model.WeatherConditionKind.RAIN -> ZuekoIcons.WeatherRain to com.zuekotv.app.ui.theme.ZuekoCyan
-                            com.zuekotv.app.data.model.WeatherConditionKind.SNOW -> ZuekoIcons.WeatherSnow to Color.White
-                        }
-                        Icon(
-                            imageVector = wIcon,
-                            contentDescription = null,
-                            tint = wTint,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        Text(
-                            text = "${weatherInfo.temperatureC}°C",
-                            color = Color.White,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 11.5.sp,
-                            maxLines = 1
-                        )
-                    }
-                }
+                IsolatedLiveClockAndWeatherPill(weatherInfo = weatherInfo)
             }
         }
 

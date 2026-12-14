@@ -177,6 +177,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
+        window.setSoftInputMode(android.view.WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN)
 
         setContent {
             val context = LocalContext.current
@@ -2087,10 +2088,10 @@ private fun CyberOrbitalSideRail(
                 }
             )
             .clip(railShape)
-            // Image 3 Exact Dark Crystal Background Color(0xB80B0F1E) + Fine Luminous Border
+            // Image 3 Exact Dark Crystal Background Color(0xB80B0F1E) + Fine Luminous 1.dp Integer Border
             .background(Color(0xB80B0F1E))
             .border(
-                width = 1.15.dp,
+                width = 1.dp,
                 brush = Brush.verticalGradient(
                     listOf(
                         ZuekoSky.copy(alpha = 0.78f),
@@ -2204,14 +2205,14 @@ private fun CyberOrbitalSideRail(
                                             Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
                                         }
                                     )
-                                    .then(
-                                        if (isSel || isFocused) {
-                                            Modifier.border(
-                                                width = if (isFocused) 1.7.dp else 1.2.dp,
-                                                brush = Brush.linearGradient(listOf(ZuekoSky, ZuekoViolet, ZuekoAmber)),
-                                                shape = CircleShape
-                                            )
-                                        } else Modifier
+                                    .border(
+                                        width = 2.dp,
+                                        brush = if (isSel || isFocused) {
+                                            Brush.linearGradient(listOf(ZuekoSky, ZuekoViolet, ZuekoAmber))
+                                        } else {
+                                            Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
+                                        },
+                                        shape = CircleShape
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
@@ -2226,7 +2227,7 @@ private fun CyberOrbitalSideRail(
                                 Text(
                                     text = entry.label,
                                     color = if (isSel || isFocused) Color.White else ZuekoTextSecondary,
-                                    fontWeight = if (isSel || isFocused) FontWeight.ExtraBold else FontWeight.Medium,
+                                    fontWeight = FontWeight.SemiBold,
                                     fontSize = 12.sp,
                                     maxLines = 1,
                                     overflow = TextOverflow.Ellipsis,
@@ -2286,7 +2287,7 @@ private fun CyberOrbitalSideRail(
                                             text = subItem.label,
                                             color = if (subFocused) Color.White else ZuekoTextSecondary,
                                             fontSize = 11.sp,
-                                            fontWeight = if (subFocused) FontWeight.Bold else FontWeight.Medium,
+                                            fontWeight = FontWeight.SemiBold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
                                         )
@@ -2345,7 +2346,7 @@ private fun CyberOrbitalSideRail(
                                     )
                                 )
                                 .border(
-                                    width = if (isFocused) 1.7.dp else 1.2.dp,
+                                    width = 2.dp,
                                     brush = Brush.linearGradient(listOf(ZuekoAmber, ZuekoSky, ZuekoViolet)),
                                     shape = CircleShape
                                 ),
@@ -2395,24 +2396,27 @@ private fun CyberOrbitalSideRail(
                             modifier = Modifier
                                 .size(32.dp)
                                 .clip(CircleShape)
-                                .then(
+                                .background(
                                     if (isSettingsSel || isFocused) {
-                                        Modifier
-                                            .background(
-                                                Brush.radialGradient(
-                                                    listOf(
-                                                        ZuekoSky.copy(alpha = 0.34f),
-                                                        ZuekoViolet.copy(alpha = 0.28f),
-                                                        Color.Transparent
-                                                    )
-                                                )
+                                        Brush.radialGradient(
+                                            listOf(
+                                                ZuekoSky.copy(alpha = 0.34f),
+                                                ZuekoViolet.copy(alpha = 0.28f),
+                                                Color.Transparent
                                             )
-                                            .border(
-                                                width = if (isFocused) 1.7.dp else 1.2.dp,
-                                                brush = Brush.linearGradient(listOf(ZuekoSky, ZuekoViolet, ZuekoAmber)),
-                                                shape = CircleShape
-                                            )
-                                    } else Modifier
+                                        )
+                                    } else {
+                                        Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
+                                    }
+                                )
+                                .border(
+                                    width = 2.dp,
+                                    brush = if (isSettingsSel || isFocused) {
+                                        Brush.linearGradient(listOf(ZuekoSky, ZuekoViolet, ZuekoAmber))
+                                    } else {
+                                        Brush.linearGradient(listOf(Color.Transparent, Color.Transparent))
+                                    },
+                                    shape = CircleShape
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
@@ -2427,7 +2431,7 @@ private fun CyberOrbitalSideRail(
                             Text(
                                 text = "Ajustes",
                                 color = if (isSettingsSel || isFocused) Color.White else ZuekoTextSecondary,
-                                fontWeight = if (isSettingsSel || isFocused) FontWeight.ExtraBold else FontWeight.Medium,
+                                fontWeight = FontWeight.SemiBold,
                                 fontSize = 12.sp,
                                 maxLines = 1
                             )

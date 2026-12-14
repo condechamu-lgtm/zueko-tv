@@ -565,11 +565,19 @@ fun FluidWaveCatalogCard(
     modifier: Modifier = Modifier
 ) {
     var focused by remember { mutableStateOf(false) }
-    val scale by animateFloatAsState(
-        targetValue = if (focused) 1.06f else 1.0f,
-        animationSpec = tween(durationMillis = 140),
-        label = "wave_card_scale"
-    )
+    val scaleMod = if (isTv) {
+        Modifier
+    } else {
+        val scale by animateFloatAsState(
+            targetValue = if (focused) 1.05f else 1.0f,
+            animationSpec = tween(durationMillis = 140),
+            label = "wave_card_scale"
+        )
+        Modifier.graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+    }
     val (neonA, neonB) = WAVE_NEON_PALETTES[paletteIndex.mod(WAVE_NEON_PALETTES.size)]
     val cardW = if (isTv) 186.dp else 208.dp
     val cardH = if (isTv) 114.dp else 128.dp
@@ -579,10 +587,7 @@ fun FluidWaveCatalogCard(
             .width(cardW)
             .height(cardH)
             .zIndex(if (focused) 2f else 0f)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
+            .then(scaleMod)
             .onFocusChanged { st ->
                 val now = st.isFocused
                 focused = now
@@ -593,10 +598,10 @@ fun FluidWaveCatalogCard(
             .clip(FluidWaveCardShape)
             .background(Color(0xFF0B1022))
             .border(
-                width = if (focused) 2.4.dp else 1.3.dp,
+                width = 2.dp,
                 brush = Brush.linearGradient(
                     colors = if (focused) listOf(Color.White, neonA, neonB)
-                    else listOf(neonA.copy(alpha = 0.78f), neonB.copy(alpha = 0.55f))
+                    else listOf(neonA.copy(alpha = 0.72f), neonB.copy(alpha = 0.50f))
                 ),
                 shape = FluidWaveCardShape
             )

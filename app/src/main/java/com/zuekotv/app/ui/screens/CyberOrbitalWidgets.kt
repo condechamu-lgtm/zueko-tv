@@ -587,30 +587,43 @@ fun ZuekoAiOrbitalFab(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isTv = LocalIsTvDevice.current
     var isFocused by remember { mutableStateOf(false) }
-    val pulse = rememberInfiniteTransition(label = "saturn_orb_pulse")
-    val glowAlpha by pulse.animateFloat(
-        initialValue = 0.55f,
-        targetValue = 0.95f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(1800, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "orb_glow"
-    )
+    val glowAlpha = if (isTv) {
+        0.85f
+    } else {
+        val pulse = rememberInfiniteTransition(label = "saturn_orb_pulse")
+        val animGlow by pulse.animateFloat(
+            initialValue = 0.55f,
+            targetValue = 0.95f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(1800, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "orb_glow"
+        )
+        animGlow
+    }
 
     val shape = RoundedCornerShape(50)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = modifier
-            .scale(if (isFocused) 1.08f else 1f)
-            .shadow(
-                elevation = if (isFocused) 22.dp else 14.dp,
-                shape = shape,
-                clip = false,
-                ambientColor = ZuekoViolet,
-                spotColor = ZuekoSky
+            .then(
+                if (isTv) {
+                    Modifier
+                } else {
+                    Modifier
+                        .scale(if (isFocused) 1.08f else 1f)
+                        .shadow(
+                            elevation = if (isFocused) 22.dp else 14.dp,
+                            shape = shape,
+                            clip = false,
+                            ambientColor = ZuekoViolet,
+                            spotColor = ZuekoSky
+                        )
+                }
             )
             .clip(shape)
             .background(
@@ -622,7 +635,7 @@ fun ZuekoAiOrbitalFab(
                 )
             )
             .border(
-                width = if (isFocused) 2.6.dp else 1.5.dp,
+                width = 2.dp,
                 brush = Brush.linearGradient(
                     listOf(
                         ZuekoViolet.copy(alpha = glowAlpha),
@@ -718,7 +731,7 @@ fun ZuekoAiAssistantDialog(
                                         listOf(ZuekoViolet.copy(alpha = 0.35f), ZuekoSky.copy(alpha = 0.35f))
                                     )
                                 )
-                                .border(1.4.dp, Brush.linearGradient(listOf(ZuekoViolet, ZuekoSky)), CircleShape),
+                                .border(1.dp, Brush.linearGradient(listOf(ZuekoViolet, ZuekoSky)), CircleShape),
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(ZuekoIcons.SaturnOrb, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
@@ -1057,7 +1070,7 @@ fun TvSlimInlineHeaderPill(
                 }
             )
             .border(
-                width = if (isFocused) 1.6.dp else 0.9.dp,
+                width = 1.dp,
                 brush = if (isFocused) {
                     Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet))
                 } else {
@@ -1188,7 +1201,7 @@ fun TvAdaptiveCatalogPosterCard(
                             .padding(if (isTv) 3.dp else 5.dp)
                             .clip(RoundedCornerShape(5.dp))
                             .background(Color(0xDD080B16))
-                            .border(0.8.dp, ZuekoSky.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
+                            .border(1.dp, ZuekoSky.copy(alpha = 0.65f), RoundedCornerShape(5.dp))
                             .padding(horizontal = 4.dp, vertical = 1.dp)
                     ) {
                         Text(
@@ -1257,7 +1270,7 @@ fun TvAdaptiveCatalogPosterCard(
                             fontSize = if (isTv) 8.5.sp else 9.5.sp,
                             lineHeight = if (isTv) 10.sp else 11.sp,
                             fontWeight = FontWeight.SemiBold,
-                            maxLines = if (isFocused && isTv) 2 else 1,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -1288,7 +1301,7 @@ fun TvAdaptiveCatalogPosterCard(
                     Text(
                         text = title,
                         color = Color.White,
-                        fontWeight = if (isFocused) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        fontWeight = FontWeight.SemiBold,
                         fontSize = 11.sp,
                         lineHeight = 12.sp,
                         maxLines = 1,
@@ -1306,7 +1319,7 @@ fun TvAdaptiveCatalogPosterCard(
                     Text(
                         text = title,
                         color = Color.White,
-                        fontWeight = if (isFocused) FontWeight.ExtraBold else FontWeight.SemiBold,
+                        fontWeight = FontWeight.SemiBold,
                         fontSize = 12.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis

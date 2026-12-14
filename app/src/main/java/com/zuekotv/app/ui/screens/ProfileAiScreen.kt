@@ -161,7 +161,7 @@ fun ProfileAiScreen(
                     .fillMaxWidth()
                     .clip(bannerShape)
                     .border(
-                        width = 1.3.dp,
+                        width = 1.dp,
                         brush = Brush.linearGradient(listOf(ZuekoViolet, ZuekoSky)),
                         shape = bannerShape
                     )

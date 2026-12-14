@@ -60,6 +60,7 @@ fun SaturnOrbitLoader(
     secondaryColor: Color = ZuekoViolet,
     sparkleColor: Color = ZuekoAmber
 ) {
+    val isTv = com.zuekotv.app.ui.theme.LocalIsTvDevice.current
     val transition = rememberInfiniteTransition(label = "saturn_orbit_loader")
     val orbitDeg by transition.animateFloat(
         initialValue = 0f,
@@ -70,23 +71,31 @@ fun SaturnOrbitLoader(
         ),
         label = "saturn_orbit_deg"
     )
-    val pulse by transition.animateFloat(
-        initialValue = 0.88f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 900, easing = LinearEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "saturn_pulse"
-    )
+    val pulse = if (isTv) {
+        1.0f
+    } else {
+        val animPulse by transition.animateFloat(
+            initialValue = 0.88f,
+            targetValue = 1.06f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 900, easing = LinearEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "saturn_pulse"
+        )
+        animPulse
+    }
 
     Canvas(
         modifier = modifier
             .size(size)
-            .graphicsLayer {
-                scaleX = pulse
-                scaleY = pulse
-            }
+            .then(
+                if (isTv) Modifier
+                else Modifier.graphicsLayer {
+                    scaleX = pulse
+                    scaleY = pulse
+                }
+            )
     ) {
         val cx = this.size.width * 0.5f
         val cy = this.size.height * 0.5f

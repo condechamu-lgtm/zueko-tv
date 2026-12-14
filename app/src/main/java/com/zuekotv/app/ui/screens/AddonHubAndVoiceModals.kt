@@ -429,6 +429,7 @@ fun AddonHubScreenModal(
                         ) {
                             itemsIndexed(items, key = { _, it -> "${it.rawCatalogType}_${it.primaryMetaId}" }) { index, item ->
                                 val bringIntoViewRequester = remember { BringIntoViewRequester() }
+                                var wasCardFocused by remember { mutableStateOf(false) }
                                 AddonHubPosterCard(
                                     item = item,
                                     onClick = { onOpenItem(item) },
@@ -443,13 +444,9 @@ fun AddonHubScreenModal(
                                             }
                                         }
                                         .onFocusChanged { state ->
-                                            if (state.isFocused) {
+                                            val nowFocused = state.isFocused
+                                            if (!wasCardFocused && nowFocused) {
                                                 scope.launch {
-                                                    // Keep the focused row centered/visible while navigating with the remote
-                                                    val isVisible = gridState.layoutInfo.visibleItemsInfo.any { it.index == index }
-                                                    if (!isVisible) {
-                                                        runCatching { gridState.animateScrollToItem(index) }
-                                                    }
                                                     runCatching { bringIntoViewRequester.bringIntoView() }
                                                 }
                                                 // Last rows reached via D-Pad -> request the next Stremio `skip` page
@@ -459,6 +456,7 @@ fun AddonHubScreenModal(
                                                     latestOnLoadMore()
                                                 }
                                             }
+                                            wasCardFocused = nowFocused
                                         }
                                 )
                             }

@@ -224,8 +224,8 @@ fun HomeScreen(
     }
 
     var selectedHeroIndex by remember { mutableIntStateOf(0) }
-    LaunchedEffect(pureHeroItems.size) {
-        if (pureHeroItems.size > 1) {
+    LaunchedEffect(pureHeroItems.size, isTv) {
+        if (!isTv && pureHeroItems.size > 1) {
             while (true) {
                 delay(11_000L)
                 selectedHeroIndex = (selectedHeroIndex + 1) % pureHeroItems.size
@@ -1251,7 +1251,7 @@ fun HomeScreen(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(5.dp))
                                     .background(Color(0x99070B18))
-                                    .border(0.8.dp, ZuekoViolet.copy(alpha = 0.75f), RoundedCornerShape(5.dp))
+                                    .border(1.dp, ZuekoViolet.copy(alpha = 0.75f), RoundedCornerShape(5.dp))
                                     .padding(horizontal = 5.dp, vertical = 1.dp)
                             ) {
                                 Text(

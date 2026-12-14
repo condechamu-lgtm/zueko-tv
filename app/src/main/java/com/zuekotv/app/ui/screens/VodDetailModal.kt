@@ -1205,7 +1205,7 @@ private fun VodStreamSourceCard(
                         text = stream.title,
                         color = if (isFocused) Color.White else ZuekoTextSecondary,
                         fontSize = 12.5.sp,
-                        fontWeight = if (isFocused) FontWeight.SemiBold else FontWeight.Normal,
+                        fontWeight = FontWeight.Medium,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis
                     )

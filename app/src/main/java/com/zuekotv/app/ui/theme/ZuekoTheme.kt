@@ -157,8 +157,14 @@ private val ZuekoTvTypography = Typography(
 
 fun isRunningOnTv(context: Context): Boolean {
     val uiModeManager = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
-    return uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+    val isTelevisionUi = uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    val hasLeanback = runCatching {
         context.packageManager.hasSystemFeature("android.software.leanback")
+    }.getOrDefault(false)
+    val hasNoTouchscreen = runCatching {
+        !context.packageManager.hasSystemFeature("android.hardware.touchscreen")
+    }.getOrDefault(false)
+    return isTelevisionUi || hasLeanback || hasNoTouchscreen
 }
 
 @Composable

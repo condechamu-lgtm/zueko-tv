@@ -158,13 +158,13 @@ import kotlin.math.roundToInt
 
 /**
  * Anti-jitter invariants for Android TV & Mobile SettingsScreen:
- * - Zero layout/measurement mutation on focus (fixed 1.5.dp border, fixed padding, fixed fontWeight, fixed height, fixed maxLines).
- * - GPU-only focus highlight via Modifier.graphicsLayer { scaleX = 1.02f; scaleY = 1.02f } + border/background color change.
- * - BringIntoViewRequester triggered strictly on false -> true transition of focusState.isFocused.
+ * - Zero layout/measurement mutation on focus (fixed 2.dp border, fixed padding, fixed fontWeight, fixed height, fixed maxLines).
+ * - 100% static scale = 1.0f everywhere in Ajustes; focus highlighted ONLY by changing the 2.dp border color.
+ * - Optional BringIntoViewRequester triggered strictly on false -> true transition of focusState.isFocused.
  */
 object SettingsFocusSpec {
     const val FIXED_BORDER_DP: Int = 2
-    const val FOCUS_SCALE_GPU: Float = 1.02f
+    const val FOCUS_SCALE_GPU: Float = 1.0f
     const val TV_STATIC_SCALE_GPU: Float = 1.0f
     const val UNFOCUSED_SCALE_GPU: Float = 1.0f
     const val CONTENT_PADDING_DP: Int = 24
@@ -177,9 +177,11 @@ object SettingsFocusSpec {
         return FIXED_BORDER_DP
     }
 
-    fun targetFocusScale(isTv: Boolean, isFocused: Boolean): Float {
-        if (isTv || !isFocused) return TV_STATIC_SCALE_GPU
-        return FOCUS_SCALE_GPU
+    fun targetFocusScale(
+        @Suppress("UNUSED_PARAMETER") isTv: Boolean,
+        @Suppress("UNUSED_PARAMETER") isFocused: Boolean
+    ): Float {
+        return TV_STATIC_SCALE_GPU
     }
 }
 
@@ -187,28 +189,13 @@ object SettingsFocusSpec {
 @Composable
 private fun Modifier.settingsGpuFocus(
     enabled: Boolean = true,
-    focusScale: Float = SettingsFocusSpec.FOCUS_SCALE_GPU,
-    enableBringIntoView: Boolean = true,
+    @Suppress("UNUSED_PARAMETER") focusScale: Float = SettingsFocusSpec.FOCUS_SCALE_GPU,
+    enableBringIntoView: Boolean = false,
     onFocusStateChanged: (Boolean) -> Unit
 ): Modifier {
-    val isTv = LocalIsTvDevice.current
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
     var wasFocused by remember { mutableStateOf(false) }
-
-    val scaleMod = if (isTv) {
-        Modifier
-    } else {
-        val scale by animateFloatAsState(
-            targetValue = if (wasFocused && enabled) focusScale else SettingsFocusSpec.UNFOCUSED_SCALE_GPU,
-            animationSpec = tween(durationMillis = 120),
-            label = "settings_gpu_focus_scale"
-        )
-        Modifier.graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
-    }
 
     val relocationMod = if (enableBringIntoView) {
         Modifier.bringIntoViewRequester(bringIntoViewRequester)
@@ -217,7 +204,6 @@ private fun Modifier.settingsGpuFocus(
     }
 
     return this
-        .zIndex(if (wasFocused && enabled) 1f else 0f)
         .then(relocationMod)
         .onFocusChanged { focusState ->
             val nowFocused = focusState.isFocused
@@ -226,7 +212,10 @@ private fun Modifier.settingsGpuFocus(
                 SettingsFocusSpec.shouldTriggerBringIntoView(wasFocused, nowFocused)
             ) {
                 scope.launch {
-                    runCatching { bringIntoViewRequester.bringIntoView() }
+                    try {
+                        bringIntoViewRequester.bringIntoView()
+                    } catch (_: Exception) {
+                    }
                 }
             }
             if (wasFocused != nowFocused) {
@@ -234,7 +223,6 @@ private fun Modifier.settingsGpuFocus(
                 onFocusStateChanged(nowFocused)
             }
         }
-        .then(scaleMod)
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -2501,41 +2489,26 @@ private fun SettingsStableButton(
     enabled: Boolean = true,
     buttonHeight: Dp = 38.dp,
     contentPadding: PaddingValues = PaddingValues(horizontal = 14.dp, vertical = 0.dp),
-    enableBringIntoView: Boolean = true
+    enableBringIntoView: Boolean = false
 ) {
     val isTv = LocalIsTvDevice.current
     var isFocused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(13.dp)
-    val baseOpacity = if (isTv) 0.82f else (LocalGlassOpacity.current + 0.42f).coerceIn(0.48f, 0.92f)
 
-    val bgBrush = when {
-        !enabled -> Brush.linearGradient(listOf(Color(0x440A0D18), Color(0x440A0D18)))
-        isFocused -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.94f), ZuekoViolet.copy(alpha = 0.94f)))
-        accent -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.84f), ZuekoSky.copy(alpha = 0.82f)))
-        else -> Brush.linearGradient(
-            listOf(
-                ZuekoCyberGlassElevated.copy(alpha = baseOpacity),
-                Color(0xCC0A0D18).copy(alpha = baseOpacity)
-            )
-        )
+    // Static background (never swaps or animates on focus)
+    val bgColor = when {
+        !enabled -> Color(0x440A0D18)
+        accent -> Color(0xD82A1650)
+        else -> Color(0xD20C1122)
     }
 
-    // Strictly identical 2.dp border width across normal, accent, disabled, and focused states (solid bright neon on TV)
-    val borderBrush = if (isTv) {
-        when {
-            !enabled -> SolidColor(Color.White.copy(alpha = 0.14f))
-            isFocused -> SolidColor(ZuekoCyan)
-            accent -> SolidColor(ZuekoSky.copy(alpha = 0.85f))
-            else -> SolidColor(ZuekoViolet.copy(alpha = 0.36f))
-        }
-    } else {
-        when {
-            !enabled -> Brush.linearGradient(listOf(Color.White.copy(alpha = 0.14f), Color.White.copy(alpha = 0.10f)))
-            isFocused -> Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
-            accent -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.85f), ZuekoViolet.copy(alpha = 0.85f)))
-            else -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.36f), ZuekoSky.copy(alpha = 0.36f)))
-        }
+    // Focus highlighted ONLY by changing the 2.dp fixed border color
+    val borderColor = when {
+        !enabled -> Color.White.copy(alpha = 0.14f)
+        isFocused -> ZuekoCyan
+        accent -> ZuekoSky.copy(alpha = 0.80f)
+        else -> ZuekoViolet.copy(alpha = 0.36f)
     }
 
     Row(
@@ -2547,8 +2520,8 @@ private fun SettingsStableButton(
                 onFocusStateChanged = { isFocused = it }
             )
             .clip(shape)
-            .background(bgBrush)
-            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, borderBrush, shape)
+            .background(bgColor)
+            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, SolidColor(borderColor), shape)
             .clickable(
                 enabled = enabled,
                 interactionSource = interactionSource,
@@ -2571,7 +2544,7 @@ private fun SettingsStableButton(
         Text(
             text = text,
             color = if (enabled) Color.White else ZuekoTextSecondary.copy(alpha = 0.5f),
-            fontWeight = FontWeight.SemiBold, // Strictly constant normal & focused
+            fontWeight = FontWeight.SemiBold,
             fontSize = if (isTv) 12.5.sp else 13.5.sp,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
@@ -2590,39 +2563,15 @@ private fun SettingsStableChip(
     var isFocused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
     val shape = RoundedCornerShape(50)
-    val baseOpacity = if (isTv) 0.80f else (LocalGlassOpacity.current + 0.36f).coerceIn(0.42f, 0.90f)
 
-    val bgBrush = when {
-        isFocused -> Brush.linearGradient(
-            listOf(
-                lerp(ZuekoCyberGlassElevated, ZuekoSky, 0.28f).copy(alpha = 0.95f),
-                lerp(ZuekoCyberGlass, ZuekoViolet, 0.32f).copy(alpha = 0.95f)
-            )
-        )
-        selected -> Brush.linearGradient(
-            listOf(ZuekoViolet.copy(alpha = 0.34f), ZuekoSky.copy(alpha = 0.30f))
-        )
-        else -> Brush.linearGradient(
-            listOf(
-                ZuekoCyberGlassElevated.copy(alpha = baseOpacity),
-                Color(0xCC0A0D18).copy(alpha = baseOpacity)
-            )
-        )
-    }
+    // Static background (only reflects selected state, never flickers on focus)
+    val bgColor = if (selected) Color(0xD8211B48) else Color(0xCC0B1020)
 
-    // Strictly identical 2.dp border width across normal, selected, and focused states (solid bright neon on TV)
-    val borderBrush = if (isTv) {
-        when {
-            isFocused -> SolidColor(ZuekoCyan)
-            selected -> SolidColor(ZuekoSky)
-            else -> SolidColor(ZuekoViolet.copy(alpha = 0.32f))
-        }
-    } else {
-        when {
-            isFocused -> Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
-            selected -> Brush.linearGradient(listOf(ZuekoSky.copy(alpha = 0.95f), ZuekoViolet.copy(alpha = 0.95f)))
-            else -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.32f), ZuekoSky.copy(alpha = 0.28f)))
-        }
+    // Focus highlighted ONLY by changing the 2.dp fixed border color
+    val borderColor = when {
+        isFocused -> ZuekoCyan
+        selected -> ZuekoSky
+        else -> ZuekoViolet.copy(alpha = 0.32f)
     }
 
     Row(
@@ -2630,8 +2579,8 @@ private fun SettingsStableChip(
             .height(34.dp)
             .settingsGpuFocus(onFocusStateChanged = { isFocused = it })
             .clip(shape)
-            .background(bgBrush)
-            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, borderBrush, shape)
+            .background(bgColor)
+            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, SolidColor(borderColor), shape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -2644,8 +2593,8 @@ private fun SettingsStableChip(
         Text(
             text = label,
             fontSize = if (isTv) 12.sp else 13.sp,
-            fontWeight = FontWeight.SemiBold, // Strictly constant normal, selected, and focused
-            color = if (selected || isFocused) Color.White else ZuekoTextPrimary,
+            fontWeight = FontWeight.SemiBold,
+            color = if (selected) Color.White else ZuekoTextPrimary,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis
         )
@@ -2662,23 +2611,9 @@ private fun SettingsStableIconButton(
     buttonSize: Dp = 34.dp,
     iconSize: Dp = 16.dp
 ) {
-    val isTv = LocalIsTvDevice.current
     var isFocused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
-
-    val bgBrush = if (isFocused) {
-        Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.55f), ZuekoSky.copy(alpha = 0.55f)))
-    } else {
-        Brush.linearGradient(listOf(ZuekoCyberGlassElevated.copy(alpha = 0.76f), ZuekoCyberGlass.copy(alpha = 0.76f)))
-    }
-
-    val borderBrush = if (isTv) {
-        if (isFocused) SolidColor(ZuekoCyan) else SolidColor(ZuekoSky.copy(alpha = 0.36f))
-    } else if (isFocused) {
-        Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet))
-    } else {
-        Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.36f), ZuekoSky.copy(alpha = 0.36f)))
-    }
+    val borderColor = if (isFocused) ZuekoCyan else ZuekoSky.copy(alpha = 0.36f)
 
     Box(
         contentAlignment = Alignment.Center,
@@ -2686,8 +2621,8 @@ private fun SettingsStableIconButton(
             .size(buttonSize)
             .settingsGpuFocus(onFocusStateChanged = { isFocused = it })
             .clip(CircleShape)
-            .background(bgBrush)
-            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, borderBrush, CircleShape)
+            .background(Color(0xD20C1122))
+            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, SolidColor(borderColor), CircleShape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -2697,7 +2632,7 @@ private fun SettingsStableIconButton(
         Icon(
             imageVector = icon,
             contentDescription = contentDescription,
-            tint = if (isFocused) Color.White else tint,
+            tint = tint,
             modifier = Modifier.size(iconSize)
         )
     }
@@ -2711,49 +2646,25 @@ private fun SettingsStableCard(
     selected: Boolean = false,
     content: @Composable BoxScope.(isFocused: Boolean) -> Unit
 ) {
-    val isTv = LocalIsTvDevice.current
     var isFocused by remember { mutableStateOf(false) }
     val interactionSource = remember { MutableInteractionSource() }
-    val baseOpacity = if (isTv) 0.80f else (LocalGlassOpacity.current + 0.36f).coerceIn(0.42f, 0.90f)
 
-    val bgBrush = when {
-        isFocused -> Brush.linearGradient(
-            listOf(
-                lerp(ZuekoCyberGlassElevated, ZuekoSky, 0.24f).copy(alpha = 0.95f),
-                lerp(ZuekoCyberGlass, ZuekoViolet, 0.28f).copy(alpha = 0.94f)
-            )
-        )
-        selected -> Brush.linearGradient(
-            listOf(ZuekoViolet.copy(alpha = 0.28f), ZuekoSky.copy(alpha = 0.24f))
-        )
-        else -> Brush.linearGradient(
-            listOf(
-                ZuekoCyberGlassElevated.copy(alpha = baseOpacity),
-                Color(0xCC0A0D18).copy(alpha = baseOpacity)
-            )
-        )
-    }
+    // Static background (never swaps shader on focus)
+    val bgColor = if (selected) Color(0xD8181D42) else Color(0xCC0B0F1F)
 
-    val borderBrush = if (isTv) {
-        when {
-            isFocused -> SolidColor(ZuekoCyan)
-            selected -> SolidColor(ZuekoEmerald)
-            else -> SolidColor(ZuekoViolet.copy(alpha = 0.30f))
-        }
-    } else {
-        when {
-            isFocused -> Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
-            selected -> Brush.linearGradient(listOf(ZuekoEmerald.copy(alpha = 0.90f), ZuekoSky.copy(alpha = 0.90f)))
-            else -> Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.30f), ZuekoSky.copy(alpha = 0.26f)))
-        }
+    // Focus highlighted ONLY by changing the 2.dp fixed border color
+    val borderColor = when {
+        isFocused -> ZuekoCyan
+        selected -> ZuekoEmerald
+        else -> ZuekoViolet.copy(alpha = 0.30f)
     }
 
     Box(
         modifier = modifier
             .settingsGpuFocus(onFocusStateChanged = { isFocused = it })
             .clip(shape)
-            .background(bgBrush)
-            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, borderBrush, shape)
+            .background(bgColor)
+            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, SolidColor(borderColor), shape)
             .clickable(
                 interactionSource = interactionSource,
                 indication = null,
@@ -2795,7 +2706,7 @@ private fun SettingsSwitchCard(
                 Text(
                     text = title,
                     color = Color.White,
-                    fontWeight = FontWeight.SemiBold, // Constant normal & focused
+                    fontWeight = FontWeight.SemiBold,
                     fontSize = 13.5.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
@@ -2831,7 +2742,6 @@ private fun SettingsStableSlider(
     stepsCount: Int = 25,
     formatValue: ((Float) -> String)? = null
 ) {
-    val isTv = LocalIsTvDevice.current
     var isFocused by remember { mutableStateOf(false) }
     var localValue by remember { mutableFloatStateOf(value.coerceIn(valueRange.start, valueRange.endInclusive)) }
     val latestOnValueChange by rememberUpdatedState(onValueChange)
@@ -2847,14 +2757,7 @@ private fun SettingsStableSlider(
     val shape = RoundedCornerShape(14.dp)
     val stepDelta = (valueRange.endInclusive - valueRange.start) / stepsCount.coerceAtLeast(5).toFloat()
     val displayText = formatValue?.invoke(localValue) ?: valueText
-
-    val borderBrush = if (isTv) {
-        if (isFocused) SolidColor(ZuekoCyan) else SolidColor(ZuekoViolet.copy(alpha = 0.30f))
-    } else if (isFocused) {
-        Brush.linearGradient(listOf(Color.White, ZuekoSky, ZuekoViolet, Color.White))
-    } else {
-        Brush.linearGradient(listOf(ZuekoViolet.copy(alpha = 0.28f), ZuekoSky.copy(alpha = 0.28f)))
-    }
+    val borderColor = if (isFocused) ZuekoCyan else ZuekoViolet.copy(alpha = 0.30f)
 
     Box(
         modifier = modifier
@@ -2862,11 +2765,8 @@ private fun SettingsStableSlider(
             .height(76.dp)
             .settingsGpuFocus(onFocusStateChanged = { isFocused = it })
             .clip(shape)
-            .background(
-                if (isFocused) lerp(ZuekoCyberGlassElevated, ZuekoViolet, 0.24f).copy(alpha = 0.86f)
-                else ZuekoCyberGlass.copy(alpha = 0.68f)
-            )
-            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, borderBrush, shape)
+            .background(Color(0xCC0B0F1F))
+            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, SolidColor(borderColor), shape)
             .onPreviewKeyEvent { ev ->
                 when (ev.key) {
                     Key.DirectionLeft, Key.Minus -> {
@@ -2903,7 +2803,7 @@ private fun SettingsStableSlider(
                 Text(
                     text = label,
                     color = Color.White,
-                    fontWeight = FontWeight.SemiBold, // Constant normal & focused
+                    fontWeight = FontWeight.SemiBold,
                     fontSize = 13.sp,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -2911,8 +2811,8 @@ private fun SettingsStableSlider(
                 )
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = "◀ $displayText ▶", // Constant character layout width normal & focused
-                    color = if (isFocused) ZuekoSky else dynAccent,
+                    text = "◀ $displayText ▶",
+                    color = dynAccent,
                     fontWeight = FontWeight.Bold,
                     fontSize = 13.sp,
                     maxLines = 1,
@@ -2927,8 +2827,8 @@ private fun SettingsStableSlider(
                 },
                 valueRange = valueRange,
                 colors = SliderDefaults.colors(
-                    thumbColor = if (isFocused) Color.White else ZuekoSky,
-                    activeTrackColor = if (isFocused) ZuekoViolet else ZuekoSky,
+                    thumbColor = ZuekoSky,
+                    activeTrackColor = ZuekoSky,
                     inactiveTrackColor = Color.White.copy(alpha = 0.20f)
                 ),
                 modifier = Modifier
@@ -2949,23 +2849,9 @@ private fun SettingsStableTextField(
     isPassword: Boolean = false,
     modifier: Modifier = Modifier
 ) {
-    val isTv = LocalIsTvDevice.current
     val bringIntoViewRequester = remember { BringIntoViewRequester() }
     val scope = rememberCoroutineScope()
     var wasFocused by remember { mutableStateOf(false) }
-    val scaleMod = if (isTv) {
-        Modifier
-    } else {
-        val scale by animateFloatAsState(
-            targetValue = if (wasFocused) SettingsFocusSpec.FOCUS_SCALE_GPU else SettingsFocusSpec.UNFOCUSED_SCALE_GPU,
-            animationSpec = tween(durationMillis = 120),
-            label = "settings_input_gpu_scale"
-        )
-        Modifier.graphicsLayer {
-            scaleX = scale
-            scaleY = scale
-        }
-    }
     val shape = RoundedCornerShape(12.dp)
     val borderColor = if (wasFocused) ZuekoCyan else Color.White.copy(alpha = 0.24f)
 
@@ -2973,21 +2859,22 @@ private fun SettingsStableTextField(
         modifier = modifier
             .fillMaxWidth()
             .height(58.dp)
-            .zIndex(if (wasFocused) 1f else 0f)
             .bringIntoViewRequester(bringIntoViewRequester)
             .onFocusChanged { focusState ->
                 val nowFocused = focusState.isFocused || focusState.hasFocus
                 if (SettingsFocusSpec.shouldTriggerBringIntoView(wasFocused, nowFocused)) {
                     scope.launch {
-                        runCatching { bringIntoViewRequester.bringIntoView() }
+                        try {
+                            bringIntoViewRequester.bringIntoView()
+                        } catch (_: Exception) {
+                        }
                     }
                 }
                 wasFocused = nowFocused
             }
-            .then(scaleMod)
             .clip(shape)
-            .background(if (wasFocused) Color(0xFF0F3B5E).copy(alpha = 0.30f) else Color(0x55080C18))
-            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, borderColor, shape)
+            .background(Color(0x77080C18))
+            .border(SettingsFocusSpec.FIXED_BORDER_DP.dp, SolidColor(borderColor), shape)
     ) {
         OutlinedTextField(
             value = value,

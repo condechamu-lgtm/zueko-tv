@@ -45,6 +45,7 @@ import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -54,6 +55,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -62,12 +64,16 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import coil.compose.AsyncImage
+import coil.request.CachePolicy
+import coil.request.ImageRequest
 import com.zuekotv.app.data.live.IptvCountryFilter
 import com.zuekotv.app.data.live.IptvGenreFilter
 import com.zuekotv.app.data.live.MultiBlockChannel
@@ -444,12 +450,9 @@ private fun FocusedSphereQuickDeck(
                     .clip(CircleShape)
                     .border(2.dp, Brush.linearGradient(listOf(ZuekoCyan, ZuekoViolet, ZuekoAmber)), CircleShape)
             ) {
-                MediaArtwork(
+                M3uNeonSphereAsyncImage(
                     imageUrl = channel.logoUrl,
                     title = channel.name,
-                    contentScale = ContentScale.Crop,
-                    maxWidthPx = 140,
-                    maxHeightPx = 140,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -583,11 +586,14 @@ private fun NeonSphereChannelRow(
                 horizontalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 18.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.zuekoFocusRestorer().focusGroup()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusGroup()
             ) {
                 itemsIndexed(
                     items = channels,
-                    key = { idx, ch -> "${ch.key}_$idx" }
+                    key = { idx, ch -> "${ch.key}_$idx" },
+                    contentType = { _, _ -> "m3u_sphere" }
                 ) { idx, ch ->
                     var isFocused by remember { mutableStateOf(false) }
                     val interactionSource = remember { MutableInteractionSource() }
@@ -693,12 +699,9 @@ private fun NeonSphereChannelRow(
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                MediaArtwork(
+                                M3uNeonSphereAsyncImage(
                                     imageUrl = ch.logoUrl,
                                     title = ch.name,
-                                    contentScale = ContentScale.Crop,
-                                    maxWidthPx = 220,
-                                    maxHeightPx = 220,
                                     modifier = Modifier.fillMaxSize()
                                 )
 
@@ -771,6 +774,7 @@ private fun NeonSphereChannelRow(
 // (TV en Vivo, Películas M3U, Series M3U & Favoritos M3U — ZERO rectangular grids in M3U)
 // ============================================================================================
 
+@Immutable
 data class M3uNeonSphereEntry(
     val key: String,
     val title: String,
@@ -788,8 +792,11 @@ data class M3uNeonSphereEntry(
         playlistId = mediaItem?.sourceId ?: seriesGroup?.sourceId ?: 0L,
         rawGroupTitle = folderName
     )
-)
+) {
+    val id: String get() = key
+}
 
+@Immutable
 data class M3uNeonFolderRow(
     val folderName: String,
     val items: List<M3uNeonSphereEntry>,
@@ -797,11 +804,30 @@ data class M3uNeonFolderRow(
     val playlistId: Long = items.firstOrNull()?.playlistId ?: 0L,
     val rawGroupTitle: String = items.firstOrNull()?.rawGroupTitle ?: folderName,
     val folderToken: String = items.firstOrNull()?.folderToken
-        ?: com.zuekotv.app.data.m3u.M3uPlaylistIsolationEngine.buildIsolatedFolderToken(0L, folderName)
+        ?: com.zuekotv.app.data.m3u.M3uPlaylistIsolationEngine.buildIsolatedFolderToken(0L, folderName),
+    val totalItemCount: Int = items.size
+) {
+    val hasMoreItems: Boolean get() = totalItemCount > items.size
+    val hiddenMoreCount: Int get() = (totalItemCount - items.size).coerceAtLeast(0)
+    val groupName: String get() = "m3u_sphere_folder_$folderToken"
+}
+
+@Immutable
+data class M3uGroupedTabSnapshot(
+    val subFilter: M3uExclusiveSubFilter = M3uExclusiveSubFilter.LIVE_TV,
+    val viewingDeadFolder: Boolean = false,
+    val tabStorageKey: String = "",
+    val folderMemoryScopeKey: String = "",
+    val totalEntriesCount: Int = 0,
+    val searchQuery: String = "",
+    val selectedFolder: String = M3uFolderGroupingEngine.ALL_FOLDERS_CHIP,
+    val folderChips: List<Pair<String, Int>> = emptyList(),
+    val folderRows: List<M3uNeonFolderRow> = emptyList()
 )
 
 object M3uFolderGroupingEngine {
     const val ALL_FOLDERS_CHIP = "Todas"
+    const val MAX_ROW_ITEMS_IN_ALL_VIEW = 35
 
     fun preserveFolderName(rawGroupTitle: String): String {
         val trimmed = rawGroupTitle.trim()
@@ -848,6 +874,7 @@ object M3uFolderGroupingEngine {
         val distinctIds = items.asSequence().map { it.sourceId }.toSet()
         val multiPlaylistView = distinctIds.size > 1
         val prefixById = resolveUniquePlaylistPrefixMap(distinctIds, playlistNamesById)
+        val seenKeys = HashSet<String>(items.size * 2 + 4)
         val out = ArrayList<M3uNeonSphereEntry>(items.size)
         for (item in items) {
             val clean = item.cleanTitle.ifBlank { item.title }
@@ -881,9 +908,15 @@ object M3uFolderGroupingEngine {
                     item.genre.takeIf { it.isNotBlank() && !it.equals(rawGroup, ignoreCase = true) }
                 ).joinToString(" • ")
             }
+            val baseKey = item.streamKey.ifBlank { "m3u_${item.sourceId}_${out.size}" }
+            val uniqueKey = if (seenKeys.add(baseKey)) baseKey else {
+                val dup = "${baseKey}_dup_${out.size}"
+                seenKeys.add(dup)
+                dup
+            }
             out.add(
                 M3uNeonSphereEntry(
-                    key = item.streamKey,
+                    key = uniqueKey,
                     title = clean,
                     folderName = folderDisplay,
                     artworkUrl = item.logoUrl,
@@ -909,6 +942,7 @@ object M3uFolderGroupingEngine {
         val distinctIds = groups.asSequence().map { it.sourceId }.toSet()
         val multiPlaylistView = distinctIds.size > 1
         val prefixById = resolveUniquePlaylistPrefixMap(distinctIds, playlistNamesById)
+        val seenKeys = HashSet<String>(groups.size * 2 + 4)
         val out = ArrayList<M3uNeonSphereEntry>(groups.size)
         for (grp in groups) {
             val rawGroup = preserveFolderName(grp.category)
@@ -932,9 +966,15 @@ object M3uFolderGroupingEngine {
                 "${grp.episodeCount} episodios",
                 grp.genre.takeIf { it.isNotBlank() && !it.equals(rawGroup, ignoreCase = true) }
             ).joinToString(" • ")
+            val baseKey = "series_${grp.sourceId}_${grp.representativeKey}_${grp.seriesName}"
+            val uniqueKey = if (seenKeys.add(baseKey)) baseKey else {
+                val dup = "${baseKey}_dup_${out.size}"
+                seenKeys.add(dup)
+                dup
+            }
             out.add(
                 M3uNeonSphereEntry(
-                    key = "series_${grp.sourceId}_${grp.representativeKey}_${grp.seriesName}",
+                    key = uniqueKey,
                     title = grp.seriesName,
                     folderName = folderDisplay,
                     artworkUrl = grp.posterUrl,
@@ -975,12 +1015,15 @@ object M3uFolderGroupingEngine {
 
     /**
      * Filters by search query and active `group-title` chip, returning horizontal Neon Sphere rows
-     * strictly grouped by isolated `(playlistId, group-title)` `folderToken` so two playlists NEVER merge folders.
+     * strictly grouped by isolated `(playlistId, group-title)` `folderToken`.
+     * In `"Todas"` view, caps each horizontal row at the first [MAX_ROW_ITEMS_IN_ALL_VIEW] (35) items
+     * while preserving `totalItemCount` for the trailing `"Ver todos en esta carpeta"` sphere.
      */
     fun buildFolderRows(
         entries: List<M3uNeonSphereEntry>,
         selectedFolder: String,
-        searchQuery: String
+        searchQuery: String,
+        capInAllFoldersView: Boolean = true
     ): List<M3uNeonFolderRow> {
         val q = searchQuery.trim()
         val searched = if (q.length < 2) {
@@ -993,7 +1036,8 @@ object M3uFolderGroupingEngine {
                     it.subtitleText.contains(q, ignoreCase = true)
             }
         }
-        val filtered = if (selectedFolder.isBlank() || selectedFolder == ALL_FOLDERS_CHIP) {
+        val isAllFoldersView = selectedFolder.isBlank() || selectedFolder == ALL_FOLDERS_CHIP
+        val filtered = if (isAllFoldersView) {
             searched
         } else {
             searched.filter { it.folderName == selectedFolder || it.rawGroupTitle == selectedFolder }
@@ -1008,18 +1052,82 @@ object M3uFolderGroupingEngine {
         var idx = 0
         for ((token, list) in grouped) {
             val sample = list.first()
+            val fullSize = list.size
+            val visibleItems: List<M3uNeonSphereEntry> = if (
+                isAllFoldersView &&
+                capInAllFoldersView &&
+                fullSize > MAX_ROW_ITEMS_IN_ALL_VIEW
+            ) {
+                ArrayList(list.subList(0, MAX_ROW_ITEMS_IN_ALL_VIEW))
+            } else {
+                list
+            }
             rows.add(
                 M3uNeonFolderRow(
                     folderName = sample.folderName,
-                    items = list,
+                    items = visibleItems,
                     paletteIndex = idx++,
                     playlistId = sample.playlistId,
                     rawGroupTitle = sample.rawGroupTitle,
-                    folderToken = token
+                    folderToken = token,
+                    totalItemCount = fullSize
                 )
             )
         }
         return rows
+    }
+
+    /**
+     * Pure worker-thread builder executed on `Dispatchers.Default` inside `MainViewModel`
+     * so all `group-title` chip extraction, search filtering, and 35-item row slicing happen off the Main Thread.
+     */
+    fun buildPreGroupedTabSnapshot(
+        subFilter: M3uExclusiveSubFilter,
+        viewingDeadFolder: Boolean,
+        tabStorageKey: String,
+        folderMemoryScopeKey: String,
+        entries: List<M3uNeonSphereEntry>,
+        requestedSelectedFolder: String,
+        searchQuery: String
+    ): M3uGroupedTabSnapshot {
+        if (entries.isEmpty()) {
+            return M3uGroupedTabSnapshot(
+                subFilter = subFilter,
+                viewingDeadFolder = viewingDeadFolder,
+                tabStorageKey = tabStorageKey,
+                folderMemoryScopeKey = folderMemoryScopeKey,
+                totalEntriesCount = 0,
+                searchQuery = searchQuery,
+                selectedFolder = ALL_FOLDERS_CHIP,
+                folderChips = listOf(ALL_FOLDERS_CHIP to 0),
+                folderRows = emptyList()
+            )
+        }
+        val chips = buildDynamicFolderChips(entries)
+        val safeFolder = if (requestedSelectedFolder.isBlank() || requestedSelectedFolder == ALL_FOLDERS_CHIP) {
+            ALL_FOLDERS_CHIP
+        } else if (chips.any { it.first == requestedSelectedFolder }) {
+            requestedSelectedFolder
+        } else {
+            ALL_FOLDERS_CHIP
+        }
+        val rows = buildFolderRows(
+            entries = entries,
+            selectedFolder = safeFolder,
+            searchQuery = searchQuery,
+            capInAllFoldersView = true
+        )
+        return M3uGroupedTabSnapshot(
+            subFilter = subFilter,
+            viewingDeadFolder = viewingDeadFolder,
+            tabStorageKey = tabStorageKey,
+            folderMemoryScopeKey = folderMemoryScopeKey,
+            totalEntriesCount = entries.size,
+            searchQuery = searchQuery,
+            selectedFolder = safeFolder,
+            folderChips = chips,
+            folderRows = rows
+        )
     }
 }
 
@@ -1035,10 +1143,12 @@ private val FOLDER_NEON_PALETTES: List<Pair<Color, Color>> = listOf(
 @OptIn(ExperimentalFoundationApi::class, ExperimentalLayoutApi::class)
 @Composable
 fun M3uAddedListNeonSpheresView(
-    entries: List<M3uNeonSphereEntry>,
+    entries: List<M3uNeonSphereEntry> = emptyList(),
     searchQuery: String,
     emptyMessage: String,
     inDeadFolder: Boolean = false,
+    preGroupedSnapshot: M3uGroupedTabSnapshot? = null,
+    onSelectFolderExternal: ((String) -> Unit)? = null,
     onAddM3uList: (() -> Unit)? = null,
     onOpenPlaylistManager: (() -> Unit)? = null,
     onPrimaryAction: (M3uNeonSphereEntry) -> Unit,
@@ -1053,38 +1163,61 @@ fun M3uAddedListNeonSpheresView(
     val focusStore = LocalNavigationFocusMemory.current
     val focusRegistry = rememberScreenFocusRegistry(tabStorageKey)
 
-    val folderChips = remember(entries) {
-        M3uFolderGroupingEngine.buildDynamicFolderChips(entries)
-    }
+    val usePreGrouped = preGroupedSnapshot != null &&
+        preGroupedSnapshot.folderMemoryScopeKey == folderMemoryScopeKey
 
-    var selectedFolder by remember(folderMemoryScopeKey) {
+    var localSelectedFolder by remember(folderMemoryScopeKey) {
         mutableStateOf(
             focusStore?.getSelectedM3uFolder(folderMemoryScopeKey)
                 ?: M3uFolderGroupingEngine.ALL_FOLDERS_CHIP
         )
     }
 
-    val safeSelectedFolder = remember(selectedFolder, folderChips, folderMemoryScopeKey) {
-        if (focusStore != null) {
-            focusStore.resolveActiveM3uFolder(folderMemoryScopeKey, folderChips)
-        } else {
-            if (folderChips.any { it.first == selectedFolder }) selectedFolder
-            else M3uFolderGroupingEngine.ALL_FOLDERS_CHIP
+    val folderChips = if (usePreGrouped) {
+        preGroupedSnapshot!!.folderChips
+    } else {
+        remember(entries) {
+            M3uFolderGroupingEngine.buildDynamicFolderChips(entries)
+        }
+    }
+
+    val safeSelectedFolder = if (usePreGrouped) {
+        preGroupedSnapshot!!.selectedFolder
+    } else {
+        remember(localSelectedFolder, folderChips, folderMemoryScopeKey) {
+            if (focusStore != null) {
+                focusStore.resolveActiveM3uFolder(folderMemoryScopeKey, folderChips)
+            } else {
+                if (folderChips.any { it.first == localSelectedFolder }) localSelectedFolder
+                else M3uFolderGroupingEngine.ALL_FOLDERS_CHIP
+            }
         }
     }
 
     val selectM3uFolder: (String) -> Unit = { nextFolder ->
         val clean = nextFolder.ifBlank { M3uFolderGroupingEngine.ALL_FOLDERS_CHIP }
-        selectedFolder = clean
+        localSelectedFolder = clean
         focusStore?.setSelectedM3uFolder(folderMemoryScopeKey, clean)
+        onSelectFolderExternal?.invoke(clean)
     }
 
-    val folderRows = remember(entries, safeSelectedFolder, searchQuery) {
-        M3uFolderGroupingEngine.buildFolderRows(
-            entries = entries,
-            selectedFolder = safeSelectedFolder,
-            searchQuery = searchQuery
-        )
+    val folderRows = if (usePreGrouped) {
+        preGroupedSnapshot!!.folderRows
+    } else {
+        remember(entries, safeSelectedFolder, searchQuery) {
+            M3uFolderGroupingEngine.buildFolderRows(
+                entries = entries,
+                selectedFolder = safeSelectedFolder,
+                searchQuery = searchQuery,
+                capInAllFoldersView = true
+            )
+        }
+    }
+
+    val totalAvailableCount = if (usePreGrouped) {
+        preGroupedSnapshot!!.totalEntriesCount
+    } else {
+        entries.size
     }
 
     val firstEntry = remember(folderRows) {
@@ -1125,11 +1258,11 @@ fun M3uAddedListNeonSpheresView(
         store = focusStore,
         verticalListState = folderVerticalListState,
         verticalRowIndexResolver = { rKey ->
-            folderRows.indexOfFirst { "m3u_sphere_folder_${it.folderToken}" == rKey }
+            folderRows.indexOfFirst { it.groupName == rKey }
         }
     )
 
-    if (entries.isEmpty()) {
+    if (totalAvailableCount == 0) {
         GlassPanel(
             shape = RoundedCornerShape(22.dp),
             modifier = modifier
@@ -1183,16 +1316,13 @@ fun M3uAddedListNeonSpheresView(
             contentPadding = PaddingValues(horizontal = 2.dp),
             modifier = Modifier
                 .fillMaxWidth()
-                .zuekoFocusRestorer()
                 .focusGroup()
         ) {
             items(
                 items = folderChips,
-                key = { (folder, _) -> "m3u_grp_chip_$folder" }
+                key = { (folder, _) -> "m3u_grp_chip_$folder" },
+                contentType = { "m3u_folder_chip" }
             ) { (folder, count) ->
-                val chipBringIntoView = remember { BringIntoViewRequester() }
-                val scope = rememberCoroutineScope()
-                var wasChipFocused by remember { mutableStateOf(false) }
                 val label = if (folder == M3uFolderGroupingEngine.ALL_FOLDERS_CHIP) {
                     "📁 Todas ($count)"
                 } else {
@@ -1201,21 +1331,12 @@ fun M3uAddedListNeonSpheresView(
                 GlassFilterChip(
                     label = label,
                     selected = safeSelectedFolder == folder,
-                    modifier = Modifier
-                        .bringIntoViewRequester(chipBringIntoView)
-                        .onFocusChanged { st ->
-                            val now = st.isFocused || st.hasFocus
-                            if (now && !wasChipFocused) {
-                                scope.launch { runCatching { chipBringIntoView.bringIntoView() } }
-                            }
-                            wasChipFocused = now
-                        },
                     onClick = { selectM3uFolder(folder) }
                 )
             }
         }
 
-        // 2. Focused Neon Sphere Quick Action Deck
+        // 2. Focused Neon Sphere Quick Action Deck (fixed height on TV so vertical list never shifts)
         if (activeFocused != null) {
             val item = activeFocused.mediaItem
             val grp = activeFocused.seriesGroup
@@ -1228,7 +1349,13 @@ fun M3uAddedListNeonSpheresView(
             GlassPanel(
                 shape = RoundedCornerShape(22.dp),
                 extraOpacityBoost = 0.24f,
-                modifier = Modifier.fillMaxWidth()
+                modifier = if (isTv) {
+                    Modifier
+                        .fillMaxWidth()
+                        .height(64.dp)
+                } else {
+                    Modifier.fillMaxWidth()
+                }
             ) {
                 Row(
                     modifier = Modifier
@@ -1249,12 +1376,9 @@ fun M3uAddedListNeonSpheresView(
                             ),
                         contentAlignment = Alignment.Center
                     ) {
-                        MediaArtwork(
+                        M3uNeonSphereAsyncImage(
                             imageUrl = activeFocused.artworkUrl,
                             title = activeFocused.title,
-                            contentScale = ContentScale.Crop,
-                            maxWidthPx = 180,
-                            maxHeightPx = 180,
                             modifier = Modifier
                                 .fillMaxSize()
                                 .clip(CircleShape)
@@ -1351,7 +1475,7 @@ fun M3uAddedListNeonSpheresView(
             }
         }
 
-        // 3. Folder-Grouped Horizontal Rows of Neon Spheres
+        // 3. Folder-Grouped Horizontal Rows of Neon Spheres (D-Pad always scrolls down smoothly)
         if (folderRows.isEmpty()) {
             GlassPanel(modifier = Modifier.fillMaxWidth()) {
                 Text(
@@ -1365,16 +1489,16 @@ fun M3uAddedListNeonSpheresView(
                 state = folderVerticalListState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .zuekoFocusRestorer()
-                    .focusGroup(),
+                    .zuekoFocusRestorer(),
                 verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 14.dp),
                 contentPadding = PaddingValues(bottom = if (isTv) 28.dp else 88.dp)
             ) {
                 items(
                     items = folderRows,
-                    key = { row -> "m3u_sphere_folder_${row.folderToken}" }
+                    key = { row -> row.groupName },
+                    contentType = { "m3u_row" }
                 ) { row ->
-                    val folderRowKey = "m3u_sphere_folder_${row.folderToken}"
+                    val folderRowKey = row.groupName
                     val (primaryNeon, secondaryNeon) = FOLDER_NEON_PALETTES[row.paletteIndex % FOLDER_NEON_PALETTES.size]
                     M3uUserFolderNeonSpheresRow(
                         rowKey = folderRowKey,
@@ -1382,6 +1506,8 @@ fun M3uAddedListNeonSpheresView(
                         focusRegistry = focusRegistry,
                         folderName = row.folderName,
                         items = row.items,
+                        totalItemCount = row.totalItemCount,
+                        hasMoreItems = row.hasMoreItems,
                         primaryNeon = primaryNeon,
                         secondaryNeon = secondaryNeon,
                         activeFocusedKey = activeFocused?.key.orEmpty(),
@@ -1406,7 +1532,6 @@ fun M3uAddedListNeonSpheresView(
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun M3uUserFolderNeonSpheresRow(
     rowKey: String,
@@ -1414,6 +1539,8 @@ private fun M3uUserFolderNeonSpheresRow(
     focusRegistry: ScreenFocusRegistry,
     folderName: String,
     items: List<M3uNeonSphereEntry>,
+    totalItemCount: Int = items.size,
+    hasMoreItems: Boolean = false,
     primaryNeon: Color,
     secondaryNeon: Color,
     activeFocusedKey: String,
@@ -1456,11 +1583,15 @@ private fun M3uUserFolderNeonSpheresRow(
                 overflow = TextOverflow.Ellipsis
             )
             Text(
-                text = "(${items.size})",
+                text = if (hasMoreItems) "(${items.size}/$totalItemCount)" else "($totalItemCount)",
                 color = primaryNeon,
                 fontWeight = FontWeight.Bold,
                 fontSize = 11.5.sp,
-                modifier = Modifier.clickable { onSelectFolderOnly() }
+                modifier = if (isTv) {
+                    Modifier.focusProperties { canFocus = false }
+                } else {
+                    Modifier.clickable { onSelectFolderOnly() }
+                }
             )
         }
 
@@ -1492,11 +1623,14 @@ private fun M3uUserFolderNeonSpheresRow(
                 horizontalArrangement = Arrangement.spacedBy(if (isTv) 16.dp else 18.dp),
                 contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.zuekoFocusRestorer().focusGroup()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusGroup()
             ) {
                 itemsIndexed(
                     items = items,
-                    key = { idx, entry -> "${entry.key}_$idx" }
+                    key = { _, entry -> entry.id },
+                    contentType = { _, _ -> "m3u_sphere" }
                 ) { idx, entry ->
                     var isFocused by remember { mutableStateOf(false) }
                     val interactionSource = remember { MutableInteractionSource() }
@@ -1516,15 +1650,12 @@ private fun M3uUserFolderNeonSpheresRow(
                     }
                     val rimA = if (idx % 2 == 0) primaryNeon else secondaryNeon
                     val rimB = if (idx % 2 == 0) secondaryNeon else ZuekoViolet
-                    val bringIntoViewRequester = remember { BringIntoViewRequester() }
-                    val scope = rememberCoroutineScope()
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(4.dp),
                         modifier = Modifier
                             .width(baseSize + 22.dp)
-                            .bringIntoViewRequester(bringIntoViewRequester)
                             .zIndex(if (isFocused) 20f else 1f)
                             .then(scaleMod)
                             .bindFocusMemoryItem(
@@ -1537,13 +1668,9 @@ private fun M3uUserFolderNeonSpheresRow(
                             )
                             .onFocusChanged { st ->
                                 val f = st.isFocused
-                                val was = isFocused
                                 isFocused = f
                                 if (f) {
                                     onEntryFocused(entry)
-                                    if (!was) {
-                                        scope.launch { runCatching { bringIntoViewRequester.bringIntoView() } }
-                                    }
                                 }
                             }
                             .clickable(
@@ -1607,12 +1734,9 @@ private fun M3uUserFolderNeonSpheresRow(
                                     ),
                                 contentAlignment = Alignment.Center
                             ) {
-                                MediaArtwork(
+                                M3uNeonSphereAsyncImage(
                                     imageUrl = entry.artworkUrl,
                                     title = entry.title,
-                                    contentScale = ContentScale.Crop,
-                                    maxWidthPx = 220,
-                                    maxHeightPx = 220,
                                     modifier = Modifier.fillMaxSize()
                                 )
 
@@ -1666,7 +1790,7 @@ private fun M3uUserFolderNeonSpheresRow(
                         Text(
                             text = entry.title,
                             color = if (isFocused) Color.White else Color.White.copy(alpha = 0.88f),
-                            fontWeight = if (isFocused) FontWeight.ExtraBold else FontWeight.SemiBold,
+                            fontWeight = if (isTv) FontWeight.SemiBold else if (isFocused) FontWeight.ExtraBold else FontWeight.SemiBold,
                             fontSize = 11.sp,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
@@ -1675,7 +1799,173 @@ private fun M3uUserFolderNeonSpheresRow(
                         )
                     }
                 }
+
+                // Final Neon Sphere in `"Todas"` view when folder has > 35 elements: "Ver todos en esta carpeta"
+                if (hasMoreItems) {
+                    val remainingCount = (totalItemCount - items.size).coerceAtLeast(1)
+                    item(
+                        key = "ver_todos_$rowKey",
+                        contentType = "m3u_sphere"
+                    ) {
+                        M3uSeeAllInFolderNeonSphere(
+                            remainingCount = remainingCount,
+                            totalCount = totalItemCount,
+                            primaryNeon = primaryNeon,
+                            secondaryNeon = secondaryNeon,
+                            baseSize = baseSize,
+                            onClick = onSelectFolderOnly
+                        )
+                    }
+                }
             }
+        }
+    }
+}
+
+/**
+ * Trailing Neon Sphere rendered at index 35 in `"Todas"` view so the user can open all items of that `group-title` folder.
+ */
+@Composable
+private fun M3uSeeAllInFolderNeonSphere(
+    remainingCount: Int,
+    totalCount: Int,
+    primaryNeon: Color,
+    secondaryNeon: Color,
+    baseSize: androidx.compose.ui.unit.Dp,
+    onClick: () -> Unit
+) {
+    val isTv = LocalIsTvDevice.current
+    var isFocused by remember { mutableStateOf(false) }
+    val interactionSource = remember { MutableInteractionSource() }
+
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+        modifier = Modifier
+            .width(baseSize + 26.dp)
+            .onFocusChanged { isFocused = it.isFocused }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                onClick = onClick
+            )
+    ) {
+        Box(
+            contentAlignment = Alignment.Center,
+            modifier = Modifier.size(baseSize + 14.dp)
+        ) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val r = size.minDimension * 0.48f
+                val strokePx = if (isTv) 2.dp.toPx() else if (isFocused) 3.4f else 1.8f
+                drawCircle(
+                    color = if (isFocused) ZuekoCyan else primaryNeon.copy(alpha = 0.60f),
+                    radius = r,
+                    style = Stroke(width = strokePx)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(baseSize - 4.dp)
+                    .clip(CircleShape)
+                    .background(
+                        Brush.radialGradient(
+                            colors = listOf(Color(0xFF1F2752), Color(0xFF0A0F24))
+                        )
+                    )
+                    .border(
+                        width = 2.dp,
+                        brush = SolidColor(if (isFocused) ZuekoCyan else secondaryNeon.copy(alpha = 0.80f)),
+                        shape = CircleShape
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Text(
+                        text = "+$remainingCount",
+                        color = Color.White,
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 15.sp,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "de $totalCount",
+                        color = ZuekoCyan,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 9.5.sp,
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        Text(
+            text = "Ver todos en esta carpeta",
+            color = if (isFocused) ZuekoCyan else Color.White.copy(alpha = 0.92f),
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 10.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+/**
+ * Dedicated low-RAM Coil AsyncImage for M3U Neon Spheres:
+ * strictly enforces `size(180, 180)`, `crossfade(false)`, `allowHardware(true)`, and `diskCachePolicy(CachePolicy.ENABLED)`
+ * to eliminate OOM crashes and texture thrashing on Android TV Boxes.
+ */
+@Composable
+fun M3uNeonSphereAsyncImage(
+    imageUrl: String,
+    title: String,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val trimmed = imageUrl.trim()
+    val initials = remember(title) {
+        title.trim()
+            .split(Regex("\\s+"))
+            .filter { it.isNotEmpty() && it[0].isLetterOrDigit() }
+            .take(2)
+            .joinToString("") { it.take(1).uppercase() }
+            .ifEmpty { "TV" }
+    }
+    var loadFailed by remember(trimmed) { mutableStateOf(false) }
+
+    Box(
+        modifier = modifier,
+        contentAlignment = Alignment.Center
+    ) {
+        if (trimmed.isEmpty() || loadFailed) {
+            Text(
+                text = initials,
+                color = Color.White.copy(alpha = 0.90f),
+                fontWeight = FontWeight.ExtraBold,
+                fontSize = 15.sp,
+                maxLines = 1
+            )
+        } else {
+            val request = remember(context, trimmed) {
+                ImageRequest.Builder(context)
+                    .data(trimmed)
+                    .size(180, 180)
+                    .crossfade(false)
+                    .allowHardware(true)
+                    .diskCachePolicy(CachePolicy.ENABLED)
+                    .memoryCachePolicy(CachePolicy.ENABLED)
+                    .build()
+            }
+            AsyncImage(
+                model = request,
+                contentDescription = title,
+                contentScale = ContentScale.Crop,
+                onError = { loadFailed = true },
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
@@ -1837,9 +2127,15 @@ fun M3uSeriesEpisodesNeonSpheresView(
             LazyRow(
                 state = seasonChipsState,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.zuekoFocusRestorer().focusGroup()
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .focusGroup()
             ) {
-                items(seasons, key = { "m3u_ep_season_$it" }) { sNum ->
+                items(
+                    items = seasons,
+                    key = { "m3u_ep_season_$it" },
+                    contentType = { "m3u_season_chip" }
+                ) { sNum ->
                     GlassFilterChip(
                         label = "Temporada $sNum",
                         selected = selectedSeason == sNum,
@@ -1865,12 +2161,15 @@ fun M3uSeriesEpisodesNeonSpheresView(
                 state = seasonVerticalState,
                 modifier = Modifier
                     .fillMaxSize()
-                    .zuekoFocusRestorer()
-                    .focusGroup(),
+                    .zuekoFocusRestorer(),
                 verticalArrangement = Arrangement.spacedBy(if (isTv) 10.dp else 14.dp),
                 contentPadding = PaddingValues(bottom = 28.dp)
             ) {
-                items(seasonRows, key = { "m3u_ep_row_${it.folderName}" }) { row ->
+                items(
+                    items = seasonRows,
+                    key = { "m3u_ep_row_${it.folderName}" },
+                    contentType = { "m3u_row" }
+                ) { row ->
                     val epRowKey = "m3u_ep_row_${row.folderName}"
                     val (primaryNeon, secondaryNeon) = FOLDER_NEON_PALETTES[row.paletteIndex % FOLDER_NEON_PALETTES.size]
                     M3uUserFolderNeonSpheresRow(

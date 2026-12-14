@@ -129,6 +129,7 @@ import com.zuekotv.app.data.model.TodayForYouPick
 import com.zuekotv.app.util.DoctorZuekoEngine
 import com.zuekotv.app.util.M3uDeadChannelCleaner
 import com.zuekotv.app.util.StremioM3uSeparationGuard
+import kotlinx.coroutines.flow.flowOn
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -6015,6 +6016,135 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val isKidsProfile: StateFlow<Boolean> = userProfileState
         .map { KidsModeFilter.isKids(it.profileId) }
         .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+
+    // --- v1.4.8 Off-Main-Thread M3U `group-title` Pre-Grouping on Dispatchers.Default ---
+    private val _m3uInternalSearchQuery = MutableStateFlow("")
+    val m3uInternalSearchQuery: StateFlow<String> = _m3uInternalSearchQuery.asStateFlow()
+
+    private val _m3uFolderSelectionTick = MutableStateFlow(0)
+
+    fun setM3uInternalSearchQuery(query: String) {
+        if (_m3uInternalSearchQuery.value != query) {
+            _m3uInternalSearchQuery.value = query
+            focusMemoryStore.setStringState("m3u_search_query", query)
+        }
+    }
+
+    fun selectM3uFolderForScope(folderMemoryScopeKey: String, folderName: String) {
+        val clean = folderName.ifBlank { com.zuekotv.app.ui.screens.M3uFolderGroupingEngine.ALL_FOLDERS_CHIP }
+        focusMemoryStore.setSelectedM3uFolder(folderMemoryScopeKey, clean)
+        _m3uFolderSelectionTick.value += 1
+    }
+
+    private data class M3uGroupingControlState(
+        val subFilter: M3uExclusiveSubFilter,
+        val viewingDead: Boolean,
+        val effectiveScopeId: Long,
+        val kids: Boolean,
+        val searchQuery: String,
+        val folderTick: Int,
+        val playlistNamesById: Map<Long, String>
+    )
+
+    val m3uPreGroupedSnapshot: StateFlow<com.zuekotv.app.ui.screens.M3uGroupedTabSnapshot> = combine(
+        combine(_m3uExclusiveSubFilter, _viewingDeadFolder, effectiveM3uPlaylistScopeId) { sub, dead, scope ->
+            Triple(sub, dead, scope)
+        },
+        combine(isKidsProfile, _m3uInternalSearchQuery, _m3uFolderSelectionTick) { kids, q, tick ->
+            Triple(kids, q, tick)
+        },
+        sources.map { list -> list.associate { it.id to it.name } }.distinctUntilChanged()
+    ) { (sub, dead, scope), (kids, q, tick), namesMap ->
+        M3uGroupingControlState(sub, dead, scope, kids, q, tick, namesMap)
+    }.flatMapLatest { ctrl ->
+        val tabKey = com.zuekotv.app.ui.navigation.NavigationScreenKeys.m3uAddedList(
+            ctrl.subFilter,
+            if (ctrl.subFilter == M3uExclusiveSubFilter.LIVE_TV) ctrl.viewingDead else false
+        )
+        val folderScopeKey = "${tabKey}_pl_${ctrl.effectiveScopeId}"
+        val requestedFolder = focusMemoryStore.getSelectedM3uFolder(folderScopeKey)
+
+        when (ctrl.subFilter) {
+            M3uExclusiveSubFilter.TV_COLOMBIA -> flowOf(
+                com.zuekotv.app.ui.screens.M3uGroupedTabSnapshot(
+                    subFilter = ctrl.subFilter,
+                    viewingDeadFolder = ctrl.viewingDead,
+                    tabStorageKey = tabKey,
+                    folderMemoryScopeKey = folderScopeKey
+                )
+            )
+            M3uExclusiveSubFilter.LIVE_TV -> combine(liveChannels, epgMap) { chList, epg ->
+                val safeList = KidsModeFilter.filterMediaItems(chList, ctrl.kids)
+                val entries = com.zuekotv.app.ui.screens.M3uFolderGroupingEngine.fromMediaItems(
+                    items = safeList,
+                    epgMap = epg,
+                    playlistNamesById = ctrl.playlistNamesById
+                )
+                com.zuekotv.app.ui.screens.M3uFolderGroupingEngine.buildPreGroupedTabSnapshot(
+                    subFilter = ctrl.subFilter,
+                    viewingDeadFolder = ctrl.viewingDead,
+                    tabStorageKey = tabKey,
+                    folderMemoryScopeKey = folderScopeKey,
+                    entries = entries,
+                    requestedSelectedFolder = requestedFolder,
+                    searchQuery = ctrl.searchQuery
+                )
+            }
+            M3uExclusiveSubFilter.MOVIES_M3U -> movies.map { mvList ->
+                val safeList = KidsModeFilter.filterMediaItems(mvList, ctrl.kids)
+                val entries = com.zuekotv.app.ui.screens.M3uFolderGroupingEngine.fromMediaItems(
+                    items = safeList,
+                    playlistNamesById = ctrl.playlistNamesById
+                )
+                com.zuekotv.app.ui.screens.M3uFolderGroupingEngine.buildPreGroupedTabSnapshot(
+                    subFilter = ctrl.subFilter,
+                    viewingDeadFolder = false,
+                    tabStorageKey = tabKey,
+                    folderMemoryScopeKey = folderScopeKey,
+                    entries = entries,
+                    requestedSelectedFolder = requestedFolder,
+                    searchQuery = ctrl.searchQuery
+                )
+            }
+            M3uExclusiveSubFilter.SERIES_M3U -> seriesGroups.map { grpList ->
+                val entries = com.zuekotv.app.ui.screens.M3uFolderGroupingEngine.fromSeriesGroups(
+                    groups = grpList,
+                    playlistNamesById = ctrl.playlistNamesById
+                )
+                com.zuekotv.app.ui.screens.M3uFolderGroupingEngine.buildPreGroupedTabSnapshot(
+                    subFilter = ctrl.subFilter,
+                    viewingDeadFolder = false,
+                    tabStorageKey = tabKey,
+                    folderMemoryScopeKey = folderScopeKey,
+                    entries = entries,
+                    requestedSelectedFolder = requestedFolder,
+                    searchQuery = ctrl.searchQuery
+                )
+            }
+            M3uExclusiveSubFilter.FAVORITES_M3U -> combine(favorites, epgMap) { favList, epg ->
+                val safeList = KidsModeFilter.filterMediaItems(favList, ctrl.kids)
+                val entries = com.zuekotv.app.ui.screens.M3uFolderGroupingEngine.fromMediaItems(
+                    items = safeList,
+                    epgMap = epg,
+                    playlistNamesById = ctrl.playlistNamesById
+                )
+                com.zuekotv.app.ui.screens.M3uFolderGroupingEngine.buildPreGroupedTabSnapshot(
+                    subFilter = ctrl.subFilter,
+                    viewingDeadFolder = false,
+                    tabStorageKey = tabKey,
+                    folderMemoryScopeKey = folderScopeKey,
+                    entries = entries,
+                    requestedSelectedFolder = requestedFolder,
+                    searchQuery = ctrl.searchQuery
+                )
+            }
+        }
+    }.flowOn(kotlinx.coroutines.Dispatchers.Default)
+        .stateIn(
+            viewModelScope,
+            SharingStarted.WhileSubscribed(5000),
+            com.zuekotv.app.ui.screens.M3uGroupedTabSnapshot()
+        )
 
     fun switchToKidsProfile(newPin: String = "") {
         viewModelScope.launch {

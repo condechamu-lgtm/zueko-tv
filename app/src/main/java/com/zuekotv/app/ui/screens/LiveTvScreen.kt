@@ -173,7 +173,12 @@ fun LiveTvScreen(
     colombiaChannelCount: Int = 0,
     colombiaContent: @Composable (searchQuery: String) -> Unit = {},
     // v1.4.0 PRO: Image 5 Exclusive 3-Row Neon Spheres Hub (🇨🇴 TV Colombia + 🌎 TV Latina + ⭐ TV Premium)
-    neonSpheresHubContent: (@Composable (searchQuery: String) -> Unit)? = null
+    neonSpheresHubContent: (@Composable (searchQuery: String) -> Unit)? = null,
+    // v1.4.8 Off-Main-Thread Pre-Grouped M3U Snapshot (Dispatchers.Default)
+    preGroupedSnapshot: M3uGroupedTabSnapshot? = null,
+    externalM3uSearchQuery: String? = null,
+    onExternalM3uSearchQueryChange: ((String) -> Unit)? = null,
+    onSelectM3uFolderInViewModel: ((folderMemoryScopeKey: String, folderName: String) -> Unit)? = null
 ) {
     val focusStore = LocalNavigationFocusMemory.current
     var prevM3uSeriesKey by remember {
@@ -216,14 +221,17 @@ fun LiveTvScreen(
     var showM3uSearch by remember {
         mutableStateOf(focusStore?.getBooleanState("m3u_show_search", false) ?: false)
     }
-    var m3uSearchQuery by remember {
+    var localM3uSearchQuery by remember {
         mutableStateOf(focusStore?.getStringState("m3u_search_query", "") ?: "")
+    }
+    val m3uSearchQuery = externalM3uSearchQuery ?: localM3uSearchQuery
+    val updateM3uSearchQuery: (String) -> Unit = { next ->
+        localM3uSearchQuery = next
+        focusStore?.setStringState("m3u_search_query", next)
+        onExternalM3uSearchQueryChange?.invoke(next)
     }
     LaunchedEffect(showM3uSearch) {
         focusStore?.setBooleanState("m3u_show_search", showM3uSearch)
-    }
-    LaunchedEffect(m3uSearchQuery) {
-        focusStore?.setStringState("m3u_search_query", m3uSearchQuery)
     }
 
     val enabledSources = remember(m3uSources) {
@@ -249,17 +257,19 @@ fun LiveTvScreen(
         )
     }
 
-    val liveSphereEntries = remember(channels, epgMap, playlistNamesById) {
-        M3uFolderGroupingEngine.fromMediaItems(channels, epgMap, playlistNamesById)
+    // When MainViewModel supplies preGroupedSnapshot (Dispatchers.Default), skip all Main-Thread list mapping!
+    val hasOffThreadGrouping = preGroupedSnapshot != null
+    val liveSphereEntries = remember(hasOffThreadGrouping, channels, epgMap, playlistNamesById) {
+        if (hasOffThreadGrouping) emptyList() else M3uFolderGroupingEngine.fromMediaItems(channels, epgMap, playlistNamesById)
     }
-    val movieSphereEntries = remember(m3uMovies, playlistNamesById) {
-        M3uFolderGroupingEngine.fromMediaItems(m3uMovies, emptyMap(), playlistNamesById)
+    val movieSphereEntries = remember(hasOffThreadGrouping, m3uMovies, playlistNamesById) {
+        if (hasOffThreadGrouping) emptyList() else M3uFolderGroupingEngine.fromMediaItems(m3uMovies, emptyMap(), playlistNamesById)
     }
-    val seriesSphereEntries = remember(m3uSeriesGroups, playlistNamesById) {
-        M3uFolderGroupingEngine.fromSeriesGroups(m3uSeriesGroups, playlistNamesById)
+    val seriesSphereEntries = remember(hasOffThreadGrouping, m3uSeriesGroups, playlistNamesById) {
+        if (hasOffThreadGrouping) emptyList() else M3uFolderGroupingEngine.fromSeriesGroups(m3uSeriesGroups, playlistNamesById)
     }
-    val favoriteSphereEntries = remember(m3uFavorites, epgMap, playlistNamesById) {
-        M3uFolderGroupingEngine.fromMediaItems(m3uFavorites, epgMap, playlistNamesById)
+    val favoriteSphereEntries = remember(hasOffThreadGrouping, m3uFavorites, epgMap, playlistNamesById) {
+        if (hasOffThreadGrouping) emptyList() else M3uFolderGroupingEngine.fromMediaItems(m3uFavorites, epgMap, playlistNamesById)
     }
 
     val openPlaylistManagerAction: (() -> Unit)? = if (m3uSources.isNotEmpty()) {
@@ -386,7 +396,7 @@ fun LiveTvScreen(
                     iconSize = 14.dp,
                     onClick = {
                         showM3uSearch = !showM3uSearch
-                        if (!showM3uSearch && m3uSearchQuery.isNotBlank()) m3uSearchQuery = ""
+                        if (!showM3uSearch && m3uSearchQuery.isNotBlank()) updateM3uSearchQuery("")
                     }
                 )
             }
@@ -470,7 +480,7 @@ fun LiveTvScreen(
                         iconSize = 17.dp,
                         onClick = {
                             showM3uSearch = !showM3uSearch
-                            if (!showM3uSearch && m3uSearchQuery.isNotBlank()) m3uSearchQuery = ""
+                            if (!showM3uSearch && m3uSearchQuery.isNotBlank()) updateM3uSearchQuery("")
                         }
                     )
 
@@ -558,7 +568,7 @@ fun LiveTvScreen(
             GlassPanel(shape = RoundedCornerShape(14.dp)) {
                 OutlinedTextField(
                     value = m3uSearchQuery,
-                    onValueChange = { m3uSearchQuery = it },
+                    onValueChange = { updateM3uSearchQuery(it) },
                     placeholder = {
                         Text(
                             text = "Buscar exclusivamente dentro de tus Listas M3U (${m3uSubFilter.label})...",
@@ -576,7 +586,7 @@ fun LiveTvScreen(
                                 contentDescription = "Limpiar búsqueda M3U",
                                 buttonSize = 28.dp,
                                 iconSize = 14.dp,
-                                onClick = { m3uSearchQuery = "" }
+                                onClick = { updateM3uSearchQuery("") }
                             )
                         }
                     },
@@ -647,7 +657,7 @@ fun LiveTvScreen(
         val allDisabledHint = m3uSources.isNotEmpty() && enabledSources.isEmpty()
         val scopedNameSuffix = activeScopedSource?.let { " en '${it.name}'" }.orEmpty()
 
-        // 3. Exclusive M3U Content Body — 100% Esferas Neón (ZERO rectangular grids, strict isolation by playlistId)
+        // 3. Exclusive M3U Content Body — 100% Esferas Neón (ZERO rectangular grids, pre-grouped on Dispatchers.Default)
         when (m3uSubFilter) {
             M3uExclusiveSubFilter.TV_COLOMBIA -> {
                 if (neonSpheresHubContent != null) {
@@ -659,6 +669,7 @@ fun LiveTvScreen(
 
             M3uExclusiveSubFilter.MOVIES_M3U -> {
                 val baseKey = NavigationScreenKeys.m3uAddedList(M3uExclusiveSubFilter.MOVIES_M3U)
+                val folderScopeKey = "${baseKey}_pl_$effectiveScopeId"
                 M3uAddedListNeonSpheresView(
                     entries = movieSphereEntries,
                     searchQuery = m3uSearchQuery,
@@ -667,8 +678,10 @@ fun LiveTvScreen(
                     } else {
                         "No hay películas VOD$scopedNameSuffix. Activa otra lista o pulsa 'Añadir Lista M3U'."
                     },
+                    preGroupedSnapshot = preGroupedSnapshot,
+                    onSelectFolderExternal = onSelectM3uFolderInViewModel?.let { cb -> { folder -> cb(folderScopeKey, folder) } },
                     tabStorageKey = baseKey,
-                    folderMemoryScopeKey = "${baseKey}_pl_$effectiveScopeId",
+                    folderMemoryScopeKey = folderScopeKey,
                     onAddM3uList = onOpenAddM3uDialog,
                     onOpenPlaylistManager = openPlaylistManagerAction,
                     onPrimaryAction = { entry ->
@@ -686,6 +699,7 @@ fun LiveTvScreen(
 
             M3uExclusiveSubFilter.SERIES_M3U -> {
                 val baseKey = NavigationScreenKeys.m3uAddedList(M3uExclusiveSubFilter.SERIES_M3U)
+                val folderScopeKey = "${baseKey}_pl_$effectiveScopeId"
                 M3uAddedListNeonSpheresView(
                     entries = seriesSphereEntries,
                     searchQuery = m3uSearchQuery,
@@ -694,8 +708,10 @@ fun LiveTvScreen(
                     } else {
                         "No hay series$scopedNameSuffix. Activa otra lista o pulsa 'Añadir Lista M3U'."
                     },
+                    preGroupedSnapshot = preGroupedSnapshot,
+                    onSelectFolderExternal = onSelectM3uFolderInViewModel?.let { cb -> { folder -> cb(folderScopeKey, folder) } },
                     tabStorageKey = baseKey,
-                    folderMemoryScopeKey = "${baseKey}_pl_$effectiveScopeId",
+                    folderMemoryScopeKey = folderScopeKey,
                     onAddM3uList = onOpenAddM3uDialog,
                     onOpenPlaylistManager = openPlaylistManagerAction,
                     onPrimaryAction = { entry ->
@@ -706,6 +722,7 @@ fun LiveTvScreen(
 
             M3uExclusiveSubFilter.FAVORITES_M3U -> {
                 val baseKey = NavigationScreenKeys.m3uAddedList(M3uExclusiveSubFilter.FAVORITES_M3U)
+                val folderScopeKey = "${baseKey}_pl_$effectiveScopeId"
                 M3uAddedListNeonSpheresView(
                     entries = favoriteSphereEntries,
                     searchQuery = m3uSearchQuery,
@@ -714,8 +731,10 @@ fun LiveTvScreen(
                     } else {
                         "Aún no tienes canales ni películas M3U marcados como favoritos$scopedNameSuffix."
                     },
+                    preGroupedSnapshot = preGroupedSnapshot,
+                    onSelectFolderExternal = onSelectM3uFolderInViewModel?.let { cb -> { folder -> cb(folderScopeKey, folder) } },
                     tabStorageKey = baseKey,
-                    folderMemoryScopeKey = "${baseKey}_pl_$effectiveScopeId",
+                    folderMemoryScopeKey = folderScopeKey,
                     onOpenPlaylistManager = openPlaylistManagerAction,
                     onPrimaryAction = { entry ->
                         val item = entry.mediaItem ?: return@M3uAddedListNeonSpheresView
@@ -736,6 +755,7 @@ fun LiveTvScreen(
                         M3uExclusiveSubFilter.LIVE_TV,
                         viewingDeadFolder
                     )
+                    val folderScopeKey = "${baseKey}_pl_$effectiveScopeId"
                     M3uAddedListNeonSpheresView(
                         entries = liveSphereEntries,
                         searchQuery = m3uSearchQuery,
@@ -745,8 +765,10 @@ fun LiveTvScreen(
                             else -> "La lista activa$scopedNameSuffix no contiene canales de TV en Vivo (revisa Películas M3U o Series M3U, o cambia de lista arriba)."
                         },
                         inDeadFolder = viewingDeadFolder,
+                        preGroupedSnapshot = preGroupedSnapshot,
+                        onSelectFolderExternal = onSelectM3uFolderInViewModel?.let { cb -> { folder -> cb(folderScopeKey, folder) } },
                         tabStorageKey = baseKey,
-                        folderMemoryScopeKey = "${baseKey}_pl_$effectiveScopeId",
+                        folderMemoryScopeKey = folderScopeKey,
                         onAddM3uList = onOpenAddM3uDialog,
                         onOpenPlaylistManager = openPlaylistManagerAction,
                         onPrimaryAction = { entry ->

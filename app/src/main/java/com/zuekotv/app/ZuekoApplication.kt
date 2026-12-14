@@ -31,7 +31,7 @@ class ZuekoApplication : Application(), ImageLoaderFactory {
             .crossfade(!turboTv)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(if (turboTv) 0.15 else 0.18)
+                    .maxSizePercent(0.18)
                     .build()
             }
             .diskCache {

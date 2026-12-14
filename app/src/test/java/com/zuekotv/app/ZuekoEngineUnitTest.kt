@@ -1347,8 +1347,8 @@ class ZuekoEngineUnitTest {
     @Test
     fun permanentFixedKeystore_andImmutableIdentity_verifiedForInPlaceUpdates() {
         assertEquals("com.zuekotv.app", BuildConfig.APPLICATION_ID)
-        assertEquals(28, BuildConfig.VERSION_CODE)
-        assertEquals("1.4.7", BuildConfig.VERSION_NAME)
+        assertEquals(29, BuildConfig.VERSION_CODE)
+        assertEquals("1.4.8", BuildConfig.VERSION_NAME)
 
         val ksFile = java.io.File("signing/zueko-fixed.jks").takeIf { it.exists() }
             ?: java.io.File("app/signing/zueko-fixed.jks")
@@ -3210,9 +3210,9 @@ class ZuekoEngineUnitTest {
             sanitize("Lista M3U TV:\nhttp://panel.tv:8080/get.php?username=demo&password=123&type=m3u_plus&output=ts\nEnviado")
         )
 
-        // 2. SettingsScreen zero-jitter focus & BringIntoView invariants
+        // 2. SettingsScreen zero-jitter focus & BringIntoView invariants (100% static 1.0f scale + 2.dp border)
         val spec = com.zuekotv.app.ui.screens.SettingsFocusSpec
-        assertEquals(1.02f, spec.FOCUS_SCALE_GPU, 0.0001f)
+        assertEquals(1.0f, spec.FOCUS_SCALE_GPU, 0.0001f)
         assertEquals(1.0f, spec.UNFOCUSED_SCALE_GPU, 0.0001f)
         assertEquals(24, spec.CONTENT_PADDING_DP)
         assertEquals(2, spec.borderWidthDpForState(isFocused = false))
@@ -3230,12 +3230,12 @@ class ZuekoEngineUnitTest {
 
     @Test
     fun v145_zeroSubPixelVibration_isolatedCpuRamTelemetry_adjustPan_andIntegerBorders() {
-        // 1. Static 1.0f firm cards on Android TV (zero sub-pixel scale oscillation) + integer 2.dp borders
+        // 1. Static 1.0f firm cards in Settings across all modes (zero sub-pixel scale oscillation) + integer 2.dp borders
         val spec = com.zuekotv.app.ui.screens.SettingsFocusSpec
         assertEquals(2, spec.FIXED_BORDER_DP)
         assertEquals(1.0f, spec.targetFocusScale(isTv = true, isFocused = true), 0.0001f)
         assertEquals(1.0f, spec.targetFocusScale(isTv = true, isFocused = false), 0.0001f)
-        assertEquals(1.02f, spec.targetFocusScale(isTv = false, isFocused = true), 0.0001f)
+        assertEquals(1.0f, spec.targetFocusScale(isTv = false, isFocused = true), 0.0001f)
 
         // 2. Isolated CPU / RAM / Cache / Torrents telemetry sampler & compact formatting
         val sampler = com.zuekotv.app.ui.components.SystemLiveTelemetrySampler
@@ -3626,5 +3626,114 @@ class ZuekoEngineUnitTest {
         )
         assertEquals("2162 canales · 2500 películas", bigCounts.formatCompactCounterEs())
         assertEquals("2162 TV · 2500 Pelis", bigCounts.formatShortChipSummary())
+    }
+
+    @Test
+    fun v148_m3uOffThreadGrouping_35ItemTodasCapWithSeeAllSphere_coil180AndMaxSize18_andStaticSettingsFocus() {
+        val grouping = com.zuekotv.app.ui.screens.M3uFolderGroupingEngine
+        assertEquals(35, grouping.MAX_ROW_ITEMS_IN_ALL_VIEW)
+
+        // Build 120 movies in "Estrenos 2026" (including an intentional duplicate streamKey) + 12 in "Acción"
+        val bigFolderItems = (1..120).map { n ->
+            MediaItemEntity(
+                streamKey = if (n == 2) "m3u_55_dup" else if (n == 1) "m3u_55_dup" else "m3u_55_mov_$n",
+                sourceId = 55L,
+                title = "Película Estreno $n",
+                cleanTitle = "Película Estreno $n",
+                mediaType = MediaType.MOVIE,
+                category = "Estrenos 2026",
+                streamUrl = "http://srv55.test/mov/$n.mp4"
+            )
+        }
+        val smallFolderItems = (1..12).map { n ->
+            MediaItemEntity(
+                streamKey = "m3u_55_acc_$n",
+                sourceId = 55L,
+                title = "Acción Total $n",
+                cleanTitle = "Acción Total $n",
+                mediaType = MediaType.MOVIE,
+                category = "Acción",
+                streamUrl = "http://srv55.test/acc/$n.mp4"
+            )
+        }
+
+        // Execute pre-grouping on Dispatchers.Default just like MainViewModel.m3uPreGroupedSnapshot
+        val snapshotTodas = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.Default) {
+            val entries = grouping.fromMediaItems(bigFolderItems + smallFolderItems, playlistNamesById = mapOf(55L to "Cine VIP"))
+            // Unique item.id guaranteed even with duplicate streamKey in raw M3U
+            assertEquals(132, entries.map { it.id }.toSet().size)
+            grouping.buildPreGroupedTabSnapshot(
+                subFilter = com.zuekotv.app.data.model.M3uExclusiveSubFilter.MOVIES_M3U,
+                viewingDeadFolder = false,
+                tabStorageKey = "screen_m3u_added_movies",
+                folderMemoryScopeKey = "screen_m3u_added_movies_pl_55",
+                entries = entries,
+                requestedSelectedFolder = grouping.ALL_FOLDERS_CHIP,
+                searchQuery = ""
+            )
+        }
+
+        assertEquals(132, snapshotTodas.totalEntriesCount)
+        assertEquals("Todas", snapshotTodas.selectedFolder)
+        assertEquals(
+            listOf("Todas" to 132, "Estrenos 2026" to 120, "Acción" to 12),
+            snapshotTodas.folderChips
+        )
+        assertEquals(2, snapshotTodas.folderRows.size)
+        assertEquals(2, snapshotTodas.folderRows.map { it.groupName }.toSet().size)
+
+        // Row 0 ("Estrenos 2026") is capped to 35 items in "Todas" view and flags hasMoreItems = true (+85 for "Ver todos en esta carpeta")
+        val estrenosRow = snapshotTodas.folderRows[0]
+        assertEquals(35, estrenosRow.items.size)
+        assertEquals(120, estrenosRow.totalItemCount)
+        assertTrue(estrenosRow.hasMoreItems)
+        assertEquals(85, estrenosRow.hiddenMoreCount)
+
+        // Row 1 ("Acción") has 12 items (<= 35), so hasMoreItems = false
+        val accionRow = snapshotTodas.folderRows[1]
+        assertEquals(12, accionRow.items.size)
+        assertEquals(12, accionRow.totalItemCount)
+        assertFalse(accionRow.hasMoreItems)
+
+        // Clicking "Ver todos en esta carpeta" selects "Estrenos 2026" and exposes all 120 items without cap
+        val snapshotEstrenosFull = kotlinx.coroutines.runBlocking(kotlinx.coroutines.Dispatchers.Default) {
+            val entries = grouping.fromMediaItems(bigFolderItems + smallFolderItems, playlistNamesById = mapOf(55L to "Cine VIP"))
+            grouping.buildPreGroupedTabSnapshot(
+                subFilter = com.zuekotv.app.data.model.M3uExclusiveSubFilter.MOVIES_M3U,
+                viewingDeadFolder = false,
+                tabStorageKey = "screen_m3u_added_movies",
+                folderMemoryScopeKey = "screen_m3u_added_movies_pl_55",
+                entries = entries,
+                requestedSelectedFolder = "Estrenos 2026",
+                searchQuery = ""
+            )
+        }
+        assertEquals("Estrenos 2026", snapshotEstrenosFull.selectedFolder)
+        assertEquals(1, snapshotEstrenosFull.folderRows.size)
+        assertEquals(120, snapshotEstrenosFull.folderRows[0].items.size)
+        assertFalse(snapshotEstrenosFull.folderRows[0].hasMoreItems)
+
+        // Verify Coil RAM guardrails, contentTypes, Dispatchers.Default flowOn, and static SettingsScreen invariants
+        fun resolveSrc(rel: String): java.io.File {
+            return java.io.File("src/main/java/$rel").takeIf { it.exists() }
+                ?: java.io.File("app/src/main/java/$rel")
+        }
+        val appSrc = resolveSrc("com/zuekotv/app/ZuekoApplication.kt").readText(Charsets.UTF_8)
+        val spheresSrc = resolveSrc("com/zuekotv/app/ui/screens/M3uNeonSpheresHub.kt").readText(Charsets.UTF_8)
+        val vmSrc = resolveSrc("com/zuekotv/app/ui/viewmodel/MainViewModel.kt").readText(Charsets.UTF_8)
+        val settingsSrc = resolveSrc("com/zuekotv/app/ui/screens/SettingsScreen.kt").readText(Charsets.UTF_8)
+
+        assertTrue(appSrc.contains(".maxSizePercent(0.18)"))
+        assertTrue(spheresSrc.contains(".size(180, 180)"))
+        assertTrue(spheresSrc.contains(".crossfade(false)"))
+        assertTrue(spheresSrc.contains(".allowHardware(true)"))
+        assertTrue(spheresSrc.contains(".diskCachePolicy(CachePolicy.ENABLED)"))
+        assertTrue(spheresSrc.contains("contentType = { \"m3u_row\" }"))
+        assertTrue(spheresSrc.contains("contentType = { _, _ -> \"m3u_sphere\" }"))
+        assertTrue(spheresSrc.contains("Ver todos en esta carpeta"))
+        assertTrue(vmSrc.contains(".flowOn(kotlinx.coroutines.Dispatchers.Default)"))
+        assertFalse(settingsSrc.contains("animateContentSize"))
+        assertFalse(settingsSrc.contains("animateItemPlacement"))
+        assertFalse(settingsSrc.contains("imePadding"))
     }
 }

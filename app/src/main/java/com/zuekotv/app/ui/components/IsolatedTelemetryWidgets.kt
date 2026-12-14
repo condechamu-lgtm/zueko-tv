@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -238,6 +239,7 @@ fun IsolatedCompactClockBadge(modifier: Modifier = Modifier) {
 
     Box(
         modifier = modifier
+            .widthIn(min = 66.dp)
             .height(22.dp)
             .clip(RoundedCornerShape(50))
             .background(Color(0x880B1022))
@@ -250,6 +252,7 @@ fun IsolatedCompactClockBadge(modifier: Modifier = Modifier) {
             color = ZuekoSky,
             fontSize = 11.sp,
             fontWeight = FontWeight.SemiBold,
+            style = androidx.compose.ui.text.TextStyle(fontFeatureSettings = "tnum"),
             maxLines = 1,
             softWrap = false
         )

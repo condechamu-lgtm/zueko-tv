@@ -634,59 +634,68 @@ private fun ZuekoRootApp(viewModel: MainViewModel) {
                     .background(Color.Transparent)
             ) {
                 if (useSideRail) {
-                    Row(
+                    val fixedContentStartPad = if (isTv) 80.dp else 226.dp
+                    Box(
                         modifier = Modifier
                             .fillMaxSize()
                             .background(Color.Transparent)
                     ) {
-                        CyberOrbitalSideRail(
-                            destinations = visibleDestinations,
-                            selected = destination,
-                            cineOnlyMode = settings.cineOnlyMode,
-                            onSelect = navigateToTopOrSideDest,
-                            onSelectSubItem = { subItem ->
-                                if (showVodDetailModal) viewModel.closeVodDetail()
-                                if (activeHubAddon != null) viewModel.closeAddonHub()
-                                subItem.m3uSubFilter?.let { m3uSub ->
-                                    viewModel.selectM3uExclusiveSubFilter(m3uSub)
-                                }
-                                subItem.liveFolder?.let { folder ->
-                                    viewModel.selectM3uExclusiveSubFilter(com.zuekotv.app.data.model.M3uExclusiveSubFilter.LIVE_TV)
-                                    viewModel.selectLiveSmartFolder(
-                                        if (folder == SmartFolderKind.ALL_LISTS) null else folder
-                                    )
-                                }
-                                subItem.cineSubTab?.let { tab ->
-                                    viewModel.selectCineProSubTab(tab)
-                                }
-                                subItem.settingsTab?.let { tab ->
-                                    viewModel.selectSettingsHubSubTab(tab)
-                                }
-                                viewModel.navigateTo(subItem.parent)
-                            },
-                            onOpenSearch = {
-                                if (showVodDetailModal) viewModel.closeVodDetail()
-                                if (activeHubAddon != null) viewModel.closeAddonHub()
-                                viewModel.openZuekoAiCenter(com.zuekotv.app.ui.screens.ZuekoAiCenterSection.PLOT_SEARCH)
-                            },
-                            onOpenAddons = {
-                                if (showVodDetailModal) viewModel.closeVodDetail()
-                                if (activeHubAddon != null) viewModel.closeAddonHub()
-                                viewModel.selectSettingsHubSubTab(SettingsHubSubTab.STREMIO_ADDONS)
-                                viewModel.navigateTo(AppDestination.SETTINGS)
-                            },
-                            onOpenZuekoAi = { viewModel.openZuekoAiCenter() }
-                        )
                         Box(
                             modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
+                                .fillMaxSize()
+                                .padding(start = fixedContentStartPad)
+                                .zIndex(1f)
                                 .background(Color.Transparent)
                         ) {
                             DestinationHost(
                                 destination = destination,
                                 viewModel = viewModel,
                                 onStartVoiceDictation = triggerVoiceSearch
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.TopStart)
+                                .fillMaxHeight()
+                                .zIndex(3f)
+                        ) {
+                            CyberOrbitalSideRail(
+                                destinations = visibleDestinations,
+                                selected = destination,
+                                cineOnlyMode = settings.cineOnlyMode,
+                                onSelect = navigateToTopOrSideDest,
+                                onSelectSubItem = { subItem ->
+                                    if (showVodDetailModal) viewModel.closeVodDetail()
+                                    if (activeHubAddon != null) viewModel.closeAddonHub()
+                                    subItem.m3uSubFilter?.let { m3uSub ->
+                                        viewModel.selectM3uExclusiveSubFilter(m3uSub)
+                                    }
+                                    subItem.liveFolder?.let { folder ->
+                                        viewModel.selectM3uExclusiveSubFilter(com.zuekotv.app.data.model.M3uExclusiveSubFilter.LIVE_TV)
+                                        viewModel.selectLiveSmartFolder(
+                                            if (folder == SmartFolderKind.ALL_LISTS) null else folder
+                                        )
+                                    }
+                                    subItem.cineSubTab?.let { tab ->
+                                        viewModel.selectCineProSubTab(tab)
+                                    }
+                                    subItem.settingsTab?.let { tab ->
+                                        viewModel.selectSettingsHubSubTab(tab)
+                                    }
+                                    viewModel.navigateTo(subItem.parent)
+                                },
+                                onOpenSearch = {
+                                    if (showVodDetailModal) viewModel.closeVodDetail()
+                                    if (activeHubAddon != null) viewModel.closeAddonHub()
+                                    viewModel.openZuekoAiCenter(com.zuekotv.app.ui.screens.ZuekoAiCenterSection.PLOT_SEARCH)
+                                },
+                                onOpenAddons = {
+                                    if (showVodDetailModal) viewModel.closeVodDetail()
+                                    if (activeHubAddon != null) viewModel.closeAddonHub()
+                                    viewModel.selectSettingsHubSubTab(SettingsHubSubTab.STREMIO_ADDONS)
+                                    viewModel.navigateTo(AppDestination.SETTINGS)
+                                },
+                                onOpenZuekoAi = { viewModel.openZuekoAiCenter() }
                             )
                         }
                     }
@@ -1586,7 +1595,11 @@ private fun LiveTvDestinationPane(viewModel: MainViewModel) {
                     viewModel.navigateTo(AppDestination.SETTINGS)
                 }
             )
-        }
+        },
+        preGroupedSnapshot = viewModel.m3uPreGroupedSnapshot.collectAsStateWithLifecycle().value,
+        externalM3uSearchQuery = viewModel.m3uInternalSearchQuery.collectAsStateWithLifecycle().value,
+        onExternalM3uSearchQueryChange = { viewModel.setM3uInternalSearchQuery(it) },
+        onSelectM3uFolderInViewModel = { scopeKey, folder -> viewModel.selectM3uFolderForScope(scopeKey, folder) }
     )
 }
 
@@ -1811,7 +1824,12 @@ private fun ProfileAiDestinationPane(viewModel: MainViewModel) {
 
 @Composable
 private fun SettingsDestinationPane(viewModel: MainViewModel) {
-    val settings by viewModel.settings.collectAsStateWithLifecycle()
+    val uiSettingsFlow = remember(viewModel.settings) {
+        viewModel.settings.map { it.withoutWallpaperTickFields() }.distinctUntilChanged()
+    }
+    val settings by uiSettingsFlow.collectAsStateWithLifecycle(
+        initialValue = viewModel.settings.value.withoutWallpaperTickFields()
+    )
     val settingsHubSubTab by viewModel.settingsHubSubTab.collectAsStateWithLifecycle()
     val doctorReport by viewModel.doctorReport.collectAsStateWithLifecycle()
     val isRunningDoctorAi by viewModel.isRunningDoctorAi.collectAsStateWithLifecycle()

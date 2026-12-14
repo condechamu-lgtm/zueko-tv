@@ -411,10 +411,12 @@ suspend fun requestFocusReliably(
 ): Boolean {
     repeat(maxAttempts.coerceAtLeast(1)) { attempt ->
         withFrameNanos { }
-        val ok = runCatching {
+        val ok = try {
             requester.requestFocus()
             true
-        }.getOrDefault(false)
+        } catch (_: Exception) {
+            false
+        }
         if (ok) return true
         delay(24L * (attempt + 1))
     }
@@ -578,10 +580,12 @@ fun LaunchScreenFocusRestoration(
             withFrameNanos { }
             val req = registry.findItemRequester(target.rowKey, target.itemId)
             if (req != null) {
-                val focused = runCatching {
+                val focused = try {
                     req.requestFocus()
                     true
-                }.getOrDefault(false)
+                } catch (_: Exception) {
+                    false
+                }
                 if (focused) return@LaunchedEffect
             }
             delay(28L * (attempt + 1))
